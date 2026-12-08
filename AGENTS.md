@@ -18,3 +18,20 @@ the project's issue tracker.
 
 Comments are a last resort. Make the code self-documenting: rename or
 restructure first. Comment only what the code cannot say, in one line.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in Linear, in the `balai` project of the `personal` team. See
+`docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels, as Linear team labels. See
+`docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See
+`docs/agents/domain.md`.
