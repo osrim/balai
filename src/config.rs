@@ -76,7 +76,7 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     })?;
     let Some(roots) = file.roots else {
         bail!(Hinted::new(
-            format!("the config at {shown} has no `roots`"),
+            format!("the config at {shown} has no roots key"),
             r#"list the folders that hold your projects: roots = ["~/projects"]"#,
         ));
     };
@@ -86,7 +86,7 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
             let expanded = expand_tilde(&root, home);
             if !expanded.is_absolute() {
                 bail!(Hinted::new(
-                    format!("the root `{}` in {shown} is not absolute", root.display()),
+                    format!("a root in {shown} is not absolute: {}", root.display()),
                     "start it with / or ~/",
                 ));
             }
@@ -180,8 +180,10 @@ mod tests {
 
             let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
-            assert!(error.contains(&format!("`{root}`")), "{error}");
-            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert_eq!(
+                error,
+                format!("a root in {} is not absolute: {root}", path.display())
+            );
         }
     }
 
@@ -316,7 +318,7 @@ mod tests {
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
-        assert!(error.contains("has no `roots`"), "{error}");
+        assert!(error.ends_with("has no roots key"), "{error}");
         assert!(!error.contains("TOML parse error"), "{error}");
     }
 }

@@ -208,14 +208,14 @@ fn a_config_without_roots_hints_at_the_key_instead_of_showing_toml() {
     assert_eq!(
         lines,
         [
-            "error: the config at ~/.config/balai/config.toml has no `roots`",
+            "error: the config at ~/.config/balai/config.toml has no roots key",
             "hint: list the folders that hold your projects: roots = [\"~/projects\"]",
         ]
     );
 }
 
 #[test]
-fn a_relative_root_is_named_in_backticks() {
+fn a_relative_root_is_named_last_after_a_colon() {
     let output = Env::with_config("roots = [\"projects\"]\n").balai(&["clean", "--dry-run"]);
 
     let lines = error_lines(&output);
@@ -223,7 +223,7 @@ fn a_relative_root_is_named_in_backticks() {
     assert_eq!(
         lines,
         [
-            "error: the root `projects` in ~/.config/balai/config.toml is not absolute",
+            "error: a root in ~/.config/balai/config.toml is not absolute: projects",
             "hint: start it with / or ~/",
         ]
     );
