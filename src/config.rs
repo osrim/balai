@@ -21,7 +21,7 @@ pub struct Config {
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Worktrees {
     pub idle_days: u32,
 }
@@ -145,6 +145,13 @@ mod tests {
     #[test]
     fn read_defaults_idle_days_to_three() {
         let (_dir, path) = write_config(r#"roots = ["/srv/code"]"#);
+
+        assert_eq!(read(&path, Path::new(HOME)).unwrap().worktrees.idle_days, 3);
+    }
+
+    #[test]
+    fn read_defaults_idle_days_in_an_empty_worktrees_table() {
+        let (_dir, path) = write_config("roots = []\n\n[worktrees]\n");
 
         assert_eq!(read(&path, Path::new(HOME)).unwrap().worktrees.idle_days, 3);
     }
