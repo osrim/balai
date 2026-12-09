@@ -44,7 +44,6 @@ impl Fixture {
 
     fn worktree(&self, repo: &Path, name: &str) -> PathBuf {
         let path = self.root.join("worktrees").join(name);
-        git(repo, &["worktree", "add", "-q", "-b", name]).arg(&path);
         run(git(repo, &["worktree", "add", "-q", "-b", name]).arg(&path));
         path
     }
