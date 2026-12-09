@@ -596,6 +596,39 @@ fn plans_a_repository_under_its_main_checkout_when_a_linked_worktree_sorts_first
 }
 
 #[test]
+fn resolves_the_folders_under_a_root_at_once_and_keeps_their_sorted_order() {
+    let fixture = Fixture::new();
+    let code = fixture.code_root();
+    let main = code.join("c-main");
+    init_repo(&main);
+    let feature = idle_worktree_at(&main, &code.join("a-feature"), "a-feature");
+    let broken = code.join("b-broken");
+    fs::create_dir_all(&broken).expect("broken checkout");
+    fs::write(broken.join(".git"), "gitdir: /nowhere\n").expect("broken .git");
+    let other = code.join("b-other");
+    init_repo(&other);
+    let other_feature = idle_worktree_at(&other, &code.join("b-other-feature"), "b-other-feature");
+    let resolutions = fixture.trace_git("--git-common-dir", "0.3");
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    let remove = section(&listing, "Remove");
+    assert_eq!(
+        repository_labels(remove),
+        ["c-main", "b-other"],
+        "{listing}"
+    );
+    line_for(&fixture, remove, &feature);
+    line_for(&fixture, remove, &other_feature);
+    failed_entry(&listing, "b-broken: ");
+    let resolutions = events(&resolutions);
+    assert_eq!(resolutions.len(), 10, "{resolutions:?}");
+    assert_eq!(peak(&resolutions), 5, "{resolutions:?}");
+}
+
+#[test]
 fn plans_the_worktrees_of_a_bare_repository_under_its_folder_when_a_linked_worktree_sorts_first() {
     let fixture = Fixture::new();
     let code = fixture.code_root();
@@ -949,7 +982,7 @@ fn fetches_the_first_repository_alone_then_eight_at_once_and_calls_gh_one_at_a_t
         let repo = fixture.github_repo(&format!("app{index}"));
         idle_worktree_ahead(&fixture, &repo, &format!("feature{index}"));
     }
-    let fetches = fixture.trace_git_fetches("0.5");
+    let fetches = fixture.trace_git("fetch", "0.5");
     let gh_calls = fixture.trace_gh();
 
     let output = fixture.dry_run();

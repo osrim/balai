@@ -474,12 +474,29 @@ fn judge(Idle { identity, git_dir }: Idle, verdict: Result<Verdict>, home: &Path
     Judged::Review(identity, verdict)
 }
 
+/// Resolves the folders under the roots on the pool, and records the outcomes in root and folder
+/// order.
 fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
+    let walks: Vec<(&PathBuf, io::Result<Vec<PathBuf>>)> = roots
+        .iter()
+        .map(|root| (root, repository_folders(root)))
+        .collect();
+    let folders: Vec<(&Path, &Path)> = walks
+        .iter()
+        .flat_map(|(root, folders)| {
+            folders
+                .iter()
+                .flatten()
+                .map(|folder| (folder.as_path(), root.as_path()))
+        })
+        .collect();
+    let mut resolved =
+        pool::each(folders, |(folder, root)| common_dir_within(folder, root)).into_iter();
     let mut common_dirs = HashSet::new();
     let mut repositories = Vec::new();
-    for root in roots {
-        let entries = match fs::read_dir(root) {
-            Ok(entries) => entries,
+    for (root, folders) in walks {
+        let folders = match folders {
+            Ok(folders) => folders,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 plan.skipped_checks
                     .push(SkippedCheck::RootNotFound(root.clone()));
@@ -493,19 +510,12 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
                 continue;
             }
         };
-        let mut children: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| !is_git_metadata_name(path) && path.is_dir())
-            .filter(|path| looks_like_repository(path))
-            .collect();
-        if children.is_empty() {
+        if folders.is_empty() {
             plan.skipped_checks
                 .push(SkippedCheck::RootWithoutRepositories(root.clone()));
         }
-        children.sort();
-        for child in children {
-            match common_dir_within(&child, root) {
+        for (folder, common_dir) in folders.into_iter().zip(resolved.by_ref()) {
+            match common_dir {
                 Ok(common_dir) => {
                     let main = main_worktree(&common_dir);
                     if common_dirs.insert(common_dir) {
@@ -517,13 +527,24 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
                     return Vec::new();
                 }
                 Err(error) => plan.failures.push(Failure {
-                    step: Step::Repository(child),
+                    step: Step::Repository(folder),
                     error,
                 }),
             }
         }
     }
     repositories
+}
+
+fn repository_folders(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut folders: Vec<PathBuf> = fs::read_dir(root)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| !is_git_metadata_name(path) && path.is_dir())
+        .filter(|path| looks_like_repository(path))
+        .collect();
+    folders.sort();
+    Ok(folders)
 }
 
 /// Compares real paths, so a symlink can't bring a folder outside the roots under one.

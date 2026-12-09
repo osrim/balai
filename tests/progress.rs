@@ -29,7 +29,7 @@ fn landed_worktree_with_slow_fetches(name: &str, delay: &str) -> Fixture {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo(name, "main");
     fixture.idle_worktree(&repo, "landed");
-    fixture.trace_git_fetches(delay);
+    fixture.trace_git("fetch", delay);
     fixture
 }
 
