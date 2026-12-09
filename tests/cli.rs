@@ -92,6 +92,30 @@ fn clean_dry_run_reads_the_config_in_dot_config_by_default() {
 }
 
 #[test]
+fn clean_n_prints_what_clean_dry_run_prints() {
+    let env = Env::with_config(r#"roots = ["~/projects"]"#);
+
+    let short = env.balai(&["clean", "-n"]);
+    let long = env.balai(&["clean", "--dry-run"]);
+
+    assert!(short.status.success(), "{}", stderr(&short));
+    assert_eq!(stdout(&short), stdout(&long));
+    assert_eq!(stderr(&short), stderr(&long));
+}
+
+#[test]
+fn clean_capital_n_is_a_usage_error() {
+    let output = Env::with_config(r#"roots = ["~/projects"]"#).balai(&["clean", "-N"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).starts_with("error: unexpected argument '-N' found"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn clean_dry_run_reads_the_config_in_xdg_config_home() {
     let env = Env::new();
     let config_home = tempfile::tempdir().expect("temp config home");

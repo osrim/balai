@@ -35,9 +35,12 @@ balai leaves these out:
 ### Commands
 
 - `balai clean` starts an interactive run.
-- `balai clean --dry-run` prints the plan and removes nothing.
+- `balai clean --dry-run` (or `-n`) prints the plan and removes nothing.
 - `balai clean --unattended` starts an unattended run. The schedule uses it.
 - `balai setup` configures the schedule, the targets, and other settings.
+
+A flag that removes more or skips a question never gets a short form, so a
+mistyped letter can't widen a run. Examples, hints and docs spell flags in full.
 
 A flag sets the mode. balai never guesses it from whether a terminal is
 attached, so an unattended run never waits for input.
