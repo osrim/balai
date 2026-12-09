@@ -35,7 +35,8 @@ impl Env {
         let mut command = Command::new(env!("CARGO_BIN_EXE_balai"));
         command
             .env("HOME", self.home())
-            .env_remove("XDG_CONFIG_HOME");
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CLICOLOR_FORCE");
         command
     }
 
@@ -46,8 +47,7 @@ impl Env {
             .args(args)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
-            .env_remove("CLICOLOR")
-            .env_remove("CLICOLOR_FORCE");
+            .env_remove("CLICOLOR");
         command
     }
 
