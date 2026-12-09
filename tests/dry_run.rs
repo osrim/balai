@@ -1357,3 +1357,24 @@ fn writes_no_escape_or_carriage_return_to_files() {
     );
     assert!(!written.contains(['\x1b', '\r']), "{written:?}");
 }
+
+#[test]
+fn keeps_control_characters_in_paths_with_colour_off() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let plain = fixture.idle_worktree(&repo, "feature");
+    let with_delete = fixture.worktrees().join("fea\x7fture");
+    run(git(&repo, &["worktree", "add", "-q", "-b", "fea-ture"]).arg(&with_delete));
+    age_worktree(&with_delete);
+
+    let output = fixture
+        .dry_run_command()
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("balai runs");
+
+    let listing = text(&output.stdout);
+    let remove = section(&listing, "Remove");
+    line_for(remove, &plain);
+    line_for(remove, &with_delete);
+}

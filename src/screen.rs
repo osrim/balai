@@ -1,8 +1,5 @@
 use std::fmt;
-use std::io::{self, Stderr, Stdout, Write};
-
-use anstream::stream::RawStream;
-use anstream::{AutoStream, ColorChoice};
+use std::io::{self, IsTerminal, Stderr, Stdout, Write};
 
 use crate::term::{self, Decision, Env};
 
@@ -48,7 +45,7 @@ impl<W: Write> Write for Stream<W> {
 }
 
 /// stdout and stderr with their decisions; switching streams flushes the one written last.
-pub struct Screen<O = AutoStream<Stdout>, E = AutoStream<Stderr>> {
+pub struct Screen<O = Stdout, E = Stderr> {
     out: Stream<O>,
     err: Stream<E>,
 }
@@ -56,23 +53,15 @@ pub struct Screen<O = AutoStream<Stdout>, E = AutoStream<Stderr>> {
 impl Screen {
     pub fn new(env: &Env) -> Self {
         Self {
-            out: auto_stream(io::stdout(), env),
-            err: auto_stream(io::stderr(), env),
+            out: stream(io::stdout(), env),
+            err: stream(io::stderr(), env),
         }
     }
 }
 
-fn auto_stream<S: RawStream>(raw: S, env: &Env) -> Stream<AutoStream<S>> {
-    let decision = term::decide(env, raw.is_terminal());
-    let choice = if decision.colour {
-        ColorChoice::Always
-    } else {
-        ColorChoice::Never
-    };
-    Stream {
-        writer: AutoStream::new(raw, choice),
-        decision,
-    }
+fn stream<W: IsTerminal>(writer: W, env: &Env) -> Stream<W> {
+    let decision = term::decide(env, writer.is_terminal());
+    Stream { writer, decision }
 }
 
 impl<O: Write, E: Write> Screen<O, E> {
