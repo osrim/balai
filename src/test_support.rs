@@ -1,0 +1,184 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+use anyhow::Result;
+
+use crate::plan::Plan;
+use crate::prompt::{Choice, Interrupted, Launch, Prompt};
+use crate::worktrees;
+
+#[derive(Debug)]
+pub enum Reply {
+    Yes,
+    No,
+    Pick(Choice),
+    Interrupt,
+}
+
+/// Answers each prompt with the next reply, and panics on a prompt it has no reply for.
+#[derive(Default)]
+pub struct Script {
+    replies: VecDeque<Reply>,
+    pub questions: Vec<String>,
+    pub offered: Vec<Vec<Choice>>,
+    pub shown: String,
+}
+
+impl Script {
+    pub fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
+        Self {
+            replies: replies.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.replies.is_empty()
+    }
+}
+
+impl Prompt for Script {
+    fn show(&mut self, text: &str) {
+        self.shown.push_str(text);
+    }
+
+    fn confirm(&mut self, question: &str) -> Result<bool> {
+        self.questions.push(question.to_owned());
+        match self.replies.pop_front() {
+            Some(Reply::Yes) => Ok(true),
+            Some(Reply::No) => Ok(false),
+            Some(Reply::Interrupt) => Err(Interrupted.into()),
+            other => panic!("asked {question:?}, but the script replies {other:?}"),
+        }
+    }
+
+    fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice> {
+        self.questions.push(question.to_owned());
+        self.offered.push(choices.to_vec());
+        match self.replies.pop_front() {
+            Some(Reply::Pick(choice)) => {
+                assert!(choices.contains(&choice), "{choice:?} not in {choices:?}");
+                Ok(choice)
+            }
+            Some(Reply::Interrupt) => Err(Interrupted.into()),
+            other => panic!("asked {question:?}, but the script replies {other:?}"),
+        }
+    }
+}
+
+/// Records each command instead of running it.
+#[derive(Default)]
+pub struct Launched {
+    pub commands: Vec<Vec<String>>,
+}
+
+impl Launch for Launched {
+    fn launch(&mut self, command: Command) -> Result<()> {
+        let program = command.get_program();
+        self.commands.push(
+            std::iter::once(program)
+                .chain(command.get_args())
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect(),
+        );
+        Ok(())
+    }
+}
+
+pub struct Fixture {
+    _dir: tempfile::TempDir,
+    pub home: PathBuf,
+    pub repo: PathBuf,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap().join("home");
+        let repo = home.join("projects/app");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        Self {
+            _dir: dir,
+            home,
+            repo,
+        }
+    }
+
+    pub fn worktree(&self, name: &str) -> PathBuf {
+        self.worktree_at(&self.home.join("worktrees").join(name), name)
+    }
+
+    pub fn worktree_at(&self, path: &Path, branch: &str) -> PathBuf {
+        git(
+            &self.repo,
+            &["worktree", "add", "-q", "-b", branch, &text(path)],
+        );
+        path.to_owned()
+    }
+
+    pub fn plan(&self) -> Plan {
+        worktrees::plan(
+            &[self.home.join("projects")],
+            Duration::ZERO,
+            SystemTime::now() + Duration::from_secs(60),
+            &self.home,
+        )
+    }
+
+    pub fn has_branch(&self, name: &str) -> bool {
+        Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args([
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{name}"),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    pub fn records(&self) -> String {
+        git(&self.repo, &["worktree", "list", "--porcelain"])
+    }
+}
+
+pub fn commit(worktree: &Path, file: &str, message: &str) {
+    fs::write(worktree.join(file), format!("{message}\n")).unwrap();
+    git(worktree, &["add", "."]);
+    git(worktree, &["commit", "-q", "-m", message]);
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+pub fn text(path: &Path) -> String {
+    path.display().to_string()
+}
