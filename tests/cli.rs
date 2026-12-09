@@ -251,7 +251,7 @@ fn clean_without_a_terminal_stops_and_hints_at_a_dry_run() {
         lines,
         [
             "error: balai clean asks before it removes anything, so it needs a terminal",
-            "hint: run balai clean --dry-run to see the plan",
+            "hint: run balai clean --dry-run to see the plan; no flag removes without asking",
         ]
     );
 }

@@ -132,12 +132,14 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
 }
 
 const DRY_RUN_HINT: &str = "run balai clean --dry-run to see the plan";
+const NO_TERMINAL_HINT: &str =
+    "run balai clean --dry-run to see the plan; no flag removes without asking";
 
 fn require_terminal(has_terminal: bool, env: &term::Env) -> anyhow::Result<()> {
     if !has_terminal {
         bail!(Hinted::new(
             "balai clean asks before it removes anything, so it needs a terminal",
-            DRY_RUN_HINT,
+            NO_TERMINAL_HINT,
         ));
     }
     if !env.can_move_cursor() {

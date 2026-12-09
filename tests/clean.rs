@@ -2,6 +2,7 @@ mod fixture;
 mod pty;
 
 use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -184,6 +185,31 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
         !ended.output[last_draw..].contains("\r\x1b[K"),
         "{:?}",
         ended.output
+    );
+    assert!(worktrees.landed().exists());
+}
+
+#[test]
+fn yes_on_a_piped_stdin_removes_nothing() {
+    let worktrees = Worktrees::new(true, false);
+    let mut child = worktrees
+        .fixture
+        .command(&["clean"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("balai starts");
+    // balai may refuse before it reads the answer, which closes the pipe.
+    let _ = child.stdin.take().expect("stdin").write_all(b"y\n");
+
+    let output = child.wait_with_output().expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no flag removes without asking"),
+        "{output:?}"
     );
     assert!(worktrees.landed().exists());
 }

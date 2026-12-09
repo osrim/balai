@@ -1,2 +1,2 @@
 error: balai clean asks before it removes anything, so it needs a terminal
-hint: run balai clean --dry-run to see the plan
+hint: run balai clean --dry-run to see the plan; no flag removes without asking
