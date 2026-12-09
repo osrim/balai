@@ -3,6 +3,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use console::{measure_text_width, truncate_str};
+
 use crate::style;
 use crate::term::Decision;
 
@@ -119,7 +121,7 @@ struct Line<'a> {
 }
 
 impl Line<'_> {
-    /// The line in fewer than `width` characters: the current item gives way first, then the
+    /// The line in fewer than `width` columns: the current item gives way first, then the
     /// activity, never the count.
     fn render(&self, width: usize, decision: Decision) -> String {
         let room = width.saturating_sub(1);
@@ -132,21 +134,29 @@ impl Line<'_> {
             .map(|(done, total)| format!(", {done} of {total}"))
             .unwrap_or_default();
         let elapsed = self.elapsed.map(|seconds| format!("({seconds} s)"));
-        let elapsed_length = elapsed.as_ref().map_or(0, |elapsed| length(elapsed) + 1);
-        let fixed = length(&frame) + length(&count) + elapsed_length;
+        let elapsed_length = elapsed
+            .as_ref()
+            .map_or(0, |elapsed| measure_text_width(elapsed) + 1);
+        let fixed = measure_text_width(&frame) + measure_text_width(&count) + elapsed_length;
         let current = self
             .current
             .map(|current| format!(": {current}"))
             .unwrap_or_default();
-        let current = fit(&current, room.saturating_sub(fixed + length(self.activity)));
-        let current = if length(&current) > ": ".len() {
+        let current = fit(
+            &current,
+            room.saturating_sub(fixed + measure_text_width(self.activity)),
+        );
+        let current = if measure_text_width(&current) > ": ".len() {
             current
         } else {
             String::new()
         };
-        let activity = fit(self.activity, room.saturating_sub(fixed + length(&current)));
+        let activity = fit(
+            self.activity,
+            room.saturating_sub(fixed + measure_text_width(&current)),
+        );
         let text = format!("{frame}{activity}{count}{current}");
-        if length(&text) + elapsed_length > room {
+        if measure_text_width(&text) + elapsed_length > room {
             return fit(&text, room);
         }
         match elapsed {
@@ -159,19 +169,8 @@ impl Line<'_> {
     }
 }
 
-fn length(text: &str) -> usize {
-    text.chars().count()
-}
-
 fn fit(text: &str, room: usize) -> String {
-    if length(text) <= room {
-        return text.to_owned();
-    }
-    text.chars()
-        .take(room)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+    truncate_str(text, room, "").trim_end().to_owned()
 }
 
 /// The live line on a terminal's stderr: drawn at start, redrawn by a ticker every 100 ms, and
@@ -418,7 +417,7 @@ mod tests {
             line.render(40, NO_COLOR),
             "⠹ Fetching repositories, 3 of 12: a-ver"
         );
-        assert_eq!(length(&line.render(40, NO_COLOR)), 39);
+        assert_eq!(measure_text_width(&line.render(40, NO_COLOR)), 39);
     }
 
     #[test]

@@ -109,7 +109,8 @@ fn the_live_line_starts_at_once_counts_shows_a_wait_and_leaves_nothing_above_the
 
 #[test]
 fn at_40_columns_the_live_line_never_takes_more_than_39() {
-    let fixture = landed_worktree_with_slow_fetches("a-repository-with-a-rather-long-name", "2.5");
+    let fixture =
+        landed_worktree_with_slow_fetches("漢字-a-repository-with-a-rather-long-name", "2.5");
     let pty = Pty::with_size(40, 24);
     let command = dry_run_on(&fixture, &pty);
 
@@ -121,7 +122,10 @@ fn at_40_columns_the_live_line_never_takes_more_than_39() {
         drawn.iter().any(|line| line.contains(", 0 of 1")),
         "{drawn:?}"
     );
-    let widest = drawn.iter().map(|line| line.chars().count()).max();
+    let widest = drawn
+        .iter()
+        .map(|line| console::measure_text_width(line))
+        .max();
     assert!(widest.is_some_and(|widest| widest <= 39), "{drawn:?}");
     assert_no_live_line_left(&ended);
 }
