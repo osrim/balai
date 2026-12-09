@@ -483,15 +483,19 @@ mod tests {
             let fixture = Fixture::new();
             fixture.worktree("feature");
             let plan = fixture.plan();
-            fs::write(fixture.repo.join(".git/BISECT_START"), "feature\n").unwrap();
+            let other = fixture.home.join("worktrees/other");
+            git(
+                &fixture.repo,
+                &["worktree", "add", "-q", "--force", &text(&other), "feature"],
+            );
             let mut script = Script::new([Reply::Yes]);
             script.on_terminal = on_terminal;
 
             let summary = run(&plan, &fixture.home, &mut script);
 
             let kept = format!(
-                "kept the branch feature, used by a rebase or bisect in {}",
-                fixture.repo.join(".git").display()
+                "kept the branch feature, checked out in {}",
+                other.display()
             );
             let expected = if on_terminal {
                 format!("  + removed  app  feature  {}\n    {kept}\n", summary.freed)
