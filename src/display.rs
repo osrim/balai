@@ -23,6 +23,22 @@ pub fn join_and(items: &[String]) -> String {
     }
 }
 
+/// `items` as the units of a list, each followed by a comma but the last.
+pub fn comma_separated(items: &[String]) -> Vec<String> {
+    let last = items.len().saturating_sub(1);
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            if index == last {
+                item.clone()
+            } else {
+                format!("{item},")
+            }
+        })
+        .collect()
+}
+
 /// Lines of at most `width` terminal columns, broken at spaces; a longer word keeps a line to itself.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     wrap_hanging(text, width, 0)

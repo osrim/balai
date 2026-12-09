@@ -2121,3 +2121,197 @@ fn keeps_the_fetch_failure_beside_an_open_pull_request() {
         "{listing}"
     );
 }
+
+/// Cloned repositories under the root, each with one landed idle worktree named after it.
+fn landed_in_each(fixture: &Fixture, names: &[&str]) -> Vec<PathBuf> {
+    names
+        .iter()
+        .map(|name| {
+            let (_, repo) = fixture.cloned_repo(name, "main");
+            fixture.idle_worktree(&repo, &format!("{name}-landed"));
+            repo
+        })
+        .collect()
+}
+
+fn dry_run_with(fixture: &Fixture, args: &[&str]) -> Output {
+    let mut command = fixture.dry_run_command();
+    command.args(args).env("COLUMNS", "200");
+    command.output().expect("balai runs")
+}
+
+#[test]
+fn repo_by_name_limits_the_plan_and_the_fetches_to_the_repositories_named() {
+    let fixture = Fixture::new();
+    let repos = landed_in_each(&fixture, &["alpha", "infra", "webapp"]);
+    let log = fixture.log_git_calls();
+
+    let output = dry_run_with(&fixture, &["--repo", "webapp", "--repo", "infra"]);
+
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with(
+            "Limited to 2 of 3 repositories: infra, webapp\n\nRemove 2 landed worktrees ("
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("alpha"), "{stdout}");
+    assert_eq!(
+        stderr,
+        "\nDry run: nothing removed. Run balai clean --repo webapp --repo infra to remove 2 worktrees.\n"
+    );
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert_eq!(
+        calls_in(&calls, &repos[0]),
+        ["rev-parse --path-format=absolute --git-common-dir"],
+        "{calls}"
+    );
+    for repo in &repos[1..] {
+        assert!(
+            calls_in(&calls, repo)
+                .iter()
+                .any(|call| call.starts_with("fetch ")),
+            "{calls}"
+        );
+    }
+}
+
+#[test]
+fn repo_by_path_selects_the_main_checkout_it_resolves_to() {
+    let fixture = Fixture::new();
+    landed_in_each(&fixture, &["infra", "webapp"]);
+    let link = fixture.root.join("home/link");
+    std::os::unix::fs::symlink(fixture.projects().join("webapp"), &link).expect("symlink");
+
+    for (folder, value) in [
+        (fixture.root.clone(), link.display().to_string()),
+        (fixture.projects(), "./webapp".to_owned()),
+        (fixture.projects().join("webapp"), ".".to_owned()),
+    ] {
+        let mut command = fixture.dry_run_command();
+        command.args(["--repo", &value]).current_dir(&folder);
+        let output = command.output().expect("balai runs");
+
+        let stdout = text(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{value}: {stdout}");
+        assert!(
+            stdout.starts_with("Limited to 1 of 2 repositories: webapp\n\n"),
+            "{value}: {stdout}"
+        );
+        assert!(!stdout.contains("infra"), "{value}: {stdout}");
+    }
+}
+
+#[test]
+fn repo_names_one_repository_once_however_often_it_is_given() {
+    let fixture = Fixture::new();
+    let repos = landed_in_each(&fixture, &["infra", "webapp"]);
+    let path = repos[1].display().to_string();
+
+    let output = dry_run_with(&fixture, &["--repo", "webapp", "--repo", &path]);
+
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.starts_with("Limited to 1 of 2 repositories: webapp\n\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_repo_value_that_matches_nothing_stops_before_any_fetch_with_exit_2() {
+    let fixture = Fixture::new();
+    landed_in_each(&fixture, &["alpha", "infra", "webapp"]);
+    let log = fixture.log_git_calls();
+    let root = fixture.shown(&fixture.projects());
+
+    for (args, error) in [
+        (
+            &["--repo", "webap", "--repo", "infar"][..],
+            "error: no repository matches `webap` and `infar`",
+        ),
+        (
+            &["--repo", "webapp", "--repo", "Infra"],
+            "error: no repository matches `Infra`",
+        ),
+    ] {
+        let output = dry_run_with(&fixture, args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(text(&output.stdout), "", "{args:?}");
+        assert_eq!(
+            text(&output.stderr),
+            format!("{error}\nhint: balai found these under {root}: alpha, infra, webapp\n"),
+            "{args:?}"
+        );
+    }
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert!(!calls.contains("fetch"), "{calls}");
+    assert!(!calls.contains("worktree list"), "{calls}");
+}
+
+#[test]
+fn the_no_match_hint_wraps_at_the_width_with_a_hanging_indent() {
+    let fixture = Fixture::new();
+    let code = fixture.code_root();
+    for name in [
+        "alpha", "beta", "gamma", "delta", "epsilon", "infra", "webapp",
+    ] {
+        init_repo(&code.join(name));
+    }
+
+    let output = fixture
+        .dry_run_command()
+        .args(["--repo", "webap"])
+        .env("COLUMNS", "48")
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        text(&output.stderr),
+        "error: no repository matches `webap`\n\
+         hint: balai found these under ~/code: alpha,\n  \
+         beta, delta, epsilon, gamma, infra, webapp\n"
+    );
+}
+
+#[test]
+fn a_repo_value_with_no_repository_found_points_to_where_balai_looks() {
+    let fixture = Fixture::new();
+
+    let output = dry_run_with(&fixture, &["--repo", "webapp"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        text(&output.stderr),
+        "error: no repository matches `webapp`\nhint: balai looks one folder below each root\n"
+    );
+}
+
+#[test]
+fn a_limited_run_with_nothing_to_clean_names_its_repositories() {
+    let fixture = Fixture::new();
+    for name in ["alpha", "infra", "webapp"] {
+        let repo = fixture.repo(name);
+        fixture.worktree(&repo, &format!("{name}-recent"));
+    }
+
+    for (args, expected) in [
+        (
+            &["--repo", "webapp"][..],
+            "Nothing to clean in webapp. 1 worktree, none idle for 3 days.\n",
+        ),
+        (
+            &["--repo", "webapp", "--repo", "infra"],
+            "Nothing to clean in infra and webapp. 2 worktrees, none idle for 3 days.\n",
+        ),
+    ] {
+        let output = dry_run_with(&fixture, args);
+
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert_eq!(text(&output.stdout), expected, "{args:?}");
+        assert_eq!(text(&output.stderr), "", "{args:?}");
+    }
+}

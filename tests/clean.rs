@@ -434,6 +434,47 @@ fn y_confirms_a_wrapped_landed_question() {
 }
 
 #[test]
+fn repo_prunes_and_removes_only_in_the_repositories_it_names() {
+    let fixture = Fixture::new();
+    let mut gone = Vec::new();
+    for name in ["app", "other"] {
+        let (_, repo) = fixture.cloned_repo(name, "main");
+        fixture.idle_worktree(&repo, &format!("{name}-landed"));
+        let stale = fixture.idle_worktree(&repo, &format!("{name}-gone"));
+        fs::remove_dir_all(&stale).expect("remove worktree folder");
+        gone.push(repo.join(format!(".git/worktrees/{name}-gone")));
+    }
+    let pty = Pty::open();
+    let mut command = fixture.command(&["clean", "--repo", "app"]);
+    command
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .stdin(pty.stdio())
+        .stdout(pty.stdio())
+        .stderr(pty.stdio());
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.send("y\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        screen.starts_with("Limited to 1 of 2 repositories: app\n\n"),
+        "{screen}"
+    );
+    assert!(!fixture.worktrees().join("app-landed").exists(), "{screen}");
+    assert!(!gone[0].exists(), "{screen}");
+    assert!(
+        fixture.worktrees().join("other-landed").exists(),
+        "{screen}"
+    );
+    assert!(gone[1].exists(), "pruned outside the selection:\n{screen}");
+    assert!(!screen.contains("other"), "{screen}");
+}
+
+#[test]
 fn y_then_enter_confirms_the_landed_question() {
     let worktrees = Worktrees::new(true, false);
     let pty = Pty::open();

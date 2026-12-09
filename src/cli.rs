@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+
 use anstyle::Style;
 use clap::builder::styling::Styles;
 use clap::{ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -44,9 +46,14 @@ without changes or submodules, deletes each of their branches that points at
 the landed commit, and prunes stale records. It skips locked worktrees, then
 asks about each other idle worktree one by one, until you keep the rest.
 
+--repo limits one run to the repositories you name: the folder name of a
+main checkout, as the plan prints it, or a path to it. Repeat the flag to
+name more than one.
+
 {heading}Examples:{heading:#}
-  balai clean --dry-run    See the plan, remove nothing
-  balai clean              Remove landed worktrees, review the rest
+  balai clean --dry-run        See the plan, remove nothing
+  balai clean                  Remove landed worktrees, review the rest
+  balai clean --repo webapp    The same, for one repository
 
 {heading}Exit status:{heading:#}
   0    Done, or nothing to do
@@ -61,6 +68,10 @@ pub struct CleanArgs {
     /// Print the plan and remove nothing.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+
+    /// Look only at this repository, by folder name or path.
+    #[arg(long = "repo", value_name = "REPO")]
+    pub repos: Vec<OsString>,
 }
 
 /// Parses the arguments; help takes stdout's colour decision, a usage error stderr's.
@@ -194,5 +205,20 @@ mod tests {
             .command;
 
         assert!(args.dry_run);
+    }
+
+    #[test]
+    fn repo_is_repeatable_and_long_only() {
+        let Command::Clean(args) =
+            Cli::parse_from(["balai", "clean", "--repo", "webapp", "--repo", "infra"]).command;
+
+        assert_eq!(args.repos, ["webapp", "infra"]);
+        let command = Cli::command();
+        let clean = command.find_subcommand("clean").expect("clean");
+        let repo = clean
+            .get_arguments()
+            .find(|arg| arg.get_long() == Some("repo"))
+            .expect("--repo");
+        assert_eq!(repo.get_short(), None);
     }
 }

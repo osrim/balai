@@ -440,13 +440,14 @@ impl Fixture {
     fn plan_as(&self, deadline: Duration, github: &mut GitHub, progress: &dyn Progress) -> Plan {
         worktrees::plan(
             &[self.home.join("projects")],
-            Duration::ZERO,
+            &[],
             SystemTime::now() + Duration::from_secs(60),
             &self.home,
             deadline,
             github,
             progress,
         )
+        .expect("no --repo value to miss")
     }
 
     pub fn commit_submodule(&self, path: &str) {
