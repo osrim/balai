@@ -207,6 +207,7 @@ fn plan_repository(
         });
         Origin::Missing
     });
+    let candidate_in_repo = |entry| candidate(repo, entry, resolved_default.as_deref());
     for entry in idle {
         match review_reasons(&entry.path, &default_branch, &origin, pull_request_rule) {
             Ok((reasons, _)) if reasons.is_empty() => {
@@ -217,11 +218,10 @@ fn plan_repository(
                     });
                     continue;
                 }
-                plan.to_remove
-                    .push(candidate(repo, entry, resolved_default.as_deref()));
+                plan.to_remove.push(candidate_in_repo(entry));
             }
             Ok((reasons, pull_request)) => plan.reviews.push(Review {
-                candidate: candidate(repo, entry, resolved_default.as_deref()),
+                candidate: candidate_in_repo(entry),
                 reasons,
                 pull_request,
                 default_branch: default_branch.clone().ok(),
