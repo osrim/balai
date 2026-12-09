@@ -146,7 +146,13 @@ fn a_plan_written_to_a_pipe_keeps_the_live_line_on_the_terminal() {
         "{:?}",
         ended.output
     );
-    assert!(ended.output.ends_with("\r\x1b[K"), "{:?}", ended.output);
+    assert!(
+        ended.output.ends_with(
+            "\r\x1b[K\r\nDry run: nothing removed. Run balai clean to remove 1 worktree.\r\n"
+        ),
+        "{:?}",
+        ended.output
+    );
     let plan = fs::read_to_string(plan).expect("plan");
     assert!(plan.starts_with("Remove"), "{plan:?}");
     assert!(!plan.contains(['\x1b', '\r']), "{plan:?}");
@@ -163,7 +169,10 @@ fn with_stderr_off_the_terminal_no_live_line_is_written() {
     let ended = pty.spawn(command).finish();
 
     assert!(ended.status.success(), "{:?}", ended.output);
-    assert_eq!(fs::read_to_string(errors).expect("errors"), "");
+    assert_eq!(
+        fs::read_to_string(errors).expect("errors"),
+        "\nDry run: nothing removed. Run balai clean to remove 1 worktree.\n"
+    );
     assert!(ended.output.contains("Remove"), "{:?}", ended.output);
     assert!(!ended.output.contains("Finding"), "{:?}", ended.output);
 }

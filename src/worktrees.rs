@@ -152,11 +152,15 @@ impl Repository {
     fn new(path: PathBuf, entries: Result<Vec<Entry>>, cutoff: SystemTime) -> Self {
         let mut found = Plan::default();
         let idle: Vec<Idle> = match entries {
-            Ok(entries) => entries
-                .into_iter()
-                .skip(1)
-                .filter_map(|entry| plan_worktree_entry(&path, entry, cutoff, &mut found))
-                .collect(),
+            Ok(entries) => {
+                found.seen.repositories += 1;
+                found.seen.worktrees += entries.len().saturating_sub(1);
+                entries
+                    .into_iter()
+                    .skip(1)
+                    .filter_map(|entry| plan_worktree_entry(&path, entry, cutoff, &mut found))
+                    .collect()
+            }
             Err(error) => {
                 found.failures.push(Failure {
                     path: path.clone(),
@@ -399,7 +403,7 @@ fn plan_repository(
         if reasons.is_empty() {
             if let Err(refusal) = safety::removable(&identity.path, home) {
                 plan.skipped.push(Skipped {
-                    path: identity.path,
+                    identity,
                     reason: format!("{refusal:#}"),
                 });
                 continue;
@@ -456,7 +460,7 @@ fn plan_worktree_entry(
     }
     if locked.is_some() && !identity.path.exists() {
         plan.skipped.push(Skipped {
-            path: identity.path,
+            identity,
             reason: "locked, folder missing".to_owned(),
         });
         return None;
@@ -466,7 +470,7 @@ fn plan_worktree_entry(
         Ok(Some(git_dir)) => match locked {
             Some(reason) => {
                 plan.skipped.push(Skipped {
-                    path: identity.path,
+                    identity,
                     reason: lock_reason(&reason),
                 });
                 None

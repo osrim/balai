@@ -280,6 +280,84 @@ fn keys_typed_before_the_landed_question_do_not_answer_it() {
     assert!(worktrees.landed().exists());
 }
 
+/// A landed worktree and a stale record, so the landed question has three clauses and wraps.
+fn with_a_stale_record() -> (Worktrees, PathBuf) {
+    let worktrees = Worktrees::new(true, false);
+    let repo = worktrees.fixture.projects().join("app");
+    let gone = worktrees.fixture.idle_worktree(&repo, "gone");
+    fs::remove_dir_all(&gone).expect("remove worktree folder");
+    (worktrees, gone)
+}
+
+/// The question's rows joined as one line, and the non-blank lines below them.
+fn wrapped_question(ended: &Ended) -> (String, Vec<String>) {
+    let lines = ended.screen.lines();
+    let screen = lines.join("\n");
+    let first = lines
+        .iter()
+        .position(|line| line.starts_with(LANDED_QUESTION))
+        .unwrap_or_else(|| panic!("no landed question:\n{screen}"));
+    assert_eq!(lines[first].chars().count(), 80, "not wrapped:\n{screen}");
+    let question = format!("{}{}", lines[first], lines[first + 1]);
+    let below = lines[first + 2..]
+        .iter()
+        .filter(|line| !line.is_empty())
+        .cloned()
+        .collect();
+    (question, below)
+}
+
+#[test]
+fn ctrl_c_at_a_wrapped_landed_question_leaves_it_whole_with_stopped() {
+    let (worktrees, gone) = with_a_stale_record();
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.send(CTRL_C);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(130), "{screen}");
+    let (question, below) = wrapped_question(&ended);
+    assert!(
+        question.ends_with(", delete 1 branch and prune stale records in 1 repository? stopped"),
+        "{screen}"
+    );
+    assert_eq!(below, ["Nothing removed.", "Stopped."], "{screen}");
+    assert!(worktrees.landed().exists());
+    let records = worktrees.fixture.projects().join("app/.git/worktrees/gone");
+    assert!(records.exists(), "pruned {}", gone.display());
+}
+
+#[test]
+fn y_confirms_a_wrapped_landed_question() {
+    let (worktrees, _) = with_a_stale_record();
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.press("y");
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let (question, below) = wrapped_question(&ended);
+    assert!(
+        question.ends_with(" and prune stale records in 1 repository? yes"),
+        "{screen}"
+    );
+    assert!(below[0].contains("removed  app  landed  "), "{screen}");
+    assert!(below[1].starts_with("Removed 1 worktree."), "{screen}");
+    assert!(!screen.contains("(y/N)"), "{screen}");
+    assert!(!worktrees.landed().exists());
+    let records = worktrees.fixture.projects().join("app/.git/worktrees/gone");
+    assert!(!records.exists(), "{screen}");
+}
+
 #[test]
 fn y_then_enter_confirms_the_landed_question() {
     let worktrees = Worktrees::new(true, false);

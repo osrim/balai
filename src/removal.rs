@@ -27,9 +27,9 @@ pub struct Summary {
 
 pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<()> {
     let repositories_to_prune = plan.repositories_with_stale_records();
-    if let Some(question) = question(plan, repositories_to_prune.len()) {
+    if let Some(heading) = plan.remove_heading() {
         summary.asked = true;
-        if prompt.confirm(&question)? {
+        if prompt.confirm(&format!("{heading}?"))? {
             summary.confirmed = true;
             remove_landed(plan, home, prompt, summary);
             prune_records(&repositories_to_prune, summary);
@@ -58,10 +58,7 @@ fn remove_landed(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mu
             ));
         }
         let landed = Authorization::Landed {
-            default_branch: plan
-                .default_branches
-                .get(&identity.repo)
-                .map(String::as_str),
+            keeps_branch: plan.kept_branch(candidate).is_some(),
         };
         let outcome = worktree_removal::remove(identity, landed, home);
         prompt.progress().finished(index);
@@ -205,24 +202,6 @@ fn prune_records(repositories: &[&Path], summary: &mut Summary) {
                 error,
             }),
         }
-    }
-}
-
-fn question(plan: &Plan, repositories_to_prune: usize) -> Option<String> {
-    let total: Size = plan.to_remove.iter().map(|candidate| candidate.size).sum();
-    let remove = format!(
-        "{} ({total})",
-        count(plan.to_remove.len(), "landed worktree")
-    );
-    let prune = match repositories_to_prune {
-        1 => "stale records in 1 repository".to_owned(),
-        n => format!("stale records in {n} repositories"),
-    };
-    match (plan.to_remove.is_empty(), repositories_to_prune == 0) {
-        (true, true) => None,
-        (false, true) => Some(format!("Remove {remove}?")),
-        (true, false) => Some(format!("Prune {prune}?")),
-        (false, false) => Some(format!("Remove {remove} and prune {prune}?")),
     }
 }
 
@@ -604,10 +583,11 @@ mod tests {
             ..Plan::default()
         };
 
-        assert_eq!(
-            question(&plan, plan.repositories_with_stale_records().len()).as_deref(),
-            Some("Prune stale records in 2 repositories?")
-        );
+        let mut answer = Script::new([Reply::No]);
+
+        run(&plan, Path::new("/Users/dev"), &mut answer);
+
+        assert_eq!(answer.questions, ["Prune stale records in 2 repositories?"]);
     }
 
     #[test]
@@ -706,6 +686,28 @@ mod tests {
         assert!(!path.exists());
         assert!(fixture.has_branch("main"));
         assert!(fixture.has_branch("kept"));
+    }
+
+    #[test]
+    fn keeps_the_branch_the_plan_keeps_after_its_other_checkout_switched_away() {
+        let fixture = Fixture::new();
+        let landed = fixture.worktree("shared");
+        let other = fixture.home.join("worktrees/other");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", "--force", &text(&other), "shared"],
+        );
+        fs::write(other.join("notes.txt"), "work in progress\n").unwrap();
+        let plan = fixture.plan();
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
+        assert_eq!(plan.reviews.len(), 1, "{plan}");
+        git(&other, &["switch", "-q", "--detach"]);
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!landed.exists());
+        assert!(fixture.has_branch("shared"));
+        assert!(summary.failures.is_empty(), "{summary}");
     }
 
     #[test]
