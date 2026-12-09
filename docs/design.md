@@ -50,8 +50,9 @@ attached, so an unattended run never waits for input.
 - The config lists the project roots. balai looks for git repositories one
   level below each root, and setup suggests roots by finding repositories
   under your home folder.
-- balai runs a repository's git calls from its main checkout, which it
-  resolves through git's common directory.
+- balai runs the git calls that act on a whole repository, such as the fetch,
+  `git worktree list`, `git worktree prune`, and `git worktree remove`, from
+  its main checkout, which it resolves through git's common directory.
 - Each root starts with `/` or `~/`, or is `~` alone. When a root has any
   other form, such as `projects` or `~other/projects`, balai stops with an
   error that names the root and the config file, and exits with code 1. It
@@ -73,7 +74,7 @@ attached, so an unattended run never waits for input.
   unattended.
 - An interactive run lists the landed worktrees and asks once to remove all of
   them. Then it asks about each review.
-- The same question names the branches balai deletes and the number of
+- The same question gives the number of branches balai deletes and of
   repositories whose stale records it prunes. balai prunes only after you
   answer yes. It runs `git worktree prune` in each of those repositories, so
   it also prunes a record that went stale after the plan, and the summary
@@ -87,16 +88,18 @@ attached, so an unattended run never waits for input.
   - `1`: a step failed, such as a failed fetch, a fetch or `gh` call that
     didn't answer in time, or a removal that balai refused. balai also exits
     with 1 when it stops before the plan on a setup error: no config, a
-    config it can't read or parse, no `roots`, a root that doesn't start with
-    `/` or `~/`, another run that holds the lock, or no terminal that can move
-    the cursor.
+    config it can't read or parse, no `roots`, a root that isn't `~` and
+    doesn't start with `/` or `~/`, or, outside a dry run, another run that
+    holds the lock or no terminal that can move the cursor.
   - `2`: the arguments are wrong.
-  - `130`: you pressed Ctrl-C at a question. balai prints the summary so far,
-    ends it with `Stopped.`, and removes nothing more.
+  - `130`: in an interactive run, you pressed Ctrl-C at a question. balai
+    prints the summary so far, ends it with `Stopped.`, and removes nothing
+    more.
 - Ctrl-C at any other time, while balai plans, fetches, or removes, ends the
   running `git` and `gh` calls, and then the signal itself ends balai, with no
-  summary. Your shell reports status 130. SIGTERM and SIGHUP end balai the
-  same way.
+  summary. Your shell reports status 130. SIGTERM and SIGHUP end balai and its
+  fetch and `gh` calls the same way. Sent to balai alone, they don't reach a
+  running `git` call, such as `git worktree remove`, which can keep running.
 - balai reports each skipped check, such as the pull request check when `gh`
   isn't installed.
 - An unattended run writes to `~/Library/Logs/balai/balai.log`, and ends with
@@ -111,9 +114,9 @@ attached, so an unattended run never waits for input.
 - balai never removes a path outside `$HOME`, or `$HOME` itself, after
   resolving symlinks. This applies to paths from user-defined targets too.
   balai checks a worktree against this rule twice. When it builds the plan,
-  it lists a landed worktree outside `$HOME` as skipped, which keeps exit
-  code 0. Right before each removal, including a review's Delete, it checks
-  again and keeps a worktree that fails the rule as a failed step.
+  it lists a clean landed worktree outside `$HOME` as skipped, which keeps
+  exit code 0. Right before each removal, including a review's Delete, it
+  checks again and keeps a worktree that fails the rule as a failed step.
 - balai deletes permanently. It doesn't move files to the Trash.
 - balai never forces the removal of a landed worktree. A landed worktree that
   has submodules becomes a review with the reason `has submodules`, because
@@ -167,8 +170,9 @@ For each idle linked worktree, balai does one of these:
 - **Skips it** when it's locked.
 - **Makes it a review** in every other case. Examples are an open pull
   request, a pull request closed without merging, no pull request, a landed
-  worktree with changes or submodules, and a failed fetch. An interactive run
-  asks about each review. An unattended run keeps it.
+  worktree with changes or submodules, and a failed fetch when HEAD isn't the
+  exact commit of a merged pull request. An interactive run asks about each
+  review. An unattended run keeps it.
 
 For a review, an interactive run shows the last commit, the commits ahead of
 the default branch, the commits that exist only in this branch, the pull
@@ -185,20 +189,22 @@ The landed check works like this:
   fetches only when you turn that on in setup, because SSH agents that ask for
   approval could prompt with nobody present. See
   [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
+- After a failed fetch, balai doesn't compare with the default branch, so a
+  worktree has landed only when its HEAD is the exact commit of a merged pull
+  request. The repository's other worktrees become reviews.
 - balai fetches the first repository alone, then up to 8 at once.
 - Each fetch passes `--no-auto-maintenance`, so git starts no background
   maintenance, `--no-write-fetch-head`, so git leaves `FETCH_HEAD` as it was,
   and `--no-recurse-submodules`, so git fetches nothing for submodules. These
-  flags need git 2.29 or newer. With an older git, the fetch fails and is
-  reported as a failed step.
+  flags need git 2.29 or newer.
 - balai runs each fetch and `gh` call without a terminal, so nothing can ask
   in the terminal for a passphrase, a host key, or a login. A fetch that needs
-  one fails, and its worktrees become reviews. An SSH agent's approval dialog,
-  an askpass program, or a credential helper can still ask in a window.
+  one fails. An SSH agent's approval dialog, an askpass program, or a
+  credential helper can still ask in a window.
 - Each fetch and `gh` call has 30 seconds. When a host doesn't answer in time,
   balai stops every fetch to that host for the rest of the run, and those
-  worktrees become reviews. When a pull request lookup doesn't answer in time,
-  balai looks up nothing more in that run.
+  fetches fail. When a pull request lookup doesn't answer in time, balai looks
+  up nothing more in that run.
 - A repository without a remote uses its local default branch.
 - The pull request rule needs `gh` 2.57 or newer, a GitHub remote, and a
   branch name that is valid UTF-8. Otherwise balai skips that check and

@@ -10,8 +10,9 @@ later run, and setup says so. A stale ref can also make a worktree look landed
 when it isn't: after someone rewrites the default branch with a force push,
 the stale ref still holds the commits the rewrite dropped, so balai can remove
 a worktree whose HEAD is one of them and delete its branch. A run that fetches
-uses a forced refspec, so it compares with the rewritten branch, and a failed
-fetch makes the repository's worktrees reviews.
+uses a forced refspec, so it compares with the rewritten branch. A failed
+fetch makes the repository's worktrees reviews, unless a worktree's HEAD is the
+exact commit of a merged pull request.
 
 ## Considered options
 
