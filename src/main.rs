@@ -9,42 +9,45 @@ mod prompt;
 mod removal;
 mod review;
 mod safety;
+mod screen;
 mod size;
+mod style;
+mod term;
 mod worktrees;
 
 #[cfg(test)]
 mod test_support;
 
 use std::env;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
-use clap::Parser;
-
-use cli::{CleanArgs, Cli, Command};
+use cli::{CleanArgs, Command};
 use config::Config;
 use plan::Plan;
 use prompt::{Choice, Interrupted, Launch, Prompt};
 use removal::Summary;
+use screen::Screen;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const STOPPED_BY_CTRL_C: u8 = 130;
 
 fn main() -> anyhow::Result<ExitCode> {
-    match Cli::parse().command {
-        Command::Clean(args) => clean(&args),
+    let mut screen = Screen::new(&term::Env::from_process());
+    match cli::parse(screen.out()?.decision, screen.err()?.decision).command {
+        Command::Clean(args) => clean(&args, &mut screen),
     }
 }
 
-fn clean(args: &CleanArgs) -> anyhow::Result<ExitCode> {
+fn clean(args: &CleanArgs, screen: &mut Screen) -> anyhow::Result<ExitCode> {
     let home = env::home_dir().context("can't find your home folder")?;
     let config = config::load(&home)?;
     if args.dry_run {
         let plan = build_plan(&config, &home);
-        print!("{plan}");
+        screen.print(&plan)?;
         return Ok(exit_code(plan.failures.is_empty()));
     }
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
@@ -54,9 +57,9 @@ fn clean(args: &CleanArgs) -> anyhow::Result<ExitCode> {
     }
     let _lock = lock::acquire(&home)?;
     let plan = build_plan(&config, &home);
-    print!("{plan}");
-    let summary = remove_then_review(&plan, &home, &mut Terminal, &mut prompt::System)?;
-    print!("{summary}");
+    screen.print(&plan)?;
+    let summary = remove_then_review(&plan, &home, &mut Terminal { screen }, &mut prompt::System)?;
+    screen.print(&summary)?;
     if summary.interrupted {
         return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
     }
@@ -94,14 +97,20 @@ fn exit_code(succeeded: bool) -> ExitCode {
     }
 }
 
-struct Terminal;
+struct Terminal<'a> {
+    screen: &'a mut Screen,
+}
 
-impl Prompt for Terminal {
+impl Prompt for Terminal<'_> {
     fn show(&mut self, text: &str) {
-        eprint!("{text}");
+        self.screen
+            .err()
+            .and_then(|err| err.write_all(text.as_bytes()))
+            .expect("failed printing to stderr");
     }
 
     fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
+        self.screen.err()?;
         let answer = dialoguer::Confirm::new()
             .with_prompt(question)
             .default(false)
@@ -110,6 +119,7 @@ impl Prompt for Terminal {
     }
 
     fn choose(&mut self, question: &str, choices: &[Choice]) -> anyhow::Result<Choice> {
+        self.screen.err()?;
         let keep = choices
             .iter()
             .position(|choice| *choice == Choice::Keep)

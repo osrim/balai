@@ -1325,3 +1325,35 @@ fn ignores_a_root_that_is_a_checkout_with_an_upper_case_git_folder() {
         "{listing}"
     );
 }
+
+#[test]
+fn writes_no_escape_or_carriage_return_to_files() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.idle_worktree(&repo, "landed");
+    let broken = fixture.idle_worktree(&repo, "broken");
+    fs::write(git_dir(&broken).join("index"), "not an index").expect("corrupt index");
+    let stdout = fixture.root.join("stdout.txt");
+    let stderr = fixture.root.join("stderr.txt");
+
+    let status = fixture
+        .dry_run_command()
+        .env("TERM", "xterm-256color")
+        .env("CLICOLOR", "1")
+        .env("CI", "true")
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .stdout(File::create(&stdout).expect("stdout file"))
+        .stderr(File::create(&stderr).expect("stderr file"))
+        .status()
+        .expect("balai runs");
+
+    let written = fs::read_to_string(&stdout).expect("stdout")
+        + &fs::read_to_string(&stderr).expect("stderr");
+    assert_eq!(status.code(), Some(1), "{written}");
+    assert!(
+        written.contains("Remove:") && written.contains("Failed:"),
+        "{written}"
+    );
+    assert!(!written.contains(['\x1b', '\r']), "{written:?}");
+}

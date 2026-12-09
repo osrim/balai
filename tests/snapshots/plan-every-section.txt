@@ -1,0 +1,20 @@
+Remove:
+  /Users/dev/worktrees/app/landed  12.3 MB
+  /Users/dev/worktrees/app/merged  840 B
+Total: 12.3 MB
+
+Review:
+  /Users/dev/worktrees/app/open  4.5 kB  pull request is open, has uncommitted changes  https://github.com/acme/app/pull/7
+  /Users/dev/worktrees/app/local  2.0 GB  not in the default branch
+
+Skipped:
+  /Users/dev/worktrees/app/locked: locked, folder missing
+
+Worktree records to prune: 1
+  /Users/dev/worktrees/app/gone
+
+Skipped checks:
+  gh isn't installed: 1 worktree affected
+
+Failed:
+  /Users/dev/projects/broken: git worktree list failed: not a git repository

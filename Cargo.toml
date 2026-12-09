@@ -9,6 +9,8 @@ repository = "https://github.com/osrim/balai"
 publish = false
 
 [dependencies]
+anstream = { version = "1.0.0", default-features = false }
+anstyle = "1.0.14"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 dialoguer = { version = "0.12.0", default-features = false }
@@ -16,4 +18,5 @@ serde = { version = "1.0.230", features = ["derive"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]
+rustix = { version = "1.1.6", features = ["pty"] }
 tempfile = "3.27.0"
