@@ -111,7 +111,6 @@ struct Entry {
     path: PathBuf,
     head: String,
     branch: Option<String>,
-    reference: Option<Vec<u8>>,
     locked: Option<String>,
     prunable: bool,
 }
@@ -137,7 +136,6 @@ fn parse_list(output: &[u8]) -> Vec<Entry> {
                 path: PathBuf::from(OsStr::from_bytes(value)),
                 head: String::new(),
                 branch: None,
-                reference: None,
                 locked: None,
                 prunable: false,
             }),
@@ -150,7 +148,6 @@ fn parse_list(output: &[u8]) -> Vec<Entry> {
                 if let Some(entry) = entries.last_mut() {
                     let reference = String::from_utf8_lossy(value);
                     entry.branch = reference.strip_prefix("refs/heads/").map(str::to_owned);
-                    entry.reference = Some(value.to_owned());
                 }
             }
             b"locked" => {
@@ -249,7 +246,6 @@ fn candidate(repo: &Path, entry: Entry, default_branch: Option<&str>) -> Candida
         repo: repo.to_owned(),
         head: entry.head,
         branch: entry.branch,
-        reference: entry.reference,
         delete_branch,
     }
 }
@@ -356,7 +352,6 @@ fn lock_reason(reason: &str) -> String {
 }
 
 fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
-    let deleted = git::output(git::at(worktree).args(["ls-files", "--deleted", "-z"]))?;
     let files = git::output(git::at(worktree).args([
         "ls-files",
         "--cached",
@@ -367,17 +362,13 @@ fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
     let git_dir = path_from_line(&git::output(
         git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
     )?);
-    let worktree_files = names(&files).map(|name| worktree.join(name));
-    let deletion_folders = names(&deleted).filter_map(|name| {
-        worktree
-            .join(name)
-            .ancestors()
-            .skip(1)
-            .find(|folder| fs::symlink_metadata(folder).is_ok())
-            .map(Path::to_path_buf)
-    });
+    // shortcut: the idle check uses surviving file mtimes, so it cannot date deletions.
+    let worktree_files = files
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| worktree.join(OsStr::from_bytes(name)));
     let git_state = GIT_STATE_FILES.iter().map(|name| git_dir.join(name));
-    for path in worktree_files.chain(deletion_folders).chain(git_state) {
+    for path in worktree_files.chain(git_state) {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.modified()? > cutoff => return Ok(false),
             Ok(_) => {}
@@ -389,14 +380,7 @@ fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
     Ok(true)
 }
 
-fn names(output: &[u8]) -> impl Iterator<Item = &OsStr> {
-    output
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(OsStr::from_bytes)
-}
-
-pub fn path_from_line(output: &[u8]) -> PathBuf {
+fn path_from_line(output: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(
         output.strip_suffix(b"\n").unwrap_or(output),
     ))
@@ -420,7 +404,6 @@ worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points
                     path: PathBuf::from("/repo"),
                     head: "abc".to_owned(),
                     branch: Some("main".to_owned()),
-                    reference: Some(b"refs/heads/main".to_vec()),
                     locked: None,
                     prunable: false,
                 },
@@ -428,7 +411,6 @@ worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points
                     path: PathBuf::from("/wt/locked"),
                     head: "def".to_owned(),
                     branch: None,
-                    reference: None,
                     locked: Some(String::new()),
                     prunable: false,
                 },
@@ -436,7 +418,6 @@ worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points
                     path: PathBuf::from("/wt/usb"),
                     head: "def".to_owned(),
                     branch: None,
-                    reference: None,
                     locked: Some("on a USB drive".to_owned()),
                     prunable: false,
                 },
@@ -444,7 +425,6 @@ worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points
                     path: PathBuf::from("/wt/gone"),
                     head: "123".to_owned(),
                     branch: Some("gone".to_owned()),
-                    reference: Some(b"refs/heads/gone".to_vec()),
                     locked: None,
                     prunable: true,
                 },

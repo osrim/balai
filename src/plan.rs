@@ -21,7 +21,6 @@ pub struct Candidate {
     pub repo: PathBuf,
     pub head: String,
     pub branch: Option<String>,
-    pub reference: Option<Vec<u8>>,
     pub delete_branch: bool,
 }
 
