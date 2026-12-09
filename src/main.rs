@@ -124,9 +124,13 @@ impl Prompt for Terminal<'_> {
     }
 
     fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
-        let decision = self.open_frame(&[format!("? {question} (y/N) ")])?;
+        let decision = self.open_frame(&[
+            format!("? {question} (y/N) "),
+            format!("x {INVALID_ANSWER}"),
+        ])?;
         let answer = inquire::Confirm::new(question)
             .with_default(false)
+            .with_error_message(INVALID_ANSWER)
             .with_formatter(&|yes| if yes { "yes" } else { "no" }.to_owned())
             .with_render_config(render_config(decision, "no"))
             .prompt_skippable();
@@ -156,8 +160,9 @@ impl Prompt for Terminal<'_> {
 }
 
 impl Terminal<'_> {
-    /// Hands stderr to a prompt of `lines`, with room below it so it never scrolls and the
-    /// saved cursor stays on its first row.
+    /// Hands stderr to a prompt of `lines`, with room below for every line it may grow to
+    /// (an error, a resize down to `NARROWEST_COLUMNS`), so it never scrolls and the saved
+    /// cursor stays on its first row.
     fn open_frame(&mut self, lines: &[String]) -> anyhow::Result<Decision> {
         self.screen.hand_over_to_prompt()?;
         termios::tcflush(io::stdin(), QueueSelector::IFlush)
@@ -199,14 +204,14 @@ impl Terminal<'_> {
 const SAVE_CURSOR: &str = "\x1b7";
 const RESTORE_CURSOR: &str = "\x1b8";
 const ERASE_BELOW: &str = "\x1b[J";
+const INVALID_ANSWER: &str = "Invalid answer, try typing 'y' for yes or 'n' for no";
+const NARROWEST_COLUMNS: u16 = 40;
 
-/// The rows `lines` take on a terminal `columns` wide, or on 80 columns when the width is unknown.
 fn frame_rows(lines: &[String], columns: u16) -> usize {
-    let columns = if columns == 0 {
-        80
-    } else {
-        usize::from(columns)
-    };
+    let columns = usize::from(match columns {
+        0 => NARROWEST_COLUMNS,
+        columns => columns.min(NARROWEST_COLUMNS),
+    });
     lines
         .iter()
         .map(|line| line.chars().count().div_ceil(columns).max(1))
@@ -247,16 +252,21 @@ mod tests {
 
     #[test]
     fn a_frame_counts_the_rows_of_a_wrapped_line() {
-        let help = format!("[{LIST_KEYS}]");
-
-        assert_eq!(frame_rows(&lines(&[&help]), 60), 2);
-        assert_eq!(frame_rows(&lines(&[&"x".repeat(120)]), 60), 2);
-        assert_eq!(frame_rows(&lines(&[&"x".repeat(121)]), 60), 3);
+        assert_eq!(frame_rows(&lines(&[&"x".repeat(60)]), 30), 2);
+        assert_eq!(frame_rows(&lines(&[&"x".repeat(61)]), 30), 3);
     }
 
     #[test]
-    fn a_frame_assumes_80_columns_when_the_width_is_unknown() {
-        assert_eq!(frame_rows(&lines(&[&"x".repeat(81)]), 0), 2);
+    fn a_frame_counts_rows_as_if_resized_down_to_the_narrowest_width() {
+        let help = format!("[{LIST_KEYS}]");
+
+        assert_eq!(frame_rows(&lines(&[&help]), 80), 2);
+        assert_eq!(frame_rows(&lines(&[&"x".repeat(41)]), 200), 2);
+    }
+
+    #[test]
+    fn a_frame_counts_rows_at_the_narrowest_width_when_the_width_is_unknown() {
+        assert_eq!(frame_rows(&lines(&[&"x".repeat(41)]), 0), 2);
     }
 
     #[test]
