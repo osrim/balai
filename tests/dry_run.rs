@@ -110,6 +110,7 @@ fn git_dir(worktree: &Path) -> PathBuf {
 
 fn age_worktree(worktree: &Path) {
     age_files_in(worktree);
+    age(worktree);
     let git_dir = git_dir(worktree);
     for name in ["HEAD", "index", "logs/HEAD"] {
         age(&git_dir.join(name));
@@ -124,16 +125,13 @@ fn age_files_in(dir: &Path) {
         }
         if path.is_dir() {
             age_files_in(&path);
-        } else {
-            age(&path);
         }
+        age(&path);
     }
 }
 
 fn age(path: &Path) {
-    File::options()
-        .write(true)
-        .open(path)
+    File::open(path)
         .expect("open to age")
         .set_modified(SystemTime::now() - TEN_DAYS)
         .expect("set modified");
@@ -455,9 +453,9 @@ fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
     fs::write(worktree.join("dir/file"), "a\n").expect("tracked file");
     run(&mut git(&worktree, &["add", "dir"]));
     run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
+    age_worktree(&worktree);
     fs::remove_dir_all(worktree.join("dir")).expect("remove dir");
     fs::write(worktree.join("dir"), "now a file\n").expect("file in its place");
-    age_worktree(&worktree);
 
     let listing = fixture.listing();
 
@@ -528,6 +526,42 @@ fn reports_missing_git_as_a_skipped_check() {
         .nth(1)
         .unwrap_or_else(|| panic!("no skipped checks section in:\n{stdout}"));
     assert!(skipped.contains("git"), "{stdout}");
+}
+
+#[test]
+fn leaves_out_a_worktree_whose_tracked_folder_was_deleted() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktree(&repo, "feature");
+    fs::create_dir_all(worktree.join("dir/sub")).expect("dirs");
+    fs::write(worktree.join("dir/sub/file"), "a\n").expect("tracked file");
+    run(&mut git(&worktree, &["add", "dir"]));
+    run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
+    age_worktree(&worktree);
+    fs::remove_dir_all(worktree.join("dir/sub")).expect("remove sub");
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktree(&repo, "feature");
+    fs::remove_file(worktree.join("README.md")).expect("delete tracked file");
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    assert!(
+        listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
 }
 
 #[test]
