@@ -50,6 +50,8 @@ attached, so an unattended run never waits for input.
 - The config lists the project roots. balai looks for git repositories one
   level below each root, and setup suggests roots by finding repositories
   under your home folder.
+- balai runs a repository's git calls from its main checkout, which it
+  resolves through git's common directory.
 - Each root starts with `/` or `~/`, or is `~` alone. When a root has any
   other form, such as `projects` or `~other/projects`, balai stops with an
   error that names the root and the config file, and exits with code 1. It
