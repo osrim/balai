@@ -679,6 +679,14 @@ fn fetches_the_first_repository_alone_then_eight_at_once_and_calls_gh_one_at_a_t
             .count(),
         1
     );
+    assert_eq!(
+        gh_calls
+            .iter()
+            .filter(|event| *event == "start pr list")
+            .count(),
+        10,
+        "{gh_calls:?}"
+    );
 }
 
 #[test]
