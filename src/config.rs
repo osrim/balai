@@ -63,7 +63,15 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     let mut config: Config =
         toml::from_str(&text).with_context(|| format!("invalid config at {}", path.display()))?;
     for root in &mut config.roots {
-        *root = expand_tilde(root, home);
+        let expanded = expand_tilde(root, home);
+        if !expanded.is_absolute() {
+            bail!(
+                "invalid config at {}: the root {:?} is not an absolute path. Start it with / or ~/",
+                path.display(),
+                root.display().to_string()
+            );
+        }
+        *root = expanded;
     }
     Ok(config)
 }
@@ -127,7 +135,7 @@ mod tests {
 
     #[test]
     fn read_expands_tilde_in_roots() {
-        let (_dir, path) = write_config(r#"roots = ["~", "~/projects", "/srv/code", "~other/x"]"#);
+        let (_dir, path) = write_config(r#"roots = ["~", "~/projects", "/srv/code"]"#);
 
         let config = read(&path, Path::new(HOME)).unwrap();
 
@@ -137,9 +145,20 @@ mod tests {
                 PathBuf::from("/Users/someone"),
                 PathBuf::from("/Users/someone/projects"),
                 PathBuf::from("/srv/code"),
-                PathBuf::from("~other/x"),
             ]
         );
+    }
+
+    #[test]
+    fn read_rejects_a_relative_root() {
+        for root in ["projects", "~other/x", ""] {
+            let (_dir, path) = write_config(&format!("roots = [\"/srv/code\", \"{root}\"]"));
+
+            let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
+
+            assert!(error.contains(&format!("\"{root}\"")), "{error}");
+            assert!(error.contains(&path.display().to_string()), "{error}");
+        }
     }
 
     #[test]
