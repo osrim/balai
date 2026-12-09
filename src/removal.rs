@@ -282,7 +282,7 @@ impl Render for Summary {
             }
         }
         if self.interrupted {
-            writeln!(f, "\nStopped. Everything not listed above is untouched.")?;
+            writeln!(f, "\nStopped.")?;
         }
         Ok(())
     }
