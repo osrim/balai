@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -165,18 +165,33 @@ impl Repository {
         cutoff: SystemTime,
     ) -> Self {
         let mut found = Plan::default();
-        let idle: Vec<Idle> = match entries.and_then(|entries| listed_from(&path, entries)) {
-            Ok(entries) => {
-                let whole_repository = is_under_a_root(&path, roots);
-                let linked: Vec<Entry> = entries
-                    .into_iter()
-                    .skip(1)
-                    .filter(|entry| {
-                        whole_repository || is_under_a_root(&entry.identity.path, roots)
-                    })
-                    .collect();
+        let scoped = entries
+            .and_then(|entries| listed_from(&path, entries))
+            .and_then(|entries| {
+                let whole_repository = is_under_a_root(&path, roots)
+                    .with_context(|| format!("can't resolve {}", path.display()))?;
+                Ok((whole_repository, entries))
+            });
+        let idle: Vec<Idle> = match scoped {
+            Ok((whole_repository, entries)) => {
                 found.seen.repositories += 1;
-                found.seen.worktrees += linked.len();
+                let mut linked = Vec::new();
+                for entry in entries.into_iter().skip(1) {
+                    let in_scope = if whole_repository {
+                        Ok(true)
+                    } else {
+                        is_under_a_root(&entry.identity.path, roots)
+                    };
+                    match in_scope {
+                        Ok(true) => linked.push(entry),
+                        Ok(false) => continue,
+                        Err(_) => found.skipped.push(Skipped {
+                            identity: entry.identity,
+                            reason: "can't resolve the folder".to_owned(),
+                        }),
+                    }
+                    found.seen.worktrees += 1;
+                }
                 linked
                     .into_iter()
                     .filter_map(|entry| {
@@ -266,8 +281,23 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
     repositories
 }
 
-fn is_under_a_root(path: &Path, roots: &[PathBuf]) -> bool {
-    roots.iter().any(|root| path.starts_with(root))
+/// Compares real paths, so a symlink can't bring a folder outside the roots under one.
+fn is_under_a_root(path: &Path, roots: &[PathBuf]) -> io::Result<bool> {
+    let real = real_path(path)?;
+    Ok(roots.iter().any(|root| real.starts_with(root)))
+}
+
+/// A missing folder, such as a stale record's, resolves through its parent.
+fn real_path(path: &Path) -> io::Result<PathBuf> {
+    match path.canonicalize() {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return Err(error);
+            };
+            Ok(parent.canonicalize()?.join(name))
+        }
+        resolved => resolved,
+    }
 }
 
 fn is_git_metadata_name(path: &Path) -> bool {
@@ -683,6 +713,8 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+
     use crate::gh::State;
     use crate::progress::{self, Silent};
     use crate::removal::{self, Summary};
@@ -734,8 +766,13 @@ mod tests {
         let first = fixture.worktree("a-feature");
         let later = fixture.worktree("z-later");
         let outside = fixture.worktree_at(&fixture.home.join("elsewhere/outside"), "outside");
+        fixture.worktree_at(&root.join("nested/moved"), "moved");
+        let moved_parent = fixture.home.join("elsewhere/moved-parent");
+        fs::rename(root.join("nested"), &moved_parent).unwrap();
+        symlink(&moved_parent, root.join("nested")).unwrap();
         fs::write(fixture.repo.join(".git/info/exclude"), "*.local\n").unwrap();
         fs::write(outside.join("settings.local"), "kept\n").unwrap();
+        fs::write(moved_parent.join("moved/settings.local"), "kept\n").unwrap();
 
         let plan = plan_under(&root, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
@@ -747,6 +784,11 @@ mod tests {
         assert!(!fixture.has_branch("a-feature") && !fixture.has_branch("z-later"));
         assert!(outside.join("settings.local").exists(), "{summary}");
         assert!(fixture.has_branch("outside"));
+        assert!(
+            moved_parent.join("moved/settings.local").exists(),
+            "{summary}"
+        );
+        assert!(fixture.has_branch("moved"));
         assert!(fixture.repo.join("README.md").exists());
         assert!(fixture.has_branch("main"));
     }
@@ -771,6 +813,22 @@ mod tests {
         assert_eq!(summary.pruned, 0, "{summary}");
         let listing = git(&fixture.repo, &["worktree", "list", "--porcelain"]);
         assert_eq!(listing.matches("prunable").count(), 2, "{listing}");
+    }
+
+    #[test]
+    fn keeps_and_reports_a_worktree_it_cannot_resolve_for_a_main_checkout_outside_the_roots() {
+        let fixture = Fixture::new();
+        let root = fixture.home.join("worktrees");
+        fixture.worktree("live");
+        let gone = fixture.worktree_at(&fixture.home.join("elsewhere/gone/parent"), "gone");
+        fs::remove_dir_all(fixture.home.join("elsewhere/gone")).unwrap();
+
+        let plan = plan_under(&root, &fixture.home);
+
+        assert!(plan.records_to_prune.is_empty(), "{plan}");
+        assert_eq!(plan.skipped.len(), 1, "{plan}");
+        assert_eq!(plan.skipped[0].identity.path, gone, "{plan}");
+        assert_eq!(plan.skipped[0].reason, "can't resolve the folder", "{plan}");
     }
 
     #[test]
