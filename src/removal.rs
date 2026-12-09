@@ -8,6 +8,7 @@ use crate::git;
 use crate::plan::{Candidate, Failure, Plan};
 use crate::safety;
 use crate::size::Size;
+use crate::worktrees;
 
 pub trait Confirm {
     fn confirm(&mut self, question: &str) -> Result<bool>;
@@ -68,12 +69,14 @@ fn prune_records(plan: &Plan, summary: &mut Summary) {
         .map(|record| record.repo.as_path())
         .collect();
     for repo in repos {
-        match git::output(git::at(repo).args(["worktree", "prune"])) {
-            Ok(_) => {
+        let remaining = git::output(git::at(repo).args(["worktree", "prune"]))
+            .and_then(|_| worktrees::recorded_paths(repo));
+        match remaining {
+            Ok(remaining) => {
                 summary.pruned += plan
                     .records_to_prune
                     .iter()
-                    .filter(|record| record.repo == repo)
+                    .filter(|record| record.repo == repo && !remaining.contains(&record.path))
                     .count();
             }
             Err(error) => summary.failures.push(Failure {
@@ -529,6 +532,22 @@ mod tests {
         assert_eq!(summary.removed, 0);
         let failure = format!("{:#}", summary.failures[0].error);
         assert!(failure.contains("branch changed"), "{failure}");
+    }
+
+    #[test]
+    fn counts_only_the_records_git_pruned() {
+        let fixture = Fixture::new();
+        let back = fixture.worktree("back");
+        let away = fixture.home.join("away");
+        fs::rename(&back, &away).unwrap();
+        let plan = fixture.plan();
+        assert_eq!(plan.records_to_prune.len(), 1, "{plan}");
+        fs::rename(&away, &back).unwrap();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(fixture.records().contains(&text(&back)));
+        assert_eq!(summary.pruned, 0);
     }
 
     #[test]

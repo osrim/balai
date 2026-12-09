@@ -95,6 +95,10 @@ struct Entry {
     prunable: bool,
 }
 
+pub fn recorded_paths(repo: &Path) -> Result<Vec<PathBuf>> {
+    Ok(list(repo)?.into_iter().map(|entry| entry.path).collect())
+}
+
 fn list(repo: &Path) -> Result<Vec<Entry>> {
     let output = git::output(git::at(repo).args(["worktree", "list", "--porcelain", "-z"]))?;
     Ok(parse_list(&output))
