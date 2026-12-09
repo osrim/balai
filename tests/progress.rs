@@ -221,7 +221,7 @@ fn ctrl_c_while_planning_ends_balai_within_a_second_with_the_cursor_shown() {
     let pressed = Instant::now();
     session.send(CTRL_C);
     let ended = session.finish();
-    let took = pressed.elapsed();
+    let took = ended.exited.duration_since(pressed);
 
     assert!(took < Duration::from_secs(1), "{took:?}");
     assert_eq!(ended.status.signal(), Some(SIGINT), "{:?}", ended.status);

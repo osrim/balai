@@ -48,7 +48,7 @@ impl Pty {
         let name = ptsname(&controller, Vec::new()).expect("pty name");
         let terminal = rustix::fs::open(
             name.as_c_str(),
-            OFlags::RDWR | OFlags::NOCTTY,
+            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .expect("open the pty terminal");
@@ -132,6 +132,8 @@ pub struct Ended {
     pub status: ExitStatus,
     /// From the spawn to the first byte on the pty, `None` when nothing was written.
     pub first_output: Option<Duration>,
+    /// When `finish` saw the command exit, before the pty reader drained.
+    pub exited: Instant,
     pub modes: Termios,
     pub output: String,
     pub screen: Screen,
@@ -175,9 +177,9 @@ impl Session {
 
     pub fn finish(mut self) -> Ended {
         let started = Instant::now();
-        let status = loop {
+        let (status, exited) = loop {
             if let Some(status) = self.child.try_wait().expect("check the command") {
-                break status;
+                break (status, Instant::now());
             }
             if started.elapsed() > PATIENCE {
                 self.child.kill().expect("stop the command");
@@ -200,6 +202,7 @@ impl Session {
         screen.feed(&output[fed..]);
         Ended {
             status,
+            exited,
             first_output: self
                 .first_output
                 .get()
