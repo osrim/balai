@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
+use crate::gh::{self, PullRequest, State};
+use crate::identity::Identity;
+use crate::landed::PullRequests;
 use crate::plan::Plan;
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
 use crate::worktrees;
@@ -90,6 +93,66 @@ impl Launch for Launched {
     }
 }
 
+/// Answers pull request lookups from a table, and records every call.
+#[derive(Default)]
+pub struct GitHub {
+    unavailable: Option<&'static str>,
+    table: BTreeMap<(String, String), Vec<PullRequest>>,
+    failing: BTreeSet<(String, String)>,
+    pub probes: usize,
+    pub lookups: Vec<(String, String)>,
+}
+
+impl GitHub {
+    pub fn unavailable(reason: &'static str) -> Self {
+        Self {
+            unavailable: Some(reason),
+            ..Self::default()
+        }
+    }
+
+    pub fn with(mut self, branch: &str, state: State, head: &str) -> Self {
+        let pull_requests = self
+            .table
+            .entry((REPOSITORY.to_owned(), branch.to_owned()))
+            .or_default();
+        pull_requests.push(PullRequest {
+            state,
+            head: head.to_owned(),
+            url: format!(
+                "https://github.com/{REPOSITORY}/pull/{}",
+                pull_requests.len() + 1
+            ),
+        });
+        self
+    }
+
+    pub fn failing(mut self, branch: &str) -> Self {
+        self.failing
+            .insert((REPOSITORY.to_owned(), branch.to_owned()));
+        self
+    }
+}
+
+impl PullRequests for GitHub {
+    fn unavailable_reason(&mut self) -> Option<&'static str> {
+        self.probes += 1;
+        self.unavailable
+    }
+
+    fn pull_requests(&mut self, repository: &str, branch: &str) -> Result<Vec<PullRequest>> {
+        let key = (repository.to_owned(), branch.to_owned());
+        self.lookups.push(key.clone());
+        if self.failing.contains(&key) {
+            bail!("gh failed: lookup of {branch} failed");
+        }
+        Ok(self.table.get(&key).cloned().unwrap_or_default())
+    }
+}
+
+/// The GitHub repository of `Fixture::serve_origin_as_github`.
+pub const REPOSITORY: &str = "acme/app";
+
 pub struct Fixture {
     _dir: tempfile::TempDir,
     pub home: PathBuf,
@@ -110,6 +173,66 @@ impl Fixture {
             _dir: dir,
             home,
             repo,
+        }
+    }
+
+    /// A repository cloned from an upstream whose default branch is `default_branch`.
+    pub fn cloned(default_branch: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap().join("home");
+        let upstream = home.with_file_name("upstream");
+        fs::create_dir_all(&upstream).unwrap();
+        git(&upstream, &["init", "-q", "-b", default_branch]);
+        commit(&upstream, "README.md", "first");
+        let repo = home.join("projects/app");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["clone", "-q", &text(&upstream), "."]);
+        Self {
+            _dir: dir,
+            home,
+            repo,
+        }
+    }
+
+    pub fn upstream(&self) -> PathBuf {
+        self.home.with_file_name("upstream")
+    }
+
+    /// Points origin at `REPOSITORY` on GitHub, fetched from the upstream over a local ssh command.
+    pub fn serve_origin_as_github(&self) {
+        let github = format!("git@{}:{REPOSITORY}.git", gh::HOST);
+        let upload_pack = format!(
+            "serve() {{ exec git upload-pack '{}'; }}; serve",
+            text(&self.upstream())
+        );
+        git(&self.repo, &["remote", "set-url", "origin", &github]);
+        git(&self.repo, &["config", "ssh.variant", "simple"]);
+        git(&self.repo, &["config", "core.sshCommand", &upload_pack]);
+    }
+
+    pub fn break_origin_fetch(&self) {
+        git(&self.repo, &["config", "core.sshCommand", "false"]);
+    }
+
+    /// The worktree as `git worktree list` would show it.
+    pub fn identity(&self, worktree: &Path) -> Identity {
+        let head = git_command(worktree, &["rev-parse", "--verify", "-q", "HEAD"])
+            .output()
+            .unwrap();
+        let reference = git_command(worktree, &["symbolic-ref", "-q", "HEAD"])
+            .output()
+            .unwrap();
+        Identity {
+            path: worktree.to_owned(),
+            repo: self.repo.clone(),
+            head: head
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(head.stdout.trim_ascii_end()).into_owned()),
+            reference: reference
+                .status
+                .success()
+                .then(|| reference.stdout.trim_ascii_end().to_vec()),
         }
     }
 
@@ -145,11 +268,16 @@ impl Fixture {
     }
 
     pub fn plan(&self) -> Plan {
+        self.plan_with(&mut GitHub::default())
+    }
+
+    pub fn plan_with(&self, github: &mut GitHub) -> Plan {
         worktrees::plan(
             &[self.home.join("projects")],
             Duration::ZERO,
             SystemTime::now() + Duration::from_secs(60),
             &self.home,
+            github,
         )
     }
 

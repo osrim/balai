@@ -11,12 +11,186 @@ const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
 const GITHUB_HOSTS: [&str; 2] = [gh::HOST, "ssh.github.com"];
 
-pub struct DefaultBranch {
-    pub reference: String,
-    pub fetch: Result<()>,
+pub trait PullRequests {
+    /// Why pull requests can't be looked up in this run, or `None`.
+    fn unavailable_reason(&mut self) -> Option<&'static str>;
+
+    /// Every pull request, in any state, whose head branch is exactly `branch` in `repository`.
+    fn pull_requests(&mut self, repository: &str, branch: &str) -> Result<Vec<PullRequest>>;
 }
 
-pub fn fetched_default_branch(repo: &Path) -> Result<Option<DefaultBranch>> {
+/// The landed rule for one run: it asks whether pull requests are available at most once,
+/// and counts the worktrees whose pull request check it skipped.
+pub struct Rule<'a> {
+    pull_requests: &'a mut dyn PullRequests,
+    unavailable: Option<Option<&'static str>>,
+    skipped: BTreeMap<&'static str, usize>,
+}
+
+pub struct RepositoryCheck {
+    /// One per worktree, in the order they were given.
+    pub verdicts: Vec<Result<Verdict>>,
+    /// The resolved default branch, kept after a failed fetch so removal still protects it.
+    pub default_branch: Option<String>,
+    /// The default branch the worktrees were compared with: `None` when it wasn't found or fetched.
+    pub compared_with: Option<String>,
+    pub github_repository: Option<String>,
+    pub failures: Vec<anyhow::Error>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Verdict {
+    /// Why the worktree hasn't landed, empty when it has.
+    pub reasons: Vec<&'static str>,
+    pub pull_request: Option<PullRequest>,
+}
+
+impl<'a> Rule<'a> {
+    pub fn new(pull_requests: &'a mut dyn PullRequests) -> Self {
+        Self {
+            pull_requests,
+            unavailable: None,
+            skipped: BTreeMap::new(),
+        }
+    }
+
+    /// Fetches the repository's default branch, so call it only for a repository with idle worktrees.
+    pub fn check<'w>(
+        &mut self,
+        repo: &Path,
+        worktrees: impl IntoIterator<Item = &'w Identity>,
+    ) -> RepositoryCheck {
+        let mut failures = Vec::new();
+        let (default_branch, fetch) = match fetched_default_branch(repo) {
+            Ok(Some(branch)) => (Some(branch.reference), branch.fetch),
+            Ok(None) => (None, Ok(())),
+            Err(error) => (None, Err(error)),
+        };
+        let compared_with = match fetch {
+            Ok(()) => default_branch.clone().ok_or("default branch not found"),
+            Err(error) => {
+                failures.push(error);
+                Err("fetch failed")
+            }
+        };
+        let origin = origin(repo).unwrap_or_else(|error| {
+            failures.push(error);
+            Origin::Missing
+        });
+        let verdicts = worktrees
+            .into_iter()
+            .map(|identity| self.verdict(identity, &compared_with, &origin))
+            .collect();
+        RepositoryCheck {
+            verdicts,
+            default_branch,
+            compared_with: compared_with.ok(),
+            github_repository: match origin {
+                Origin::GitHub(repository) => Some(repository),
+                Origin::Missing | Origin::NotGitHub => None,
+            },
+            failures,
+        }
+    }
+
+    pub fn skipped_checks(&self) -> impl Iterator<Item = String> {
+        self.skipped.iter().map(|(reason, count)| {
+            let worktrees = if *count == 1 { "worktree" } else { "worktrees" };
+            format!("pull request check: {reason} ({count} {worktrees})")
+        })
+    }
+
+    fn verdict(
+        &mut self,
+        identity: &Identity,
+        compared_with: &Result<String, &'static str>,
+        origin: &Origin,
+    ) -> Result<Verdict> {
+        let mut reasons = Vec::new();
+        let mut pull_request = None;
+        let in_default_branch = match (compared_with, &identity.head) {
+            (Ok(_), None) => {
+                reasons.push("no commits");
+                false
+            }
+            (Ok(reference), Some(head)) => commit_is_in(&identity.path, head, reference)?,
+            (Err(reason), _) => {
+                reasons.push(*reason);
+                false
+            }
+        };
+        if identity.head.is_some() && !in_default_branch {
+            match self.pull_request(identity, origin)? {
+                None if compared_with.is_ok() => reasons.push("not in the default branch"),
+                None => {}
+                Some(found) => {
+                    match found.state {
+                        State::Merged => reasons.clear(),
+                        State::Open => reasons.push("pull request open"),
+                        State::Closed => reasons.push("pull request closed without merging"),
+                    }
+                    pull_request = Some(found);
+                }
+            }
+        }
+        Ok(Verdict {
+            reasons,
+            pull_request,
+        })
+    }
+
+    fn pull_request(
+        &mut self,
+        identity: &Identity,
+        origin: &Origin,
+    ) -> Result<Option<PullRequest>> {
+        let (Some(head), Some(branch)) = (&identity.head, identity.branch_utf8()) else {
+            return Ok(None);
+        };
+        let repository = match origin {
+            Origin::Missing => return Ok(None),
+            Origin::NotGitHub => return Ok(self.skip("remote isn't GitHub")),
+            Origin::GitHub(repository) => repository,
+        };
+        let Ok(branch) = branch else {
+            return Ok(self.skip("branch name isn't valid UTF-8"));
+        };
+        let pull_requests = &mut *self.pull_requests;
+        if let Some(reason) = *self
+            .unavailable
+            .get_or_insert_with(|| pull_requests.unavailable_reason())
+        {
+            return Ok(self.skip(reason));
+        }
+        Ok(self
+            .pull_requests
+            .pull_requests(repository, branch)?
+            .into_iter()
+            .filter(|pull_request| pull_request.head == *head)
+            .max_by_key(|pull_request| precedence(pull_request.state)))
+    }
+
+    fn skip(&mut self, reason: &'static str) -> Option<PullRequest> {
+        *self.skipped.entry(reason).or_default() += 1;
+        None
+    }
+}
+
+/// Never deleted: `main`, `master` and the repository's resolved default branch.
+pub fn is_default_branch(branch: &str, default_branch: Option<&str>) -> bool {
+    DEFAULT_BRANCH_NAMES.contains(&branch)
+        || default_branch.is_some_and(|reference| {
+            reference.strip_prefix("refs/heads/") == Some(branch)
+                || reference.strip_prefix(&format!("refs/remotes/{REMOTE}/")) == Some(branch)
+        })
+}
+
+struct DefaultBranch {
+    reference: String,
+    fetch: Result<()>,
+}
+
+fn fetched_default_branch(repo: &Path) -> Result<Option<DefaultBranch>> {
     if !has_remote(repo)? {
         let local = "refs/heads/";
         return Ok(
@@ -40,27 +214,19 @@ pub fn fetched_default_branch(repo: &Path) -> Result<Option<DefaultBranch>> {
     }))
 }
 
-pub fn is_default_branch(branch: &str, default_branch: Option<&str>) -> bool {
-    DEFAULT_BRANCH_NAMES.contains(&branch)
-        || default_branch.is_some_and(|reference| {
-            reference.strip_prefix("refs/heads/") == Some(branch)
-                || reference.strip_prefix(&format!("refs/remotes/{REMOTE}/")) == Some(branch)
-        })
-}
-
-pub fn commit_is_in(worktree: &Path, commit: &str, reference: &str) -> Result<bool> {
+fn commit_is_in(worktree: &Path, commit: &str, reference: &str) -> Result<bool> {
     let answer =
         git::query(git::at(worktree).args(["merge-base", "--is-ancestor", commit, reference]))?;
     Ok(answer.is_some())
 }
 
-pub enum Origin {
+enum Origin {
     Missing,
     NotGitHub,
     GitHub(String),
 }
 
-pub fn origin(repo: &Path) -> Result<Origin> {
+fn origin(repo: &Path) -> Result<Origin> {
     if !has_remote(repo)? {
         return Ok(Origin::Missing);
     }
@@ -71,54 +237,6 @@ pub fn origin(repo: &Path) -> Result<Origin> {
             None => Origin::NotGitHub,
         },
     )
-}
-
-#[derive(Default)]
-pub struct PullRequestRule {
-    gh_unavailable: Option<Option<&'static str>>,
-    skipped: BTreeMap<&'static str, usize>,
-}
-
-impl PullRequestRule {
-    pub fn pull_request(
-        &mut self,
-        identity: &Identity,
-        origin: &Origin,
-    ) -> Result<Option<PullRequest>> {
-        let (Some(head), Some(branch)) = (&identity.head, identity.branch_utf8()) else {
-            return Ok(None);
-        };
-        let repository = match origin {
-            Origin::Missing => return Ok(None),
-            Origin::NotGitHub => return Ok(self.skip("remote isn't GitHub")),
-            Origin::GitHub(repository) => repository,
-        };
-        let Ok(branch) = branch else {
-            return Ok(self.skip("branch name isn't valid UTF-8"));
-        };
-        if let Some(reason) = *self
-            .gh_unavailable
-            .get_or_insert_with(gh::unavailable_reason)
-        {
-            return Ok(self.skip(reason));
-        }
-        Ok(gh::pull_requests(repository, branch)?
-            .into_iter()
-            .filter(|pull_request| pull_request.head == *head)
-            .max_by_key(|pull_request| precedence(pull_request.state)))
-    }
-
-    pub fn skipped_checks(&self) -> impl Iterator<Item = String> {
-        self.skipped.iter().map(|(reason, count)| {
-            let worktrees = if *count == 1 { "worktree" } else { "worktrees" };
-            format!("pull request check: {reason} ({count} {worktrees})")
-        })
-    }
-
-    fn skip(&mut self, reason: &'static str) -> Option<PullRequest> {
-        *self.skipped.entry(reason).or_default() += 1;
-        None
-    }
 }
 
 fn precedence(state: State) -> u8 {
@@ -185,7 +303,547 @@ fn first_existing_branch(repo: &Path, namespace: &str) -> Result<Option<String>>
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::test_support::{Fixture, GitHub, REPOSITORY, commit, git, text};
+
+    fn check(fixture: &Fixture, github: &mut GitHub, worktrees: &[&Path]) -> RepositoryCheck {
+        let identities: Vec<Identity> = worktrees
+            .iter()
+            .map(|worktree| fixture.identity(worktree))
+            .collect();
+        Rule::new(github).check(&fixture.repo, &identities)
+    }
+
+    fn verdict(fixture: &Fixture, github: &mut GitHub, worktree: &Path) -> Verdict {
+        let mut check = check(fixture, github, &[worktree]);
+        assert!(check.failures.is_empty(), "{:?}", check.failures);
+        check.verdicts.remove(0).unwrap()
+    }
+
+    fn landed(pull_request: Option<PullRequest>) -> Verdict {
+        Verdict {
+            reasons: Vec::new(),
+            pull_request,
+        }
+    }
+
+    fn not_landed(reasons: &[&'static str], pull_request: Option<PullRequest>) -> Verdict {
+        Verdict {
+            reasons: reasons.to_vec(),
+            pull_request,
+        }
+    }
+
+    fn pull_request(state: State, head: &str, number: usize) -> PullRequest {
+        PullRequest {
+            state,
+            head: head.to_owned(),
+            url: format!("https://github.com/{REPOSITORY}/pull/{number}"),
+        }
+    }
+
+    fn head(worktree: &Path) -> String {
+        git(worktree, &["rev-parse", "HEAD"]).trim().to_owned()
+    }
+
+    fn ahead(fixture: &Fixture, name: &str) -> PathBuf {
+        let worktree = fixture.worktree(name);
+        commit(&worktree, "work.txt", "work");
+        worktree
+    }
+
+    fn github_fixture() -> Fixture {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        fixture
+    }
+
+    /// `origin/HEAD` names `trunk`, which the fetch can't reach.
+    fn github_fixture_on_trunk_that_cannot_fetch() -> Fixture {
+        let fixture = Fixture::new();
+        git(
+            &fixture.repo,
+            &["remote", "add", "origin", "git@github.com:acme/app.git"],
+        );
+        git(
+            &fixture.repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        fixture.break_origin_fetch();
+        fixture
+    }
+
+    #[test]
+    fn compares_with_the_local_default_branch_without_a_remote() {
+        let fixture = Fixture::new();
+        let landed_worktree = fixture.worktree("landed");
+        let ahead = ahead(&fixture, "ahead");
+        let mut github = GitHub::default();
+
+        let check = check(&fixture, &mut github, &[&landed_worktree, &ahead]);
+
+        assert_eq!(check.default_branch.as_deref(), Some("refs/heads/main"));
+        assert_eq!(check.compared_with.as_deref(), Some("refs/heads/main"));
+        assert_eq!(check.github_repository, None);
+        let verdicts: Vec<Verdict> = check.verdicts.into_iter().map(Result::unwrap).collect();
+        assert_eq!(
+            verdicts,
+            [
+                landed(None),
+                not_landed(&["not in the default branch"], None)
+            ]
+        );
+    }
+
+    #[test]
+    fn compares_with_the_branch_origin_head_points_at() {
+        let fixture = Fixture::cloned("trunk");
+        let worktree = fixture.worktree("feature");
+
+        let check = check(&fixture, &mut GitHub::default(), &[&worktree]);
+
+        assert_eq!(
+            check.compared_with.as_deref(),
+            Some("refs/remotes/origin/trunk")
+        );
+        assert_eq!(check.verdicts[0].as_ref().unwrap(), &landed(None));
+    }
+
+    #[test]
+    fn a_remote_without_a_default_branch_lands_no_worktree() {
+        let fixture = Fixture::cloned("trunk");
+        git(&fixture.repo, &["remote", "set-head", "origin", "--delete"]);
+        let worktree = fixture.worktree("feature");
+
+        let check = check(&fixture, &mut GitHub::default(), &[&worktree]);
+
+        assert_eq!(check.default_branch, None);
+        assert!(check.failures.is_empty());
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &not_landed(&["default branch not found"], None)
+        );
+    }
+
+    #[test]
+    fn fetches_the_default_branch_before_comparing() {
+        let fixture = Fixture::cloned("main");
+        let worktree = ahead(&fixture, "feature");
+        git(&worktree, &["push", "-q", "origin", "feature"]);
+        git(
+            &fixture.upstream(),
+            &["merge", "-q", "--ff-only", "feature"],
+        );
+
+        let verdict = verdict(&fixture, &mut GitHub::default(), &worktree);
+
+        assert_eq!(verdict, landed(None));
+    }
+
+    #[test]
+    fn fetches_the_default_branch_when_the_fetch_refspec_tracks_another_branch() {
+        let fixture = Fixture::cloned("main");
+        git(
+            &fixture.repo,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/other:refs/remotes/origin/other",
+            ],
+        );
+        let worktree = fixture.worktree("feature");
+        git(
+            &fixture.upstream(),
+            &["commit", "-q", "--amend", "-m", "rewritten"],
+        );
+
+        let verdict = verdict(&fixture, &mut GitHub::default(), &worktree);
+
+        assert_eq!(verdict, not_landed(&["not in the default branch"], None));
+    }
+
+    #[test]
+    fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
+        let fixture = Fixture::cloned("main");
+        let worktree = ahead(&fixture, "feature");
+        git(&worktree, &["push", "-q", "origin", "feature"]);
+        git(&fixture.upstream(), &["branch", "-q", "-D", "feature"]);
+        git(&fixture.repo, &["fetch", "-q", "--prune", "origin"]);
+
+        let verdict = verdict(&fixture, &mut GitHub::default(), &worktree);
+
+        assert_eq!(verdict, not_landed(&["not in the default branch"], None));
+    }
+
+    #[test]
+    fn a_worktree_without_commits_has_not_landed() {
+        let fixture = Fixture::cloned("main");
+        let worktree = fixture.home.join("worktrees/orphan");
+        git(
+            &fixture.repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--orphan",
+                "-b",
+                "orphan",
+                &text(&worktree),
+            ],
+        );
+        let mut github = GitHub::default();
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(verdict, not_landed(&["no commits"], None));
+        assert_eq!(github.probes, 0);
+    }
+
+    #[test]
+    fn a_failed_fetch_keeps_the_resolved_default_branch_and_lands_no_worktree() {
+        let fixture = github_fixture_on_trunk_that_cannot_fetch();
+        let worktree = fixture.worktree("feature");
+
+        let check = check(&fixture, &mut GitHub::default(), &[&worktree]);
+
+        assert_eq!(
+            check.default_branch.as_deref(),
+            Some("refs/remotes/origin/trunk")
+        );
+        assert_eq!(check.compared_with, None);
+        assert_eq!(check.failures.len(), 1);
+        let failure = format!("{:#}", check.failures[0]);
+        assert!(
+            failure.contains("can't fetch trunk from origin"),
+            "{failure}"
+        );
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &not_landed(&["fetch failed"], None)
+        );
+    }
+
+    #[test]
+    fn a_merged_pull_request_for_the_head_lands_the_worktree() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let mut github = GitHub::default().with("feature", State::Merged, &head(&worktree));
+
+        let check = check(&fixture, &mut github, &[&worktree]);
+
+        assert_eq!(check.github_repository.as_deref(), Some(REPOSITORY));
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
+        );
+        assert_eq!(
+            github.lookups,
+            [(REPOSITORY.to_owned(), "feature".to_owned())]
+        );
+    }
+
+    #[test]
+    fn ignores_a_merged_pull_request_whose_head_is_another_commit() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let earlier = git(&worktree, &["rev-parse", "HEAD~1"]);
+        let mut github = GitHub::default().with("feature", State::Merged, earlier.trim());
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(verdict, not_landed(&["not in the default branch"], None));
+    }
+
+    #[test]
+    fn a_closed_pull_request_replaces_not_in_the_default_branch() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let mut github = GitHub::default().with("feature", State::Closed, &head(&worktree));
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(
+            verdict,
+            not_landed(
+                &["pull request closed without merging"],
+                Some(pull_request(State::Closed, &head(&worktree), 1))
+            )
+        );
+    }
+
+    #[test]
+    fn an_open_pull_request_replaces_not_in_the_default_branch() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let mut github = GitHub::default().with("feature", State::Open, &head(&worktree));
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(
+            verdict,
+            not_landed(
+                &["pull request open"],
+                Some(pull_request(State::Open, &head(&worktree), 1))
+            )
+        );
+    }
+
+    #[test]
+    fn a_merged_pull_request_wins_over_a_closed_one_for_the_same_commit() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let sha = head(&worktree);
+        let mut github = GitHub::default().with("feature", State::Closed, &sha).with(
+            "feature",
+            State::Merged,
+            &sha,
+        );
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(verdict, landed(Some(pull_request(State::Merged, &sha, 2))));
+    }
+
+    #[test]
+    fn a_merged_pull_request_lands_a_worktree_whose_fetch_failed() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        fixture.break_origin_fetch();
+        let mut github = GitHub::default().with("feature", State::Merged, &head(&worktree));
+
+        let check = check(&fixture, &mut github, &[&worktree]);
+
+        assert_eq!(check.failures.len(), 1);
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
+        );
+    }
+
+    #[test]
+    fn keeps_the_fetch_failure_beside_an_open_pull_request() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        fixture.break_origin_fetch();
+        let mut github = GitHub::default().with("feature", State::Open, &head(&worktree));
+
+        let check = check(&fixture, &mut github, &[&worktree]);
+
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &not_landed(
+                &["fetch failed", "pull request open"],
+                Some(pull_request(State::Open, &head(&worktree), 1))
+            )
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_fails_only_its_worktree() {
+        let fixture = github_fixture();
+        let failing = ahead(&fixture, "failing");
+        let other = ahead(&fixture, "other");
+        let mut github = GitHub::default().failing("failing");
+
+        let check = check(&fixture, &mut github, &[&failing, &other]);
+
+        assert!(check.verdicts[0].is_err());
+        assert_eq!(
+            check.verdicts[1].as_ref().unwrap(),
+            &not_landed(&["not in the default branch"], None)
+        );
+    }
+
+    #[test]
+    fn counts_the_worktrees_the_rule_would_decide_when_pull_requests_are_unavailable() {
+        let fixture = github_fixture();
+        let one = ahead(&fixture, "one");
+        let two = ahead(&fixture, "two");
+        let landed_worktree = fixture.worktree("landed");
+        let mut github = GitHub::unavailable("gh isn't installed");
+        let mut rule = Rule::new(&mut github);
+
+        let identities = [&one, &two, &landed_worktree].map(|path| fixture.identity(path));
+        rule.check(&fixture.repo, &identities);
+
+        assert_eq!(
+            rule.skipped_checks().collect::<Vec<_>>(),
+            ["pull request check: gh isn't installed (2 worktrees)"]
+        );
+        drop(rule);
+        assert!(github.lookups.is_empty());
+    }
+
+    #[test]
+    fn asks_whether_pull_requests_are_available_once_per_run() {
+        let fixture = github_fixture();
+        let one = fixture.identity(&ahead(&fixture, "one"));
+        let two = fixture.identity(&ahead(&fixture, "two"));
+        let mut github = GitHub::unavailable("gh isn't logged in");
+        let mut rule = Rule::new(&mut github);
+
+        rule.check(&fixture.repo, [&one]);
+        rule.check(&fixture.repo, [&two]);
+
+        assert_eq!(
+            rule.skipped_checks().collect::<Vec<_>>(),
+            ["pull request check: gh isn't logged in (2 worktrees)"]
+        );
+        drop(rule);
+        assert_eq!(github.probes, 1);
+    }
+
+    #[test]
+    fn a_remote_that_is_not_github_is_a_skipped_check() {
+        let fixture = Fixture::cloned("main");
+        let worktree = fixture.identity(&ahead(&fixture, "feature"));
+        let mut github = GitHub::default();
+        let mut rule = Rule::new(&mut github);
+
+        let check = rule.check(&fixture.repo, [&worktree]);
+
+        assert_eq!(check.github_repository, None);
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &not_landed(&["not in the default branch"], None)
+        );
+        assert_eq!(
+            rule.skipped_checks().collect::<Vec<_>>(),
+            ["pull request check: remote isn't GitHub (1 worktree)"]
+        );
+        drop(rule);
+        assert_eq!(github.probes, 0);
+    }
+
+    #[test]
+    fn checks_no_pull_request_and_reports_nothing_without_a_remote() {
+        let fixture = Fixture::new();
+        let worktree = fixture.identity(&ahead(&fixture, "feature"));
+        let mut github = GitHub::default();
+        let mut rule = Rule::new(&mut github);
+
+        rule.check(&fixture.repo, [&worktree]);
+
+        assert_eq!(rule.skipped_checks().count(), 0);
+        drop(rule);
+        assert_eq!(github.probes, 0);
+    }
+
+    #[test]
+    fn looks_up_no_pull_request_for_a_worktree_in_the_default_branch() {
+        let fixture = github_fixture();
+        let worktree = fixture.worktree("landed");
+        let mut github = GitHub::default();
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(verdict, landed(None));
+        assert_eq!(github.probes, 0);
+        assert!(github.lookups.is_empty());
+    }
+
+    #[test]
+    fn looks_up_no_pull_request_for_a_detached_worktree() {
+        let fixture = github_fixture();
+        let worktree = fixture.home.join("worktrees/detached");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", "--detach", &text(&worktree)],
+        );
+        commit(&worktree, "work.txt", "work");
+        let mut github = GitHub::default().with("detached", State::Merged, &head(&worktree));
+        let mut rule = Rule::new(&mut github);
+
+        let check = rule.check(&fixture.repo, [&fixture.identity(&worktree)]);
+
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &not_landed(&["not in the default branch"], None)
+        );
+        assert_eq!(rule.skipped_checks().count(), 0);
+        drop(rule);
+        assert_eq!(github.probes, 0);
+    }
+
+    const NON_UTF8_CHECK: &str = "pull request check: branch name isn't valid UTF-8 (1 worktree)";
+
+    #[test]
+    fn skips_the_pull_request_check_for_a_branch_name_that_is_not_utf8() {
+        let fixture = github_fixture();
+        let Some(worktree) = fixture.worktree_on_non_utf8_branch() else {
+            return;
+        };
+        commit(&worktree, "work.txt", "work");
+        let mut github = GitHub::default();
+        let mut rule = Rule::new(&mut github);
+
+        let check = rule.check(&fixture.repo, [&fixture.identity(&worktree)]);
+
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &not_landed(&["not in the default branch"], None)
+        );
+        assert_eq!(rule.skipped_checks().collect::<Vec<_>>(), [NON_UTF8_CHECK]);
+        drop(rule);
+        assert_eq!(github.probes, 0);
+        assert!(github.lookups.is_empty());
+    }
+
+    #[test]
+    fn names_the_branch_not_gh_when_both_stop_the_pull_request_check() {
+        let fixture = github_fixture();
+        let Some(worktree) = fixture.worktree_on_non_utf8_branch() else {
+            return;
+        };
+        commit(&worktree, "work.txt", "work");
+        let mut github = GitHub::unavailable("gh isn't installed");
+        let mut rule = Rule::new(&mut github);
+
+        rule.check(&fixture.repo, [&fixture.identity(&worktree)]);
+
+        assert_eq!(rule.skipped_checks().collect::<Vec<_>>(), [NON_UTF8_CHECK]);
+    }
+
+    #[test]
+    fn lands_a_worktree_on_a_non_utf8_branch_without_a_skipped_check() {
+        let fixture = github_fixture();
+        let Some(worktree) = fixture.worktree_on_non_utf8_branch() else {
+            return;
+        };
+        let mut github = GitHub::default();
+        let mut rule = Rule::new(&mut github);
+
+        let check = rule.check(&fixture.repo, [&fixture.identity(&worktree)]);
+
+        assert_eq!(check.verdicts[0].as_ref().unwrap(), &landed(None));
+        assert_eq!(rule.skipped_checks().count(), 0);
+        drop(rule);
+        assert!(github.lookups.is_empty());
+    }
+
+    #[test]
+    fn a_remote_that_is_not_github_is_reported_before_a_branch_name_that_is_not_utf8() {
+        let fixture = Fixture::cloned("main");
+        let Some(worktree) = fixture.worktree_on_non_utf8_branch() else {
+            return;
+        };
+        commit(&worktree, "work.txt", "work");
+        let mut github = GitHub::default();
+        let mut rule = Rule::new(&mut github);
+
+        rule.check(&fixture.repo, [&fixture.identity(&worktree)]);
+
+        assert_eq!(
+            rule.skipped_checks().collect::<Vec<_>>(),
+            ["pull request check: remote isn't GitHub (1 worktree)"]
+        );
+    }
 
     #[test]
     fn is_default_branch_matches_main_master_and_the_resolved_default() {
@@ -204,26 +862,6 @@ mod tests {
             Some("refs/remotes/origin/trunk")
         ));
         assert!(!is_default_branch("origin/trunk", Some("refs/heads/trunk")));
-    }
-
-    #[test]
-    fn a_remote_that_is_not_github_is_reported_before_a_branch_name_that_is_not_utf8() {
-        let identity = Identity {
-            path: "/worktrees/feature".into(),
-            repo: "/projects/app".into(),
-            head: Some("abc".to_owned()),
-            reference: Some(b"refs/heads/feature-\xff".to_vec()),
-        };
-        let mut rule = PullRequestRule::default();
-
-        assert_eq!(
-            rule.pull_request(&identity, &Origin::NotGitHub).unwrap(),
-            None
-        );
-        assert_eq!(
-            rule.skipped_checks().collect::<Vec<_>>(),
-            ["pull request check: remote isn't GitHub (1 worktree)"]
-        );
     }
 
     #[test]
