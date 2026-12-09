@@ -155,8 +155,9 @@ The landed check works like this:
   [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
 - balai fetches the first repository alone, then up to 8 at once.
 - balai runs each fetch and `gh` call without a terminal, so nothing can ask
-  for a passphrase, a host key, or a login. A fetch that needs one fails, and
-  its worktrees become reviews. An SSH agent's approval dialog still appears.
+  in the terminal for a passphrase, a host key, or a login. A fetch that needs
+  one fails, and its worktrees become reviews. An SSH agent's approval dialog,
+  an askpass program, or a credential helper can still ask in a window.
 - Each fetch and `gh` call has 30 seconds. When a host doesn't answer in time,
   balai stops every fetch to that host for the rest of the run, and those
   worktrees become reviews. When a pull request lookup doesn't answer in time,
