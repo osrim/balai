@@ -1106,39 +1106,59 @@ impl Listing<'_> {
             .map(|size| size.chars().count())
             .max();
         let folder_indent = 2 + label.map_or(0, |label| label + 2 + GAP.len());
+        let under_width = self.width.saturating_sub(folder_indent);
         for (row, row_size) in rows.iter().zip(&sizes) {
-            let mut line = String::from(GAP);
+            let mut head = String::from(GAP);
             if let (Some(tag), Some(label)) = (&row.tag, label) {
                 let role = decision.style(tag.role);
-                line.push_str(&format!(
+                head.push_str(&format!(
                     "{role}{} {:<label$}{role:#}{GAP}",
                     decision.glyph(tag.mark),
                     tag.label
                 ));
             }
-            line.push_str(&format!(
+            head.push_str(&format!(
                 "{repo_style}{:<repository$}{repo_style:#}{GAP}{:<branch$}",
                 row.repository, row.branch
             ));
-            if let Some(size) = size {
+            let size_cell = |width: usize| {
                 let text = row_size.as_deref().unwrap_or_default();
                 let role = decision.style(size_role(row.size));
-                line.push_str(&format!("{GAP}{role}{text:>size$}{role:#}"));
-            }
-            let line = line.trim_end();
-            let detail_width = GAP.len() + row.detail.chars().count();
-            let detail_fits = measure_text_width(line) + detail_width <= self.width;
-            if row.detail.is_empty() || detail_fits {
-                if row.detail.is_empty() {
-                    writeln!(f, "{line}")?;
-                } else {
-                    writeln!(f, "{line}{GAP}{muted}{}{muted:#}", row.detail)?;
-                }
+                format!("{role}{text:>width$}{role:#}")
+            };
+            let inline = match size {
+                Some(width) => format!("{head}{GAP}{}", size_cell(width)),
+                None => head.clone(),
+            };
+            let (line, size_under) = if measure_text_width(inline.trim_end()) <= self.width {
+                (inline, None)
             } else {
-                writeln!(f, "{line}")?;
-                let width = self.width.saturating_sub(folder_indent);
-                for text in display::wrap(&row.detail, width) {
-                    writeln!(f, "{:folder_indent$}{muted}{text}{muted:#}", "")?;
+                (head, row_size.as_ref().map(|_| size_cell(0)))
+            };
+            let line = line.trim_end();
+            let detail = row.detail.as_str();
+            let fits = |used: usize, room: usize| used + GAP.len() + detail.chars().count() <= room;
+            match size_under {
+                None if detail.is_empty() => writeln!(f, "{line}")?,
+                None if fits(measure_text_width(line), self.width) => {
+                    writeln!(f, "{line}{GAP}{muted}{detail}{muted:#}")?;
+                }
+                None => {
+                    writeln!(f, "{line}")?;
+                    write_faint(f, decision, folder_indent, under_width, detail)?;
+                }
+                Some(size_text) => {
+                    writeln!(f, "{line}")?;
+                    if !detail.is_empty() && fits(measure_text_width(&size_text), under_width) {
+                        writeln!(
+                            f,
+                            "{:folder_indent$}{size_text}{GAP}{muted}{detail}{muted:#}",
+                            ""
+                        )?;
+                    } else {
+                        writeln!(f, "{:folder_indent$}{size_text}", "")?;
+                        write_faint(f, decision, folder_indent, under_width, detail)?;
+                    }
                 }
             }
             if self.verbose {
@@ -1246,6 +1266,21 @@ impl Render for DryRunFooter<'_> {
         }
         Ok(())
     }
+}
+
+/// `text` wrapped at `width`, faint, each line indented by `indent`.
+fn write_faint(
+    f: &mut fmt::Formatter<'_>,
+    decision: Decision,
+    indent: usize,
+    width: usize,
+    text: &str,
+) -> fmt::Result {
+    let muted = decision.style(style::MUTED);
+    for line in display::wrap(text, width) {
+        writeln!(f, "{:indent$}{muted}{line}{muted:#}", "")?;
+    }
+    Ok(())
 }
 
 fn size_role(size: Option<Size>) -> Style {
@@ -2211,6 +2246,38 @@ x /Volumes/work: Permission denied (os error 13)\n"
                 "\n  o not landed  payments  feat/refunds  1.0 kB\n\
                  \x20               no PR check for\n\
                  \x20               git.internal.example.com\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn rows_too_wide_for_48_columns_put_their_size_and_detail_under_them() {
+        let plan = unchecked_origins();
+        let listing = Listing {
+            plan: &plan,
+            home: Path::new(HOME),
+            roots: &[],
+            config: Path::new(CONFIG),
+            idle_days: 3,
+            width: 48,
+            dry_run: true,
+            verbose: false,
+        };
+
+        let shown = Styled::new(&listing, Decision::PLAIN).to_string();
+
+        for line in shown.lines() {
+            assert!(
+                line.chars().count() <= 48,
+                "{line:?} passes 48 columns:\n{shown}"
+            );
+        }
+        assert!(
+            shown.contains(
+                "\n  o not landed  alpha   feat/search\n\
+                 \x20               1.2 MB\n\
+                 \x20               no PR check for gitlab.com\n"
             ),
             "{shown}"
         );
