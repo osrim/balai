@@ -13,7 +13,7 @@ use crate::git;
 use crate::landed::{self, Origin, PullRequestRule};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
 use crate::safety;
-use crate::size;
+use crate::size::{self, Size};
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
 
@@ -36,9 +36,27 @@ pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime, home: &Pa
             Err(error) => plan.failures.push(Failure { path: repo, error }),
         }
     }
+    measure_sizes(&mut plan);
     plan.skipped_checks
         .extend(pull_request_rule.skipped_checks());
     plan
+}
+
+fn measure_sizes(plan: &mut Plan) {
+    let paths: Vec<&Path> = plan
+        .to_remove
+        .iter()
+        .chain(plan.reviews.iter().map(|review| &review.candidate))
+        .map(|candidate| candidate.path.as_path())
+        .collect();
+    let sizes = size::measure_each(&paths, drop);
+    let candidates = plan
+        .to_remove
+        .iter_mut()
+        .chain(plan.reviews.iter_mut().map(|review| &mut review.candidate));
+    for (candidate, size) in candidates.zip(sizes) {
+        candidate.size = size;
+    }
 }
 
 fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
@@ -239,7 +257,7 @@ fn candidate(repo: &Path, entry: Entry, default_branch: &Result<String, &str>) -
         .as_deref()
         .is_some_and(|branch| !landed::is_default_branch(branch, default_branch.as_deref().ok()));
     Candidate {
-        size: size::measure(&entry.path),
+        size: Size::ZERO,
         path: entry.path,
         repo: repo.to_owned(),
         head: entry.head,
