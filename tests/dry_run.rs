@@ -759,6 +759,27 @@ fn reports_an_empty_root_next_to_a_good_one_and_exits_0() {
 }
 
 #[test]
+fn a_root_without_repositories_says_so_in_the_headline_and_exits_0() {
+    let fixture = Fixture::new();
+    let empty = fixture.root.join("home/empty");
+    fs::create_dir_all(empty.join("not-a-repository")).expect("empty root");
+    fixture.write_config(&format!("roots = [{empty:?}]\n"));
+
+    let output = fixture.dry_run();
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "No repositories found under ~/empty.\n\
+         \n\
+         Skipped checks\n  \
+         project root has no repositories one level down: ~/empty\n    \
+         hint: balai looks one folder below each root\n"
+    );
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
 fn does_not_report_a_root_that_holds_only_linked_worktrees() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");

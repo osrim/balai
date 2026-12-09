@@ -792,6 +792,13 @@ impl Listing<'_> {
             .iter()
             .map(|root| display::folder(root, self.home))
             .collect();
+        if self.found_no_repository() {
+            let headline = format!("No repositories found under {}.", join_and(&roots));
+            for line in display::wrap(&headline, self.width) {
+                writeln!(f, "{line}")?;
+            }
+            return Ok(());
+        }
         writeln!(
             f,
             "Nothing to clean. {} in {} under {},",
@@ -801,6 +808,19 @@ impl Listing<'_> {
         )?;
         let idle = count(usize::try_from(self.idle_days).unwrap_or(usize::MAX), "day");
         writeln!(f, "none idle for {idle}.")
+    }
+
+    /// Unlike a zero repository count, false when a broken checkout or a missing git hid one.
+    fn found_no_repository(&self) -> bool {
+        self.roots.iter().all(|root| {
+            self.plan.skipped_checks.iter().any(|check| {
+                matches!(
+                    check,
+                    SkippedCheck::RootNotFound(skipped) | SkippedCheck::RootWithoutRepositories(skipped)
+                        if skipped == root
+                )
+            })
+        })
     }
 }
 
@@ -1835,6 +1855,69 @@ records in 1 repository and review 5.\n"
             "Nothing to clean. 1 worktree in 1 repository under ~/projects and /Volumes/work,\n\
 none idle for 1 day.\n"
         );
+    }
+
+    fn empty_state(plan: &Plan, roots: &[PathBuf]) -> String {
+        let listing = Listing {
+            plan,
+            home: Path::new(HOME),
+            roots,
+            config: Path::new(CONFIG),
+            idle_days: 3,
+            width: 80,
+        };
+        Styled::new(&listing, Decision::PLAIN).to_string()
+    }
+
+    #[test]
+    fn roots_without_repositories_head_the_plan_with_no_repositories_found() {
+        let roots = [
+            PathBuf::from("/Users/dev/code"),
+            PathBuf::from("/Users/dev/empty"),
+        ];
+        let plan = Plan {
+            skipped_checks: vec![
+                SkippedCheck::RootNotFound(roots[0].clone()),
+                SkippedCheck::RootWithoutRepositories(roots[1].clone()),
+            ],
+            ..Plan::default()
+        };
+
+        let shown = empty_state(&plan, &roots);
+
+        assert_eq!(
+            shown.lines().next(),
+            Some("No repositories found under ~/code and ~/empty."),
+            "{shown}"
+        );
+        assert!(shown.contains("\n\nSkipped checks\n"), "{shown}");
+    }
+
+    #[test]
+    fn zero_repositories_after_a_failure_keep_nothing_to_clean() {
+        let roots = [PathBuf::from("/Users/dev/projects")];
+        let broken = Plan {
+            failures: vec![Failure {
+                step: Step::Repository(PathBuf::from("/Users/dev/projects/broken")),
+                error: anyhow::anyhow!("not a git repository"),
+            }],
+            ..Plan::default()
+        };
+        let without_git = Plan {
+            skipped_checks: vec![SkippedCheck::GitNotFound],
+            ..Plan::default()
+        };
+
+        for plan in [broken, without_git] {
+            let shown = empty_state(&plan, &roots);
+
+            assert!(
+                shown.starts_with(
+                    "Nothing to clean. 0 worktrees in 0 repositories under ~/projects,\n"
+                ),
+                "{shown}"
+            );
+        }
     }
 
     #[test]
