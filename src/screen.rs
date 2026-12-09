@@ -161,6 +161,14 @@ impl<O: Write, E: Write> Screen<O, E> {
         let decision = err.decision;
         write!(err, "{}", Styled::new(value, decision))
     }
+
+    /// Like `show`, but still writes when stdout can no longer be flushed, such as a closed pipe.
+    pub fn show_fatal(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
+        self.live = None;
+        let _ = self.out.flush();
+        let decision = self.err.decision;
+        write!(self.err, "{}", Styled::new(value, decision))
+    }
 }
 
 #[cfg(test)]
@@ -361,6 +369,44 @@ mod tests {
         screen.hand_over_to_prompt().unwrap();
 
         assert_eq!(*log.lock().unwrap(), ["out: plan", "err: note"]);
+    }
+
+    /// stdout after its reader closed: every write and flush fails.
+    struct ClosedPipe;
+
+    impl Write for ClosedPipe {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_fatal_error_reaches_stderr_when_stdout_is_a_closed_pipe() {
+        let log = Log::default();
+        let mut screen = Screen {
+            out: Stream {
+                writer: ClosedPipe,
+                decision: Decision::PLAIN,
+                is_terminal: false,
+            },
+            err: Stream {
+                writer: buffered("err", &log),
+                decision: Decision::PLAIN,
+                is_terminal: false,
+            },
+            live: None,
+        };
+
+        screen
+            .show_fatal(&"error: Broken pipe\n".to_owned())
+            .unwrap();
+        screen.err.flush().unwrap();
+
+        assert_eq!(*log.lock().unwrap(), ["err: error: Broken pipe\n"]);
     }
 
     struct Heading;

@@ -57,7 +57,7 @@ fn main() -> ExitCode {
         Command::Clean(args) => clean(&args, &env, &mut screen),
     };
     ran.unwrap_or_else(|error| {
-        let _ = screen.show(&Report(&error));
+        let _ = screen.show_fatal(&Report(&error));
         ExitCode::FAILURE
     })
 }
