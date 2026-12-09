@@ -54,7 +54,7 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
         let mut children: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| path.file_name() != Some(OsStr::new(".git")) && path.is_dir())
+            .filter(|path| !is_git_metadata_name(path) && path.is_dir())
             .filter(|path| looks_like_repository(path))
             .collect();
         children.sort();
@@ -75,6 +75,11 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
         }
     }
     repositories
+}
+
+fn is_git_metadata_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
 }
 
 fn looks_like_repository(dir: &Path) -> bool {

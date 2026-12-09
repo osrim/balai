@@ -529,3 +529,19 @@ fn reports_missing_git_as_a_skipped_check() {
         .unwrap_or_else(|| panic!("no skipped checks section in:\n{stdout}"));
     assert!(skipped.contains("git"), "{stdout}");
 }
+
+#[test]
+fn ignores_a_root_that_is_a_checkout_with_an_upper_case_git_folder() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fs::rename(repo.join(".git"), repo.join(".GIT")).expect("rename .git");
+    fixture.write_config(&format!("roots = [{repo:?}]\n"));
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
