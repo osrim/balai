@@ -13,7 +13,9 @@ Mac.
   merged pull request, along with a local branch that points at the landed
   commit.
 - Asks about every other idle worktree, one at a time. You can keep it, keep
-  the rest, open its pull request, branch, or folder, or delete it.
+  it and the rest without more questions, open its pull request in your
+  browser, its branch on GitHub, or its folder in Finder, or delete only the
+  worktree after a second question.
 - Prunes the records of worktrees whose folders are gone.
 - Shows the plan, with the size of each worktree, before it removes anything.
   A dry run stops there.
