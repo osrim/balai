@@ -18,11 +18,6 @@ use crate::screen::{Render, Styled};
 use crate::term::Decision;
 use crate::worktrees;
 
-#[path = "../tests/sgr/mod.rs"]
-mod sgr;
-pub use sgr::sgr_codes;
-use sgr::sgr_length;
-
 /// Colour on and Unicode glyphs, as on a UTF-8 terminal.
 pub const STYLED: Decision = Decision {
     colour: true,
@@ -483,10 +478,6 @@ pub fn git_command(dir: &Path, args: &[&str]) -> Command {
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        // Detached auto maintenance would keep writing to the repo after git returns.
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
-        .env("GIT_CONFIG_VALUE_0", "false")
         .env("GIT_AUTHOR_NAME", "Test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test")
@@ -537,6 +528,23 @@ pub fn strip(text: &str) -> String {
     }
     plain.push_str(rest);
     plain
+}
+
+/// The parameters of each SGR sequence in `text`, in order: `1` for `ESC[1m`.
+pub fn sgr_codes(text: &str) -> Vec<&str> {
+    text.match_indices('\x1b')
+        .filter_map(|(start, _)| {
+            let length = sgr_length(&text[start..])?;
+            Some(&text[start + 2..start + length - 1])
+        })
+        .collect()
+}
+
+/// The length of the SGR sequence (`ESC[<digits and ;>m`) that opens `text`, if one does.
+fn sgr_length(text: &str) -> Option<usize> {
+    let params = text.strip_prefix("\x1b[")?;
+    let end = params.find(|c: char| !(c.is_ascii_digit() || c == ';'))?;
+    params[end..].starts_with('m').then_some(end + 3)
 }
 
 #[test]
