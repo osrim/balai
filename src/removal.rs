@@ -22,9 +22,11 @@ pub struct Summary {
     /// Worktrees removed, landed ones and reviews.
     pub removed: usize,
     pub removed_reviews: usize,
+    /// Landed worktrees left in place because the landed question wasn't answered yes.
+    pub kept_landed: usize,
     pub kept_reviews: usize,
-    /// Reviews kept without a card, after the person kept the rest of the queue.
-    pub not_shown: usize,
+    /// Reviews no answer reached: kept with the rest of the queue, or after Ctrl-C.
+    pub unreviewed: usize,
     pub deleted_branches: Vec<DeletedBranch>,
     pub freed: Size,
     pub pruned: usize,
@@ -43,6 +45,7 @@ pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summ
         summary.asked = true;
         prompt.show(&"\n".to_owned());
         if prompt.confirm(&format!("{heading}?"))? {
+            summary.kept_landed = 0;
             remove_landed(plan, home, prompt, summary);
             prune_records(&repositories_to_prune, summary);
         }
@@ -306,13 +309,9 @@ impl Render for Report<'_> {
         if summary.pruned > 0 {
             writeln!(f, "Pruned {}.", count(summary.pruned, "stale record"))?;
         }
-        if summary.kept_reviews > 0 {
-            let kept = count(summary.kept_reviews, "reviewed worktree");
-            if summary.not_shown > 0 {
-                writeln!(f, "Kept {kept} and {} not shown.", summary.not_shown)?;
-            } else {
-                writeln!(f, "Kept {kept}.")?;
-            }
+        let kept = summary.kept_clauses();
+        for line in display::wrap_units(kept.iter().map(String::as_str), self.width, 2) {
+            writeln!(f, "{line}")?;
         }
         if !summary.failures.is_empty() {
             writeln!(f)?;
@@ -336,6 +335,48 @@ impl Render for Report<'_> {
 }
 
 impl Summary {
+    /// Counts every planned worktree as kept until the run answers for it.
+    pub fn for_plan(plan: &Plan) -> Self {
+        Self {
+            kept_landed: plan.to_remove.len(),
+            unreviewed: plan.reviews.len(),
+            ..Self::default()
+        }
+    }
+
+    /// The Kept line's clauses, each a unit it may wrap between; empty when nothing was kept.
+    fn kept_clauses(&self) -> Vec<String> {
+        let clauses: Vec<String> = [
+            (self.kept_landed, "landed worktree"),
+            (self.kept_reviews, "reviewed worktree"),
+            (self.unreviewed, "unreviewed worktree"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, noun)| count(n, noun))
+        .collect();
+        let last = clauses.len().saturating_sub(1);
+        clauses
+            .into_iter()
+            .enumerate()
+            .map(|(index, clause)| {
+                let lead = match index {
+                    0 => "Kept ",
+                    _ if index == last => "and ",
+                    _ => "",
+                };
+                let end = if index == last {
+                    "."
+                } else if index + 1 < last {
+                    ","
+                } else {
+                    ""
+                };
+                format!("{lead}{clause}{end}")
+            })
+            .collect()
+    }
+
     /// What was removed, each kind with the verb of its outcome line; `None` when nothing was.
     fn removed_clauses(&self) -> Option<String> {
         let landed = self.removed - self.removed_reviews;
@@ -587,24 +628,127 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         );
     }
 
-    #[test]
-    fn keeping_the_rest_of_the_queue_counts_the_reviews_not_shown() {
-        for (kept_reviews, not_shown, line) in [
-            (3, 28, "Kept 3 reviewed worktrees and 28 not shown."),
-            (1, 1, "Kept 1 reviewed worktree and 1 not shown."),
-        ] {
-            let summary = Summary {
-                asked: true,
-                kept_reviews,
-                not_shown,
-                ..Summary::default()
-            };
-
-            assert_eq!(
-                render(&summary, Decision::PLAIN),
-                format!("\nNothing removed.\n{line}\n")
-            );
+    fn kept(kept_landed: usize, kept_reviews: usize, unreviewed: usize) -> Summary {
+        Summary {
+            asked: true,
+            kept_landed,
+            kept_reviews,
+            unreviewed,
+            ..Summary::default()
         }
+    }
+
+    fn kept_line(summary: &Summary, width: usize) -> String {
+        let report = Report {
+            summary,
+            repositories: &[],
+            home: Path::new("/Users/dev"),
+            width,
+        };
+        let shown = Styled::new(&report, Decision::PLAIN).to_string();
+        shown
+            .strip_prefix("\nNothing removed.\n")
+            .unwrap_or_else(|| panic!("{shown:?}"))
+            .to_owned()
+    }
+
+    #[test]
+    fn the_kept_line_counts_landed_reviewed_and_unreviewed_worktrees_in_that_order() {
+        for (summary, line) in [
+            (
+                kept(0, 3, 28),
+                "Kept 3 reviewed worktrees and 28 unreviewed worktrees.",
+            ),
+            (
+                kept(0, 1, 1),
+                "Kept 1 reviewed worktree and 1 unreviewed worktree.",
+            ),
+            (
+                kept(2, 3, 0),
+                "Kept 2 landed worktrees and 3 reviewed worktrees.",
+            ),
+            (kept(0, 0, 3), "Kept 3 unreviewed worktrees."),
+            (
+                kept(2, 1, 2),
+                "Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
+            ),
+        ] {
+            assert_eq!(kept_line(&summary, 80), format!("{line}\n"));
+        }
+    }
+
+    #[test]
+    fn the_kept_line_breaks_only_between_clauses_with_a_hanging_indent() {
+        for (summary, lines) in [
+            (
+                kept(0, 1, 2),
+                "Kept 1 reviewed worktree\n  and 2 unreviewed worktrees.\n",
+            ),
+            (
+                kept(2, 1, 2),
+                "Kept 2 landed worktrees, 1 reviewed worktree\n  and 2 unreviewed worktrees.\n",
+            ),
+            (
+                kept(120, 13, 67),
+                "Kept 120 landed worktrees, 13 reviewed worktrees\n  and 67 unreviewed worktrees.\n",
+            ),
+        ] {
+            assert_eq!(kept_line(&summary, 48), lines);
+        }
+    }
+
+    #[test]
+    fn the_kept_line_is_default_weight() {
+        let styled = render(&kept(2, 1, 2), STYLED);
+
+        assert!(
+            styled.ends_with(
+                "\nKept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.\n"
+            ),
+            "{styled:?}"
+        );
+    }
+
+    #[test]
+    fn no_at_the_landed_question_keeps_the_landed_worktrees() {
+        let fixture = Fixture::new();
+        fixture.worktree("first");
+        fixture.worktree("second");
+        let plan = fixture.plan();
+        let mut summary = Summary::for_plan(&plan);
+
+        super::run(
+            &plan,
+            &fixture.home,
+            &mut Script::new([Reply::No]),
+            &mut summary,
+        )
+        .unwrap();
+
+        assert_eq!(summary.kept_landed, 2);
+        assert_eq!(
+            report(&summary),
+            "\nNothing removed.\nKept 2 landed worktrees.\n"
+        );
+    }
+
+    #[test]
+    fn yes_at_the_landed_question_keeps_no_landed_worktree() {
+        let fixture = Fixture::new();
+        fixture.worktree("first");
+        let plan = fixture.plan();
+        let mut summary = Summary::for_plan(&plan);
+
+        super::run(
+            &plan,
+            &fixture.home,
+            &mut Script::new([Reply::Yes]),
+            &mut summary,
+        )
+        .unwrap();
+
+        assert_eq!(summary.kept_landed, 0);
+        assert!(!report(&summary).contains("Kept"), "{}", report(&summary));
     }
 
     #[test]

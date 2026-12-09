@@ -43,6 +43,7 @@ pub fn ask_each(
         let card = match card(review, heading, home) {
             Ok(card) => card,
             Err(error) => {
+                summary.unreviewed -= 1;
                 summary.failures.push(Failure {
                     step: Step::Worktree(review.candidate.identity.clone()),
                     error,
@@ -52,7 +53,9 @@ pub fn ask_each(
         };
         prompt.show(&card);
         let after = total - index - 1;
-        if ask(review, &card, after, home, prompt, launch, summary)?.is_break() {
+        let flow = ask(review, &card, after, home, prompt, launch, summary)?;
+        summary.unreviewed -= 1;
+        if flow.is_break() {
             break;
         }
     }
@@ -76,9 +79,8 @@ fn ask(
                 summary.kept_reviews += 1;
                 return Ok(ControlFlow::Continue(()));
             }
-            Choice::KeepWithNext(after) => {
+            Choice::KeepWithNext(_) => {
                 summary.kept_reviews += 1;
-                summary.not_shown = after;
                 return Ok(ControlFlow::Break(()));
             }
             Choice::Delete => {
@@ -1016,13 +1018,110 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
         assert!(!script.shown.contains("Review 3 of 3"), "{}", script.shown);
         assert!(summary.failures.is_empty(), "{summary}");
         assert!(!summary.interrupted);
-        assert_eq!((summary.kept_reviews, summary.not_shown), (2, 1));
+        assert_eq!((summary.kept_reviews, summary.unreviewed), (2, 1));
         for review in &plan.reviews {
             assert!(review.candidate.identity.path.exists());
         }
         assert!(
-            report(&summary).ends_with("Kept 2 reviewed worktrees and 1 not shown.\n"),
+            report(&summary).ends_with("Kept 2 reviewed worktrees and 1 unreviewed worktree.\n"),
             "{summary}"
+        );
+    }
+
+    fn landed_and_three_reviews(fixture: &Fixture) -> Plan {
+        fixture.worktree("landed-one");
+        fixture.worktree("landed-two");
+        let plan = three_reviews(fixture);
+        assert_eq!((plan.to_remove.len(), plan.reviews.len()), (2, 3), "{plan}");
+        plan
+    }
+
+    /// The summary after `replies`, with the result of the run: whether Ctrl-C stopped it.
+    fn summary_after(replies: Vec<Reply>) -> (String, bool) {
+        let fixture = Fixture::new();
+        let plan = landed_and_three_reviews(&fixture);
+        let mut script = Script::new(replies);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+        assert!(summary.failures.is_empty(), "{summary}");
+        (report(&summary), summary.interrupted)
+    }
+
+    #[test]
+    fn the_kept_line_counts_every_worktree_each_exit_left_in_place() {
+        let keep = || Reply::Pick(Choice::Keep);
+        let cases = [
+            (
+                vec![Reply::Yes, keep(), keep(), keep()],
+                "Kept 3 reviewed worktrees.",
+                false,
+            ),
+            (
+                vec![Reply::Yes, Reply::Pick(Choice::KeepWithNext(2))],
+                "Kept 1 reviewed worktree and 2 unreviewed worktrees.",
+                false,
+            ),
+            (
+                vec![Reply::No, keep(), keep(), keep()],
+                "Nothing removed.\nKept 2 landed worktrees and 3 reviewed worktrees.",
+                false,
+            ),
+            (
+                vec![Reply::No, Reply::Pick(Choice::KeepWithNext(2))],
+                "Nothing removed.\n\
+Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
+                false,
+            ),
+            (
+                vec![Reply::Interrupt],
+                "Nothing removed.\nKept 2 landed worktrees and 3 unreviewed worktrees.\nStopped.",
+                true,
+            ),
+            (
+                vec![Reply::Yes, keep(), Reply::Interrupt],
+                "Kept 1 reviewed worktree and 2 unreviewed worktrees.\nStopped.",
+                true,
+            ),
+            (
+                vec![Reply::Yes, Reply::Interrupt],
+                "Kept 3 unreviewed worktrees.\nStopped.",
+                true,
+            ),
+        ];
+        for (replies, ending, interrupted) in cases {
+            let (shown, stopped) = summary_after(replies);
+
+            assert!(shown.ends_with(&format!("{ending}\n")), "{shown}");
+            assert_eq!(stopped, interrupted, "{shown}");
+        }
+    }
+
+    #[test]
+    fn ctrl_c_at_the_delete_question_leaves_the_card_unreviewed() {
+        let fixture = Fixture::new();
+        let plan = landed_and_three_reviews(&fixture);
+        let mut script = Script::new([Reply::Yes, Reply::Pick(Choice::Delete), Reply::Interrupt]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert_eq!((summary.kept_reviews, summary.unreviewed), (0, 3));
+    }
+
+    #[test]
+    fn a_card_that_fails_to_build_is_counted_only_under_failed() {
+        let fixture = Fixture::new();
+        let plan = three_reviews(&fixture);
+        let first = &plan.reviews[0].candidate.identity.path;
+        let head = git(first, &["rev-parse", "--git-path", "HEAD"]);
+        fs::write(first.join(head.trim()), "not a ref\n").unwrap();
+        let mut script = Script::new([Reply::Pick(Choice::Keep), Reply::Pick(Choice::Keep)]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert_eq!(summary.failures.len(), 1, "{summary}");
+        assert!(
+            report(&summary).contains("\nKept 2 reviewed worktrees.\n"),
+            "{}",
+            report(&summary)
         );
     }
 

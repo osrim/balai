@@ -31,7 +31,7 @@ pub trait Launch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Keep,
-    /// Keeps this worktree and the given number of reviews after it, which are not shown.
+    /// Keeps this worktree and the given number of reviews after it, which stay unreviewed.
     KeepWithNext(usize),
     OpenPullRequest,
     OpenBranch,

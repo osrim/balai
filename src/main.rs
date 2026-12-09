@@ -160,7 +160,7 @@ fn remove_then_review(
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
 ) -> anyhow::Result<Summary> {
-    let mut summary = Summary::default();
+    let mut summary = Summary::for_plan(plan);
     let answered = removal::run(plan, home, prompt, &mut summary)
         .and_then(|()| review::ask_each(plan, home, prompt, launch, &mut summary));
     match answered {
