@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::display::count;
 use crate::git;
 use crate::plan::{Candidate, Failure, Plan};
 use crate::prompt::Prompt;
@@ -225,14 +226,6 @@ fn remove_branch_config(repo: &Path, branch: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn count(n: usize, noun: &str) -> String {
-    if n == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{n} {noun}s")
-    }
-}
-
 impl Summary {
     pub fn record_removal(&mut self, candidate: &Candidate, removal: Result<()>) -> bool {
         match removal {
@@ -295,7 +288,7 @@ mod tests {
     use crate::plan::StaleRecord;
     use crate::test_support::{
         Fixture, Reply, SUBMODULE, Script, commit, git, git_command, init_submodules, sgr_codes,
-        strip, text,
+        strip, styled, text,
     };
 
     fn finished_with_a_failure() -> Summary {
@@ -319,16 +312,14 @@ mod tests {
     #[test]
     fn summary_styles_never_change_a_word() {
         let summary = finished_with_a_failure();
-        let styled = summary.styled(Decision { colour: true }).to_string();
+        let styled = styled(&summary);
 
         assert_eq!(strip(&styled), summary.to_string());
     }
 
     #[test]
     fn summary_failed_heading_is_bold_red_and_nothing_else_is_styled() {
-        let styled = finished_with_a_failure()
-            .styled(Decision { colour: true })
-            .to_string();
+        let styled = styled(&finished_with_a_failure());
 
         assert!(
             styled.contains("\n\x1b[1m\x1b[31mFailed:\x1b[0m\n"),

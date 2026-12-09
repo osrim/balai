@@ -63,6 +63,19 @@ pub struct Failure {
 }
 
 impl Plan {
+    /// Each repository with a worktree to remove or review, in plan order.
+    pub fn repositories(&self) -> Vec<&Path> {
+        let candidates = self.to_remove.iter();
+        let reviewed = self.reviews.iter().map(|review| &review.candidate);
+        let mut repositories: Vec<&Path> = Vec::new();
+        for candidate in candidates.chain(reviewed) {
+            if !repositories.contains(&candidate.repo.as_path()) {
+                repositories.push(&candidate.repo);
+            }
+        }
+        repositories
+    }
+
     pub fn repositories_with_stale_records(&self) -> Vec<&Path> {
         let mut repositories: Vec<&Path> = Vec::new();
         for record in &self.records_to_prune {
@@ -150,9 +163,7 @@ impl Render for Plan {
 mod tests {
     use super::*;
     use crate::gh::State;
-    use crate::test_support::{assert_snapshot, sgr_codes, strip};
-
-    const COLOUR: Decision = Decision { colour: true };
+    use crate::test_support::{assert_snapshot, sgr_codes, strip, styled};
 
     fn candidate(path: &str, bytes: u64) -> Candidate {
         Candidate {
@@ -220,12 +231,12 @@ mod tests {
     fn styles_never_change_a_word() {
         let plan = every_section();
 
-        assert_eq!(strip(&plan.styled(COLOUR).to_string()), plan.to_string());
+        assert_eq!(strip(&styled(&plan)), plan.to_string());
     }
 
     #[test]
     fn headings_are_bold_and_the_failed_heading_bold_red() {
-        let styled = every_section().styled(COLOUR).to_string();
+        let styled = styled(&every_section());
 
         for heading in [
             "Remove:",
@@ -245,7 +256,7 @@ mod tests {
 
     #[test]
     fn red_appears_only_with_bold_on_the_failed_heading() {
-        let styled = every_section().styled(COLOUR).to_string();
+        let styled = styled(&every_section());
 
         let five_bold_headings = ["1", "0"].repeat(5);
         let failed_heading = ["1", "31", "0"];

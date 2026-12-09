@@ -110,7 +110,14 @@ pub struct Ended {
 impl Session {
     /// Waits until the command has written `text` and waits for a key.
     pub fn wait_for_question(&self, text: &str) {
-        self.wait_until(&format!("{text:?}"), || self.output().contains(text));
+        self.wait_for_question_again(text, 1);
+    }
+
+    /// Waits until the command has written `text` for the `times`th time and waits for a key.
+    pub fn wait_for_question_again(&self, text: &str, times: usize) {
+        self.wait_until(&format!("{text:?} {times} times"), || {
+            self.output().matches(text).count() >= times
+        });
         self.wait_for_a_key();
     }
 
