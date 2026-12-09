@@ -2,7 +2,6 @@ mod fixture;
 mod pty;
 
 use std::fs::{self, File};
-use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -192,25 +191,25 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
 #[test]
 fn yes_on_a_piped_stdin_removes_nothing() {
     let worktrees = Worktrees::new(true, false);
-    let mut child = worktrees
-        .fixture
-        .command(&["clean"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("balai starts");
-    // balai may refuse before it reads the answer, which closes the pipe.
-    let _ = child.stdin.take().expect("stdin").write_all(b"y\n");
+    let answer = worktrees.fixture.root.join("answer");
+    fs::write(&answer, "y\n").expect("answer y");
+    let stdout = worktrees.fixture.root.join("stdout");
+    let pty = Pty::open();
+    let mut command = worktrees.fixture.command(&["clean"]);
+    command
+        .env("TERM", "xterm-256color")
+        .stdin(File::open(&answer).expect("answer file"))
+        .stdout(File::create(&stdout).expect("stdout file"))
+        .stderr(pty.stdio());
 
-    let output = child.wait_with_output().expect("balai runs");
+    let (status, output) = pty.run(command);
 
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(status.code(), Some(1), "{output}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("no flag removes without asking"),
-        "{output:?}"
+        output.contains("no flag removes without asking"),
+        "{output}"
     );
+    assert_eq!(fs::read_to_string(&stdout).expect("stdout"), "");
     assert!(worktrees.landed().exists());
 }
 
