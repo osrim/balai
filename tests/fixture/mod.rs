@@ -122,6 +122,44 @@ esac\n",
         log
     }
 
+    /// Logs the start and end of each `git fetch`, which waits `delay` seconds before it runs.
+    pub fn trace_git_fetches(&self, delay: &str) -> PathBuf {
+        let log = self.root.join("fetches.log");
+        let git = self.root.join("bin/git");
+        fs::remove_file(&git).expect("remove the git link before writing over it");
+        self.write_script(
+            "git",
+            &format!(
+                "case \" $* \" in\n\
+  *' fetch '*)\n\
+    echo start >> \"{log}\"\n\
+    sleep {delay}\n\
+    \"{real}\" \"$@\"\n\
+    status=$?\n\
+    echo end >> \"{log}\"\n\
+    exit $status ;;\n\
+esac\n\
+exec \"{real}\" \"$@\"\n",
+                log = log.display(),
+                real = installed_git().display(),
+            ),
+        );
+        log
+    }
+
+    /// Logs the start and end of each gh call; gh is logged in and finds no pull request.
+    pub fn trace_gh(&self) -> PathBuf {
+        let log = self.root.join("gh-calls.log");
+        self.write_script(
+            "gh",
+            &format!(
+                "echo \"start $1 $2\" >> \"{log}\"\nsleep 0.05\necho end >> \"{log}\"\n",
+                log = log.display(),
+            ),
+        );
+        log
+    }
+
     pub fn gh_log(&self) -> PathBuf {
         self.root.join("gh.log")
     }

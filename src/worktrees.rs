@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::git;
 use crate::identity::Identity;
-use crate::landed::{self, PullRequests, Verdict};
+use crate::landed::{self, DefaultBranch, PullRequests, Resolution, Verdict};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
 use crate::safety;
 use crate::size::{self, Size};
@@ -41,14 +41,21 @@ pub fn plan(
         .checked_sub(idle_period)
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut plan = Plan::default();
+    let mut repositories: Vec<Repository> = find_repositories(roots, &mut plan)
+        .into_iter()
+        .map(|repo| {
+            let entries = list(&repo);
+            Repository::new(repo, entries, cutoff)
+        })
+        .collect();
+    landed::fetch_default_branches(
+        repositories
+            .iter_mut()
+            .filter_map(Repository::default_branch_to_fetch),
+    );
     let mut landed_rule = landed::Rule::new(pull_requests);
-    for repo in find_repositories(roots, &mut plan) {
-        match list(&repo) {
-            Ok(entries) => {
-                plan_repository(&repo, entries, cutoff, home, &mut landed_rule, &mut plan);
-            }
-            Err(error) => plan.failures.push(Failure { path: repo, error }),
-        }
+    for repository in repositories {
+        plan_repository(repository, home, &mut landed_rule, &mut plan);
     }
     measure_sizes(&mut plan);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
@@ -69,6 +76,47 @@ fn measure_sizes(plan: &mut Plan) {
         .chain(plan.reviews.iter_mut().map(|review| &mut review.candidate));
     for (candidate, size) in candidates.zip(sizes) {
         candidate.size = size;
+    }
+}
+
+/// A repository's idle worktrees, found before its default branch is fetched.
+struct Repository {
+    path: PathBuf,
+    /// The failures, skipped worktrees and stale records found so far, planned in repository order.
+    found: Plan,
+    idle: Vec<Idle>,
+    /// Resolved only when the repository has idle worktrees.
+    default_branch: Option<Resolution>,
+}
+
+impl Repository {
+    fn new(path: PathBuf, entries: Result<Vec<Entry>>, cutoff: SystemTime) -> Self {
+        let mut found = Plan::default();
+        let idle: Vec<Idle> = match entries {
+            Ok(entries) => entries
+                .into_iter()
+                .skip(1)
+                .filter_map(|entry| plan_worktree_entry(&path, entry, cutoff, &mut found))
+                .collect(),
+            Err(error) => {
+                found.failures.push(Failure {
+                    path: path.clone(),
+                    error,
+                });
+                Vec::new()
+            }
+        };
+        let default_branch = (!idle.is_empty()).then(|| landed::resolve_default_branch(&path));
+        Self {
+            path,
+            found,
+            idle,
+            default_branch,
+        }
+    }
+
+    fn default_branch_to_fetch(&mut self) -> Option<&mut DefaultBranch> {
+        self.default_branch.as_mut()?.default_branch_to_fetch()
     }
 }
 
@@ -238,29 +286,33 @@ fn commit_id(head: &[u8]) -> Option<String> {
 }
 
 fn plan_repository(
-    repo: &Path,
-    entries: Vec<Entry>,
-    cutoff: SystemTime,
+    repository: Repository,
     home: &Path,
     landed_rule: &mut landed::Rule,
     plan: &mut Plan,
 ) {
-    let idle: Vec<Idle> = entries
-        .into_iter()
-        .skip(1)
-        .filter_map(|entry| plan_worktree_entry(repo, entry, cutoff, plan))
-        .collect();
-    if idle.is_empty() {
+    let Repository {
+        path: repo,
+        found,
+        idle,
+        default_branch,
+    } = repository;
+    plan.append(found);
+    let Some(default_branch) = default_branch else {
         return;
-    }
-    let check = landed_rule.check(repo, idle.iter().map(|idle| &idle.identity));
+    };
+    let check = landed_rule.check(
+        &repo,
+        default_branch,
+        idle.iter().map(|idle| &idle.identity),
+    );
     plan.failures
         .extend(check.failures.into_iter().map(|error| Failure {
-            path: repo.to_owned(),
+            path: repo.clone(),
             error,
         }));
     if let Some(reference) = check.default_branch {
-        plan.default_branches.insert(repo.to_owned(), reference);
+        plan.default_branches.insert(repo, reference);
     }
     for (Idle { identity, git_dir }, verdict) in idle.into_iter().zip(check.verdicts) {
         let review = verdict.and_then(|mut verdict| {
@@ -508,10 +560,11 @@ mod tests {
 
     fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
         let mut plan = Plan::default();
+        let cutoff = SystemTime::now() + Duration::from_secs(60);
+        let mut repository = Repository::new(fixture.repo.clone(), Ok(entries), cutoff);
+        landed::fetch_default_branches(repository.default_branch_to_fetch());
         plan_repository(
-            &fixture.repo,
-            entries,
-            SystemTime::now() + Duration::from_secs(60),
+            repository,
             &fixture.home,
             &mut landed::Rule::new(&mut GitHub::default()),
             &mut plan,
