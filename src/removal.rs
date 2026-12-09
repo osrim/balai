@@ -998,11 +998,15 @@ Pruned 1 stale record.\nKept 1 review.\n"
     }
 
     #[test]
-    fn a_branch_kept_for_a_paused_bisect_is_listed_under_failed_only() {
+    fn a_branch_checked_out_elsewhere_is_listed_under_failed_only() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
         let plan = fixture.plan();
-        fs::write(fixture.repo.join(".git/BISECT_START"), "feature\n").unwrap();
+        let other = fixture.home.join("worktrees/other");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", "--force", &text(&other), "feature"],
+        );
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
@@ -1013,10 +1017,10 @@ Pruned 1 stale record.\nKept 1 review.\n"
         let shown = report(&summary);
         assert!(!shown.contains("Deleted"), "{shown}");
         assert!(
-            shown.contains(
-                "\nFailed\n  x app feature: removed the worktree: kept the branch feature, used by \
-a rebase or bisect in "
-            ),
+            shown.contains(&format!(
+                "\nFailed\n  x app feature: removed the worktree: kept the branch feature, checked out in {}",
+                other.display()
+            )),
             "{shown}"
         );
     }
