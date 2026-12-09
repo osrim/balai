@@ -15,7 +15,7 @@ use crate::display;
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{
-    self, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
+    self, Commits, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
 };
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, SkippedCheck, StaleRecord, Step};
 use crate::pool;
@@ -90,15 +90,30 @@ fn plan_listings(
         repositories.iter_mut().collect(),
         Repository::resolve_default_branch,
     );
-    landed::fetch_default_branches(
+    let resolutions = || {
         repositories
-            .iter_mut()
-            .filter_map(Repository::default_branch_to_fetch),
-        deadline,
-        progress,
-    );
+            .iter()
+            .filter_map(|repository| repository.default_branch.as_ref())
+    };
+    let asks_during_fetch = resolutions().any(Resolution::fetches_from_origin)
+        && resolutions().any(Resolution::has_github_origin);
     let mut landed_rule = landed::Rule::new(pull_requests);
-    let checked = check_landing(repositories, &mut landed_rule, progress);
+    let fetch_and_compare = || {
+        landed::fetch_default_branches(
+            repositories
+                .iter_mut()
+                .filter_map(Repository::default_branch_to_fetch),
+            deadline,
+            progress,
+        );
+        compare_commits(repositories, progress)
+    };
+    let compared = if asks_during_fetch {
+        landed_rule.ask_availability_during(fetch_and_compare)
+    } else {
+        fetch_and_compare()
+    };
+    let checked = check_landing(compared, &mut landed_rule, progress);
     add_to_plan(checked, home, plan);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
     plan.unanswered.extend(landed_rule.unanswered());
@@ -312,13 +327,14 @@ impl Repository {
     }
 }
 
-/// Checks the commits of every idle worktree, then looks up pull requests one repository at a
-/// time, in order.
-fn check_landing(
-    repositories: Vec<Repository>,
-    landed_rule: &mut landed::Rule,
-    progress: &dyn Progress,
-) -> Vec<(Repository, Option<RepositoryCheck>)> {
+/// Each repository with its comparison, and the commits of every idle worktree, in order.
+struct Compared {
+    repositories: Vec<(Repository, Option<Comparison>)>,
+    commits: Vec<Result<Commits>>,
+}
+
+/// Checks the commits of every idle worktree, then starts the lookup phase.
+fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Compared {
     let compared: Vec<(Repository, Option<Comparison>)> = repositories
         .into_iter()
         .map(|mut repository| {
@@ -337,10 +353,9 @@ fn check_landing(
                 .map(move |idle| (comparison, &idle.identity))
         })
     });
-    let mut commits = pool::each(worktrees.collect(), |(comparison, identity)| {
+    let commits = pool::each(worktrees.collect(), |(comparison, identity)| {
         comparison.commits(identity)
-    })
-    .into_iter();
+    });
     let looked_up = compared.iter().filter_map(|(repository, comparison)| {
         let looks_up = comparison
             .as_ref()
@@ -348,8 +363,22 @@ fn check_landing(
         looks_up.then(|| display::folder_name(&repository.path))
     });
     start_phase(progress, progress::LOOKING_UP, looked_up);
+    Compared {
+        repositories: compared,
+        commits,
+    }
+}
+
+/// Looks up pull requests one repository at a time, in order.
+fn check_landing(
+    compared: Compared,
+    landed_rule: &mut landed::Rule,
+    progress: &dyn Progress,
+) -> Vec<(Repository, Option<RepositoryCheck>)> {
+    let mut commits = compared.commits.into_iter();
     let mut lookups = 0;
     compared
+        .repositories
         .into_iter()
         .map(|(repository, comparison)| {
             let check = comparison.map(|comparison| {
@@ -857,8 +886,10 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex};
 
-    use crate::gh::State;
+    use crate::gh::{self, State};
     use crate::progress::{self, Silent};
     use crate::removal::{self, Summary};
     use crate::test_support::{
@@ -1084,6 +1115,123 @@ mod tests {
                 .any(|event| event.starts_with(progress::LOOKING_UP)),
             "{events:?}"
         );
+    }
+
+    /// One log for the phases and the gh calls. The fetch ends only once gh was asked whether pull
+    /// requests are available, or after `WAIT`; gh is asked once the fetch started, and answers
+    /// once the lookup phase started.
+    #[derive(Default)]
+    struct Timeline {
+        events: Mutex<Vec<&'static str>>,
+        changed: Condvar,
+        fetching: AtomicBool,
+    }
+
+    impl Timeline {
+        const WAIT: Duration = Duration::from_secs(2);
+
+        fn record(&self, event: &'static str) {
+            self.events.lock().unwrap().push(event);
+            self.changed.notify_all();
+        }
+
+        fn wait_for(&self, event: &'static str) {
+            let events = self.events.lock().unwrap();
+            drop(
+                self.changed
+                    .wait_timeout_while(events, Self::WAIT, |events| !events.contains(&event))
+                    .unwrap(),
+            );
+        }
+
+        fn events(&self) -> Vec<&'static str> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl Progress for Timeline {
+        fn phase(&self, phase: Phase) {
+            if let Phase::Counted { activity, .. } = phase {
+                self.fetching
+                    .store(activity == progress::FETCHING, Ordering::SeqCst);
+                self.record(activity);
+            }
+        }
+
+        fn started(&self, _: usize) {}
+
+        fn finished(&self, _: usize) {
+            if self.fetching.load(Ordering::SeqCst) {
+                self.wait_for("asked");
+                self.record("fetch ended");
+            }
+        }
+    }
+
+    impl PullRequests for &Timeline {
+        fn unavailable_reason(&mut self) -> Option<gh::Unavailable> {
+            self.wait_for(progress::FETCHING);
+            self.record("asked");
+            self.wait_for(progress::LOOKING_UP);
+            self.record("answered");
+            None
+        }
+
+        fn pull_requests(
+            &mut self,
+            _: &str,
+            lookups: &[landed::Lookup],
+        ) -> Vec<Result<Vec<gh::PullRequest>>> {
+            self.record("lookup");
+            lookups.iter().map(|_| Ok(Vec::new())).collect()
+        }
+    }
+
+    #[test]
+    fn asks_gh_during_the_fetch_and_waits_for_the_answer_in_the_lookup_phase() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let timeline = Timeline::default();
+
+        plan(
+            &[fixture.home.join("projects")],
+            &[],
+            SystemTime::now() + Duration::from_secs(60),
+            &fixture.home,
+            DEADLINE,
+            &mut &timeline,
+            &timeline,
+        )
+        .expect("no --repo value to miss");
+
+        assert_eq!(
+            timeline.events(),
+            [
+                progress::CHECKING,
+                progress::FETCHING,
+                "asked",
+                "fetch ended",
+                progress::LOOKING_UP,
+                "answered",
+                "lookup",
+                progress::MEASURING,
+            ]
+        );
+    }
+
+    #[test]
+    fn asks_gh_nothing_when_no_repository_with_an_idle_worktree_has_a_github_origin() {
+        let fixture = Fixture::cloned("main");
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let mut github = GitHub::default();
+
+        let plan = fixture.plan_with(&mut github);
+
+        assert_eq!(plan.reviews.len(), 1, "{plan}");
+        assert_eq!((github.probes, github.calls.len()), (0, 0));
     }
 
     fn sorted(mut events: Vec<String>) -> Vec<String> {
