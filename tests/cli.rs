@@ -125,11 +125,16 @@ fn clean_without_dry_run_reports_a_missing_config_first() {
 }
 
 #[test]
-fn clean_without_dry_run_refuses_until_removal_exists() {
+fn clean_without_a_terminal_stops_and_suggests_a_dry_run() {
     let output = Env::with_config(r#"roots = ["~/projects"]"#).balai(&["clean"]);
 
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("--dry-run"));
+    assert!(
+        stderr(&output).contains("needs a terminal"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(stderr(&output).contains("--dry-run"), "{}", stderr(&output));
 }
 
 #[test]

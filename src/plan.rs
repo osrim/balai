@@ -9,7 +9,7 @@ pub struct Plan {
     pub to_remove: Vec<Candidate>,
     pub reviews: Vec<Review>,
     pub skipped: Vec<Skipped>,
-    pub records_to_prune: Vec<PathBuf>,
+    pub records_to_prune: Vec<StaleRecord>,
     pub skipped_checks: Vec<String>,
     pub failures: Vec<Failure>,
 }
@@ -18,6 +18,10 @@ pub struct Plan {
 pub struct Candidate {
     pub path: PathBuf,
     pub size: Size,
+    pub repo: PathBuf,
+    pub head: String,
+    pub branch: Option<String>,
+    pub delete_branch: bool,
 }
 
 #[derive(Debug)]
@@ -31,6 +35,12 @@ pub struct Review {
 pub struct Skipped {
     pub path: PathBuf,
     pub reason: String,
+}
+
+#[derive(Debug)]
+pub struct StaleRecord {
+    pub repo: PathBuf,
+    pub path: PathBuf,
 }
 
 #[derive(Debug)]
@@ -84,7 +94,7 @@ impl fmt::Display for Plan {
                 self.records_to_prune.len()
             )?;
             for record in &self.records_to_prune {
-                writeln!(f, "  {}", record.display())?;
+                writeln!(f, "  {}", record.path.display())?;
             }
         }
         if !self.skipped_checks.is_empty() {

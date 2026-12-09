@@ -6,7 +6,7 @@ use std::ops::Add;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
     pub bytes: u64,
     pub is_lower_bound: bool,

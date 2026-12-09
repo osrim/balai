@@ -11,12 +11,13 @@ use anyhow::Result;
 use crate::gh::{PullRequest, State};
 use crate::git;
 use crate::landed::{self, Origin, PullRequestRule};
-use crate::plan::{Candidate, Failure, Plan, Review, Skipped};
+use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
+use crate::safety;
 use crate::size;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
 
-pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime) -> Plan {
+pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime, home: &Path) -> Plan {
     let cutoff = now
         .checked_sub(idle_period)
         .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -24,9 +25,14 @@ pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime) -> Plan {
     let mut pull_request_rule = PullRequestRule::default();
     for repo in find_repositories(roots, &mut plan) {
         match list(&repo) {
-            Ok(entries) => {
-                plan_repository(&repo, entries, cutoff, &mut pull_request_rule, &mut plan);
-            }
+            Ok(entries) => plan_repository(
+                &repo,
+                entries,
+                cutoff,
+                home,
+                &mut pull_request_rule,
+                &mut plan,
+            ),
             Err(error) => plan.failures.push(Failure { path: repo, error }),
         }
     }
@@ -103,8 +109,14 @@ fn common_dir(dir: &Path, root: &Path) -> Result<PathBuf> {
 #[derive(Debug, PartialEq)]
 struct Entry {
     path: PathBuf,
+    head: String,
+    branch: Option<String>,
     locked: Option<String>,
     prunable: bool,
+}
+
+pub fn recorded_paths(repo: &Path) -> Result<Vec<PathBuf>> {
+    Ok(list(repo)?.into_iter().map(|entry| entry.path).collect())
 }
 
 fn list(repo: &Path) -> Result<Vec<Entry>> {
@@ -122,9 +134,22 @@ fn parse_list(output: &[u8]) -> Vec<Entry> {
         match key {
             b"worktree" => entries.push(Entry {
                 path: PathBuf::from(OsStr::from_bytes(value)),
+                head: String::new(),
+                branch: None,
                 locked: None,
                 prunable: false,
             }),
+            b"HEAD" => {
+                if let Some(entry) = entries.last_mut() {
+                    entry.head = String::from_utf8_lossy(value).into_owned();
+                }
+            }
+            b"branch" => {
+                if let Some(entry) = entries.last_mut() {
+                    let reference = String::from_utf8_lossy(value);
+                    entry.branch = reference.strip_prefix("refs/heads/").map(str::to_owned);
+                }
+            }
             b"locked" => {
                 if let Some(entry) = entries.last_mut() {
                     entry.locked = Some(String::from_utf8_lossy(value).into_owned());
@@ -145,13 +170,14 @@ fn plan_repository(
     repo: &Path,
     entries: Vec<Entry>,
     cutoff: SystemTime,
+    home: &Path,
     pull_request_rule: &mut PullRequestRule,
     plan: &mut Plan,
 ) {
-    let idle: Vec<PathBuf> = entries
+    let idle: Vec<Entry> = entries
         .into_iter()
         .skip(1)
-        .filter_map(|entry| plan_worktree_entry(entry, cutoff, plan))
+        .filter_map(|entry| plan_worktree_entry(repo, entry, cutoff, plan))
         .collect();
     if idle.is_empty() {
         return;
@@ -174,31 +200,57 @@ fn plan_repository(
         });
         Origin::Missing
     });
-    for path in idle {
-        match review_reasons(&path, &default_branch, &origin, pull_request_rule) {
-            Ok((reasons, pull_request)) => {
-                let candidate = Candidate {
-                    size: size::measure(&path),
-                    path,
-                };
-                if reasons.is_empty() {
-                    plan.to_remove.push(candidate);
-                } else {
-                    plan.reviews.push(Review {
-                        candidate,
-                        reasons,
-                        pull_request,
+    for entry in idle {
+        match review_reasons(&entry.path, &default_branch, &origin, pull_request_rule) {
+            Ok((reasons, _)) if reasons.is_empty() => {
+                if let Err(refusal) = safety::removable(&entry.path, home) {
+                    plan.skipped.push(Skipped {
+                        path: entry.path,
+                        reason: format!("{refusal:#}"),
                     });
+                    continue;
                 }
+                plan.to_remove.push(candidate(repo, entry, &default_branch));
             }
-            Err(error) => plan.failures.push(Failure { path, error }),
+            Ok((reasons, pull_request)) => plan.reviews.push(Review {
+                candidate: candidate(repo, entry, &default_branch),
+                reasons,
+                pull_request,
+            }),
+            Err(error) => plan.failures.push(Failure {
+                path: entry.path,
+                error,
+            }),
         }
     }
 }
 
-fn plan_worktree_entry(entry: Entry, cutoff: SystemTime, plan: &mut Plan) -> Option<PathBuf> {
+fn candidate(repo: &Path, entry: Entry, default_branch: &Result<String, &str>) -> Candidate {
+    let delete_branch = entry
+        .branch
+        .as_deref()
+        .is_some_and(|branch| !landed::is_default_branch(branch, default_branch.as_deref().ok()));
+    Candidate {
+        size: size::measure(&entry.path),
+        path: entry.path,
+        repo: repo.to_owned(),
+        head: entry.head,
+        branch: entry.branch,
+        delete_branch,
+    }
+}
+
+fn plan_worktree_entry(
+    repo: &Path,
+    entry: Entry,
+    cutoff: SystemTime,
+    plan: &mut Plan,
+) -> Option<Entry> {
     if entry.prunable {
-        plan.records_to_prune.push(entry.path);
+        plan.records_to_prune.push(StaleRecord {
+            repo: repo.to_owned(),
+            path: entry.path,
+        });
         return None;
     }
     if entry.locked.is_some() && !entry.path.exists() {
@@ -218,7 +270,7 @@ fn plan_worktree_entry(entry: Entry, cutoff: SystemTime, plan: &mut Plan) -> Opt
                 });
                 None
             }
-            None => Some(entry.path),
+            None => Some(entry),
         },
         Err(error) => {
             plan.failures.push(Failure {
@@ -329,7 +381,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_list_reads_paths_locks_and_prunable_markers() {
+    fn parse_list_reads_paths_heads_branches_locks_and_prunable_markers() {
         let output = b"worktree /repo\0HEAD abc\0branch refs/heads/main\0\0\
 worktree /wt/locked\0HEAD def\0detached\0locked\0\0\
 worktree /wt/usb\0HEAD def\0detached\0locked on a USB drive\0\0\
@@ -340,21 +392,29 @@ worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points
             [
                 Entry {
                     path: PathBuf::from("/repo"),
+                    head: "abc".to_owned(),
+                    branch: Some("main".to_owned()),
                     locked: None,
                     prunable: false,
                 },
                 Entry {
                     path: PathBuf::from("/wt/locked"),
+                    head: "def".to_owned(),
+                    branch: None,
                     locked: Some(String::new()),
                     prunable: false,
                 },
                 Entry {
                     path: PathBuf::from("/wt/usb"),
+                    head: "def".to_owned(),
+                    branch: None,
                     locked: Some("on a USB drive".to_owned()),
                     prunable: false,
                 },
                 Entry {
                     path: PathBuf::from("/wt/gone"),
+                    head: "123".to_owned(),
+                    branch: Some("gone".to_owned()),
                     locked: None,
                     prunable: true,
                 },

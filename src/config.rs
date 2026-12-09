@@ -32,12 +32,8 @@ impl Default for Worktrees {
     }
 }
 
-pub fn load() -> Result<Config> {
-    let home = env::home_dir().context("can't find your home folder")?;
-    read(
-        &path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home),
-        &home,
-    )
+pub fn load(home: &Path) -> Result<Config> {
+    read(&path(env::var_os("XDG_CONFIG_HOME").as_deref(), home), home)
 }
 
 pub fn path(xdg_config_home: Option<&OsStr>, home: &Path) -> PathBuf {
