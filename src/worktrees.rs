@@ -3,6 +3,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::mem;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,8 +14,11 @@ use anyhow::{Context, Result, bail};
 use crate::display;
 use crate::git;
 use crate::identity::Identity;
-use crate::landed::{self, DefaultBranch, PullRequests, Resolution, Verdict};
+use crate::landed::{
+    self, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
+};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, SkippedCheck, StaleRecord, Step};
+use crate::pool;
 use crate::progress::{self, Phase, Progress};
 use crate::safety;
 use crate::scope::{self, NoMatch};
@@ -54,22 +58,38 @@ pub fn plan(
         .iter()
         .filter_map(|root| root.canonicalize().ok())
         .collect();
-    start_phase(
+    let listings = pool::each(found, |repo| {
+        let entries = list(&repo);
+        Listing::new(repo, entries, &resolved_roots)
+    });
+    plan_listings(
+        listings,
+        cutoff,
+        home,
+        deadline,
+        pull_requests,
         progress,
-        progress::CHECKING,
-        found.iter().map(|repo| display::folder_name(repo)),
+        &mut plan,
     );
-    let mut repositories: Vec<Repository> = found
-        .into_iter()
-        .enumerate()
-        .map(|(item, repo)| {
-            progress.started(item);
-            let entries = list(&repo);
-            let repository = Repository::new(repo, entries, &resolved_roots, cutoff);
-            progress.finished(item);
-            repository
-        })
-        .collect();
+    measure_sizes(&mut plan, progress);
+    Ok(plan)
+}
+
+/// Plans the listed repositories in their order, whatever order their checks finish in.
+fn plan_listings(
+    listings: Vec<Listing>,
+    cutoff: SystemTime,
+    home: &Path,
+    deadline: Duration,
+    pull_requests: &mut dyn PullRequests,
+    progress: &dyn Progress,
+    plan: &mut Plan,
+) {
+    let mut repositories = check_idle(listings, cutoff, progress);
+    pool::each(
+        repositories.iter_mut().collect(),
+        Repository::resolve_default_branch,
+    );
     landed::fetch_default_branches(
         repositories
             .iter_mut()
@@ -77,33 +97,11 @@ pub fn plan(
         deadline,
         progress,
     );
-    let looked_up = repositories
-        .iter()
-        .filter(|repository| repository.has_github_origin());
-    start_phase(
-        progress,
-        progress::LOOKING_UP,
-        looked_up.map(|repository| display::folder_name(&repository.path)),
-    );
     let mut landed_rule = landed::Rule::new(pull_requests);
-    let mut lookups = 0;
-    for repository in repositories {
-        let item = repository.has_github_origin().then(|| {
-            lookups += 1;
-            lookups - 1
-        });
-        if let Some(item) = item {
-            progress.started(item);
-        }
-        plan_repository(repository, home, &mut landed_rule, &mut plan);
-        if let Some(item) = item {
-            progress.finished(item);
-        }
-    }
-    measure_sizes(&mut plan, progress);
+    let checked = check_landing(repositories, &mut landed_rule, progress);
+    add_to_plan(checked, home, plan);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
     plan.unanswered.extend(landed_rule.unanswered());
-    Ok(plan)
 }
 
 /// Starts a counted phase on the live line, unless it has nothing to count.
@@ -118,6 +116,13 @@ fn start_phase(
     }
 }
 
+/// How the live line names a worktree: its repository and branch.
+fn progress_item(identity: &Identity) -> String {
+    let branch = identity.lossy_branch();
+    let branch = display::escaped(display::branch(branch.as_deref()));
+    format!("{} {branch}", display::folder_name(&identity.repo))
+}
+
 fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
     let identities: Vec<&Identity> = plan
         .to_remove
@@ -128,11 +133,7 @@ fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
     start_phase(
         progress,
         progress::MEASURING,
-        identities.iter().map(|identity| {
-            let branch = identity.lossy_branch();
-            let branch = display::escaped(display::branch(branch.as_deref()));
-            format!("{} {branch}", display::folder_name(&identity.repo))
-        }),
+        identities.iter().map(|identity| progress_item(identity)),
     );
     let paths: Vec<&Path> = identities
         .iter()
@@ -148,28 +149,20 @@ fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
     }
 }
 
-/// A repository's idle worktrees, found before its default branch is fetched.
-struct Repository {
-    /// The folder git lists as the main worktree, which no removal touches; every git call for
-    /// the repository runs there.
+/// A repository's linked worktrees as its listing sorts them, before their idle checks.
+struct Listing {
     path: PathBuf,
-    /// The failures, skipped worktrees and stale records found so far, planned in repository order.
+    /// What the listing alone settles: the failure of the listing, the folders it can't resolve,
+    /// and the counts of what it saw.
     found: Plan,
-    idle: Vec<Idle>,
-    /// Resolved only when the repository has idle worktrees.
-    default_branch: Option<Resolution>,
+    linked: Vec<Linked>,
 }
 
-impl Repository {
+impl Listing {
     /// Prunes only a whole repository, since `git worktree prune` takes every stale record it has.
-    fn new(
-        path: PathBuf,
-        entries: Result<Vec<Entry>>,
-        roots: &[PathBuf],
-        cutoff: SystemTime,
-    ) -> Self {
+    fn new(path: PathBuf, entries: Result<Vec<Entry>>, roots: &[PathBuf]) -> Self {
         let mut found = Plan::default();
-        let idle: Vec<Idle> = match entries.and_then(|entries| listed_from(&path, entries)) {
+        let linked = match entries.and_then(|entries| listed_from(&path, entries)) {
             Ok(entries) => {
                 let whole_repository = roots.iter().any(|root| path.starts_with(root));
                 found.seen.repositories += 1;
@@ -192,9 +185,7 @@ impl Repository {
                 }
                 linked
                     .into_iter()
-                    .filter_map(|entry| {
-                        plan_worktree_entry(&path, entry, whole_repository, cutoff, &mut found)
-                    })
+                    .map(|entry| triage(&path, entry, whole_repository))
                     .collect()
             }
             Err(error) => {
@@ -205,26 +196,282 @@ impl Repository {
                 Vec::new()
             }
         };
-        let default_branch = (!idle.is_empty()).then(|| landed::resolve_default_branch(&path));
+        Self {
+            path,
+            found,
+            linked,
+        }
+    }
+}
+
+/// A linked worktree, settled by its listing or waiting for its idle check.
+enum Linked {
+    Settled(Settled),
+    Unchecked {
+        identity: Identity,
+        locked: Option<String>,
+    },
+}
+
+/// Where a linked worktree stands before the landed rule.
+enum Settled {
+    Prune(StaleRecord),
+    Skip(Skipped),
+    Fail(Failure),
+    Idle(Idle),
+    /// Used since the cutoff.
+    Active,
+}
+
+/// Runs the idle check of every listed worktree that needs one, counting them on the live line.
+fn check_idle(
+    listings: Vec<Listing>,
+    cutoff: SystemTime,
+    progress: &dyn Progress,
+) -> Vec<Repository> {
+    let names = listings
+        .iter()
+        .flat_map(|listing| &listing.linked)
+        .filter_map(|linked| match linked {
+            Linked::Unchecked { identity, .. } => Some(progress_item(identity)),
+            Linked::Settled(_) => None,
+        });
+    start_phase(progress, progress::CHECKING, names);
+    let mut repositories = Vec::new();
+    let mut items = Vec::new();
+    let mut unchecked = 0;
+    for Listing {
+        path,
+        found,
+        linked,
+    } in listings
+    {
+        repositories.push((path, found, linked.len()));
+        for linked in linked {
+            let item = unchecked;
+            unchecked += usize::from(matches!(linked, Linked::Unchecked { .. }));
+            items.push((item, linked));
+        }
+    }
+    let mut settled = pool::each(items, |(item, linked)| match linked {
+        Linked::Settled(settled) => settled,
+        Linked::Unchecked { identity, locked } => {
+            progress.started(item);
+            let settled = settle_idle(identity, locked, cutoff);
+            progress.finished(item);
+            settled
+        }
+    })
+    .into_iter();
+    repositories
+        .into_iter()
+        .map(|(path, found, linked)| Repository::new(path, found, settled.by_ref().take(linked)))
+        .collect()
+}
+
+/// A repository's idle worktrees, found before its default branch is fetched.
+struct Repository {
+    /// The folder git lists as the main worktree, which no removal touches; every git call for
+    /// the repository runs there.
+    path: PathBuf,
+    /// The failures, skipped worktrees and stale records found so far, planned in repository order.
+    found: Plan,
+    idle: Vec<Idle>,
+    /// Resolved only when the repository has idle worktrees.
+    default_branch: Option<Resolution>,
+}
+
+impl Repository {
+    fn new(path: PathBuf, mut found: Plan, linked: impl Iterator<Item = Settled>) -> Self {
+        let mut idle = Vec::new();
+        for settled in linked {
+            match settled {
+                Settled::Prune(record) => found.records_to_prune.push(record),
+                Settled::Skip(skipped) => found.skipped.push(skipped),
+                Settled::Fail(failure) => found.failures.push(failure),
+                Settled::Idle(worktree) => idle.push(worktree),
+                Settled::Active => {}
+            }
+        }
         Self {
             path,
             found,
             idle,
-            default_branch,
+            default_branch: None,
+        }
+    }
+
+    fn resolve_default_branch(&mut self) {
+        if !self.idle.is_empty() {
+            self.default_branch = Some(landed::resolve_default_branch(&self.path));
         }
     }
 
     fn default_branch_to_fetch(&mut self) -> Option<&mut DefaultBranch> {
         self.default_branch.as_mut()?.default_branch_to_fetch()
     }
+}
 
-    /// Only a repository whose worktrees are checked and whose origin is on GitHub can look up
-    /// pull requests.
-    fn has_github_origin(&self) -> bool {
-        self.default_branch
+/// Checks the commits of every idle worktree, then looks up pull requests one repository at a
+/// time, in order.
+fn check_landing(
+    repositories: Vec<Repository>,
+    landed_rule: &mut landed::Rule,
+    progress: &dyn Progress,
+) -> Vec<(Repository, Option<RepositoryCheck>)> {
+    let compared: Vec<(Repository, Option<Comparison>)> = repositories
+        .into_iter()
+        .map(|mut repository| {
+            let comparison = repository
+                .default_branch
+                .take()
+                .map(|resolution| Comparison::new(&repository.path, resolution));
+            (repository, comparison)
+        })
+        .collect();
+    let worktrees = compared.iter().flat_map(|(repository, comparison)| {
+        comparison.iter().flat_map(|comparison| {
+            repository
+                .idle
+                .iter()
+                .map(move |idle| (comparison, &idle.identity))
+        })
+    });
+    let mut commits = pool::each(worktrees.collect(), |(comparison, identity)| {
+        comparison.commits(identity)
+    })
+    .into_iter();
+    let looked_up = compared.iter().filter_map(|(repository, comparison)| {
+        let looks_up = comparison
             .as_ref()
-            .is_some_and(Resolution::has_github_origin)
+            .is_some_and(Comparison::has_github_origin);
+        looks_up.then(|| display::folder_name(&repository.path))
+    });
+    start_phase(progress, progress::LOOKING_UP, looked_up);
+    let mut lookups = 0;
+    compared
+        .into_iter()
+        .map(|(repository, comparison)| {
+            let check = comparison.map(|comparison| {
+                let item = comparison.has_github_origin().then(|| {
+                    lookups += 1;
+                    lookups - 1
+                });
+                if let Some(item) = item {
+                    progress.started(item);
+                }
+                let worktrees = repository.idle.iter().map(|idle| &idle.identity);
+                let check = landed_rule.check(comparison, worktrees.zip(commits.by_ref()));
+                if let Some(item) = item {
+                    progress.finished(item);
+                }
+                check
+            });
+            (repository, check)
+        })
+        .collect()
+}
+
+/// Judges every idle worktree from its verdict and the local checks that follow it, then adds
+/// each repository to the plan in order.
+fn add_to_plan(
+    mut checked: Vec<(Repository, Option<RepositoryCheck>)>,
+    home: &Path,
+    plan: &mut Plan,
+) {
+    let mut counts = Vec::new();
+    let mut worktrees = Vec::new();
+    for (repository, check) in &mut checked {
+        let verdicts = check
+            .as_mut()
+            .map(|check| mem::take(&mut check.verdicts))
+            .unwrap_or_default();
+        let before = worktrees.len();
+        worktrees.extend(mem::take(&mut repository.idle).into_iter().zip(verdicts));
+        counts.push(worktrees.len() - before);
     }
+    let mut judged =
+        pool::each(worktrees, |(idle, verdict)| judge(idle, verdict, home)).into_iter();
+    for ((repository, check), count) in checked.into_iter().zip(counts) {
+        let Repository { path, found, .. } = repository;
+        plan.append(found);
+        let Some(check) = check else {
+            continue;
+        };
+        plan.failures.extend(check.failures);
+        if let Some(reference) = check.default_branch {
+            plan.default_branches.insert(path, reference);
+        }
+        for judged in judged.by_ref().take(count) {
+            match judged {
+                Judged::Remove(identity) => plan.to_remove.push(candidate(identity)),
+                Judged::Review(
+                    identity,
+                    Verdict {
+                        reasons,
+                        pull_request,
+                    },
+                ) => {
+                    plan.reviews.push(Review {
+                        candidate: candidate(identity),
+                        reasons,
+                        pull_request,
+                        default_branch: check.compared_with.clone(),
+                        github_repository: check.github_repository.clone(),
+                    });
+                }
+                Judged::Skip(skipped) => plan.skipped.push(skipped),
+                Judged::Fail(failure) => plan.failures.push(failure),
+            }
+        }
+    }
+}
+
+/// Where an idle worktree goes in the plan.
+enum Judged {
+    Remove(Identity),
+    Review(Identity, Verdict),
+    Skip(Skipped),
+    Fail(Failure),
+}
+
+/// Runs the change check only on a verdict, and the submodule check only on a landed worktree
+/// that may be removed.
+fn judge(Idle { identity, git_dir }: Idle, verdict: Result<Verdict>, home: &Path) -> Judged {
+    let review = verdict.and_then(|mut verdict| {
+        if Refusal::HasChanges.applies(&identity.path, &git_dir)? {
+            verdict.reasons.push(Refusal::HasChanges.reason());
+        }
+        Ok(verdict)
+    });
+    let mut verdict = match review {
+        Ok(verdict) => verdict,
+        Err(error) => {
+            return Judged::Fail(Failure {
+                step: Step::Worktree(identity),
+                error,
+            });
+        }
+    };
+    if verdict.reasons.is_empty() {
+        if let Err(refusal) = safety::removable(&identity.path, home) {
+            return Judged::Skip(Skipped {
+                identity,
+                reason: format!("{refusal:#}"),
+            });
+        }
+        match Refusal::HasSubmodules.applies(&identity.path, &git_dir) {
+            Ok(false) => return Judged::Remove(identity),
+            Ok(true) => verdict.reasons.push(Refusal::HasSubmodules.reason()),
+            Err(error) => {
+                return Judged::Fail(Failure {
+                    step: Step::Worktree(identity),
+                    error,
+                });
+            }
+        }
+    }
+    Judged::Review(identity, verdict)
 }
 
 fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
@@ -435,84 +682,6 @@ fn commit_id(head: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(head).into_owned())
 }
 
-fn plan_repository(
-    repository: Repository,
-    home: &Path,
-    landed_rule: &mut landed::Rule,
-    plan: &mut Plan,
-) {
-    let Repository {
-        path: repo,
-        found,
-        idle,
-        default_branch,
-    } = repository;
-    plan.append(found);
-    let Some(default_branch) = default_branch else {
-        return;
-    };
-    let check = landed_rule.check(
-        &repo,
-        default_branch,
-        idle.iter().map(|idle| &idle.identity),
-    );
-    plan.failures.extend(check.failures);
-    if let Some(reference) = check.default_branch {
-        plan.default_branches.insert(repo, reference);
-    }
-    for (Idle { identity, git_dir }, verdict) in idle.into_iter().zip(check.verdicts) {
-        let review = verdict.and_then(|mut verdict| {
-            if Refusal::HasChanges.applies(&identity.path, &git_dir)? {
-                verdict.reasons.push(Refusal::HasChanges.reason());
-            }
-            Ok(verdict)
-        });
-        let Verdict {
-            mut reasons,
-            pull_request,
-        } = match review {
-            Ok(review) => review,
-            Err(error) => {
-                plan.failures.push(Failure {
-                    step: Step::Worktree(identity),
-                    error,
-                });
-                continue;
-            }
-        };
-        if reasons.is_empty() {
-            if let Err(refusal) = safety::removable(&identity.path, home) {
-                plan.skipped.push(Skipped {
-                    identity,
-                    reason: format!("{refusal:#}"),
-                });
-                continue;
-            }
-            match Refusal::HasSubmodules.applies(&identity.path, &git_dir) {
-                Ok(false) => {
-                    plan.to_remove.push(candidate(identity));
-                    continue;
-                }
-                Ok(true) => reasons.push(Refusal::HasSubmodules.reason()),
-                Err(error) => {
-                    plan.failures.push(Failure {
-                        step: Step::Worktree(identity),
-                        error,
-                    });
-                    continue;
-                }
-            }
-        }
-        plan.reviews.push(Review {
-            candidate: candidate(identity),
-            reasons,
-            pull_request,
-            default_branch: check.compared_with.clone(),
-            github_repository: check.github_repository.clone(),
-        });
-    }
-}
-
 fn candidate(identity: Identity) -> Candidate {
     Candidate {
         size: Size::ZERO,
@@ -520,58 +689,49 @@ fn candidate(identity: Identity) -> Candidate {
     }
 }
 
-fn plan_worktree_entry(
-    repo: &Path,
-    entry: Entry,
-    may_prune: bool,
-    cutoff: SystemTime,
-    plan: &mut Plan,
-) -> Option<Idle> {
+/// Settles a stale record or a locked worktree whose folder is missing without an idle check.
+fn triage(repo: &Path, entry: Entry, may_prune: bool) -> Linked {
     let Entry {
         identity,
         locked,
         prunable,
     } = entry;
     if prunable {
-        if may_prune {
-            plan.records_to_prune.push(StaleRecord {
+        return Linked::Settled(if may_prune {
+            Settled::Prune(StaleRecord {
                 repo: repo.to_owned(),
                 path: identity.path,
-            });
+            })
         } else {
-            plan.skipped.push(Skipped {
+            Settled::Skip(Skipped {
                 identity,
                 reason: "stale record, main checkout outside the roots".to_owned(),
-            });
-        }
-        return None;
+            })
+        });
     }
     if locked.is_some() && !identity.path.exists() {
-        plan.skipped.push(Skipped {
+        return Linked::Settled(Settled::Skip(Skipped {
             identity,
             reason: "locked, folder missing".to_owned(),
-        });
-        return None;
+        }));
     }
+    Linked::Unchecked { identity, locked }
+}
+
+fn settle_idle(identity: Identity, locked: Option<String>, cutoff: SystemTime) -> Settled {
     match idle_git_dir(&identity.path, cutoff) {
-        Ok(None) => None,
+        Ok(None) => Settled::Active,
         Ok(Some(git_dir)) => match locked {
-            Some(reason) => {
-                plan.skipped.push(Skipped {
-                    identity,
-                    reason: lock_reason(&reason),
-                });
-                None
-            }
-            None => Some(Idle { identity, git_dir }),
+            Some(reason) => Settled::Skip(Skipped {
+                identity,
+                reason: lock_reason(&reason),
+            }),
+            None => Settled::Idle(Idle { identity, git_dir }),
         },
-        Err(error) => {
-            plan.failures.push(Failure {
-                step: Step::Worktree(identity),
-                error,
-            });
-            None
-        }
+        Err(error) => Settled::Fail(Failure {
+            step: Step::Worktree(identity),
+            error,
+        }),
     }
 }
 
@@ -686,18 +846,18 @@ mod tests {
 
     fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
         let mut plan = Plan::default();
-        let cutoff = SystemTime::now() + Duration::from_secs(60);
-        let mut repository = Repository::new(
+        let listing = Listing::new(
             fixture.repo.clone(),
             Ok(entries),
             std::slice::from_ref(&fixture.home),
-            cutoff,
         );
-        landed::fetch_default_branches(repository.default_branch_to_fetch(), DEADLINE, &Silent);
-        plan_repository(
-            repository,
+        plan_listings(
+            vec![listing],
+            SystemTime::now() + Duration::from_secs(60),
             &fixture.home,
-            &mut landed::Rule::new(&mut GitHub::default()),
+            DEADLINE,
+            &mut GitHub::default(),
+            &Silent,
             &mut plan,
         );
         plan
@@ -866,12 +1026,15 @@ mod tests {
         );
         let mut events = recorder.events();
         let sizes = events.split_off(events.len() - 2);
+        let checks: Vec<String> = events.drain(1..5).collect();
+        assert_eq!(
+            sorted(checks),
+            ["finished 0", "finished 1", "started 0", "started 1"]
+        );
         assert_eq!(
             events,
             [
-                r#"Checking repositories ["app"]"#,
-                "started 0",
-                "finished 0",
+                r#"Checking worktrees ["app landed", "app work"]"#,
                 r#"Fetching repositories ["app"]"#,
                 "started 0",
                 "finished 0",
@@ -905,6 +1068,85 @@ mod tests {
     fn sorted(mut events: Vec<String>) -> Vec<String> {
         events.sort();
         events
+    }
+
+    #[test]
+    fn plans_each_section_in_repository_then_worktree_order() {
+        let fixture = Fixture::new();
+        let zeta = fixture.home.join("projects/zeta");
+        fs::create_dir_all(&zeta).unwrap();
+        git(&zeta, &["init", "-q", "-b", "main"]);
+        commit(&zeta, "README.md", "first");
+        let worktree_of = |repo: &Path, name: &str| {
+            let path = fixture.home.join("worktrees").join(name);
+            git(
+                repo,
+                &["worktree", "add", "-q", "-b", name, &path.to_string_lossy()],
+            );
+            path
+        };
+        let app = [
+            "a-landed",
+            "b-ahead",
+            "c-landed",
+            "d-changed",
+            "e-broken",
+            "f-ahead",
+            "g-landed",
+        ]
+        .map(|name| worktree_of(&fixture.repo, name));
+        let zeta_worktrees = ["z-landed", "z-ahead", "z-broken", "z-landed-too"]
+            .map(|name| worktree_of(&zeta, name));
+        for ahead in [&app[1], &app[5], &zeta_worktrees[1]] {
+            commit(ahead, "work.txt", "work");
+        }
+        fs::write(app[3].join("notes.txt"), "new\n").unwrap();
+        for broken in [&app[4], &zeta_worktrees[2]] {
+            fs::write(broken.join(".git"), "gitdir: /nowhere\n").unwrap();
+        }
+
+        let plan = fixture.plan();
+
+        let paths = |identities: Vec<&Identity>| -> Vec<PathBuf> {
+            identities
+                .into_iter()
+                .map(|identity| identity.path.clone())
+                .collect()
+        };
+        assert_eq!(
+            paths(
+                plan.to_remove
+                    .iter()
+                    .map(|candidate| &candidate.identity)
+                    .collect()
+            ),
+            [
+                &app[0],
+                &app[2],
+                &app[6],
+                &zeta_worktrees[0],
+                &zeta_worktrees[3]
+            ]
+            .map(PathBuf::clone)
+        );
+        assert_eq!(
+            paths(
+                plan.reviews
+                    .iter()
+                    .map(|review| &review.candidate.identity)
+                    .collect()
+            ),
+            [&app[1], &app[3], &app[5], &zeta_worktrees[1]].map(PathBuf::clone)
+        );
+        let failed: Vec<PathBuf> = plan
+            .failures
+            .iter()
+            .map(|failure| match &failure.step {
+                Step::Worktree(identity) => identity.path.clone(),
+                step => panic!("expected a worktree failure, got {step:?}"),
+            })
+            .collect();
+        assert_eq!(failed, [&app[4], &zeta_worktrees[2]].map(PathBuf::clone));
     }
 
     #[test]

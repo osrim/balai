@@ -15,7 +15,7 @@ use pty::{Ended, Pty};
 const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const PHASES: [&str; 5] = [
     "Finding repositories",
-    "Checking repositories",
+    "Checking worktrees",
     "Fetching repositories",
     "Looking up pull requests",
     "Measuring sizes",
