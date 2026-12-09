@@ -117,8 +117,16 @@ fn clean_dry_run_with_an_invalid_config_points_at_the_problem() {
 }
 
 #[test]
-fn clean_without_dry_run_refuses_until_removal_exists() {
+fn clean_without_dry_run_reports_a_missing_config_first() {
     let output = Env::new().balai(&["clean"]);
+
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("no config"), "{}", stderr(&output));
+}
+
+#[test]
+fn clean_without_dry_run_refuses_until_removal_exists() {
+    let output = Env::with_config(r#"roots = ["~/projects"]"#).balai(&["clean"]);
 
     assert!(!output.status.success());
     assert!(stderr(&output).contains("--dry-run"));
