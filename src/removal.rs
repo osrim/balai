@@ -49,7 +49,8 @@ fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
         }
         summary.removed += 1;
         summary.freed = summary.freed + candidate.size;
-        if let Some(branch) = &candidate.branch
+        if candidate.delete_branch
+            && let Some(branch) = &candidate.branch
             && let Err(error) = delete_branch_at(&candidate.repo, branch, &candidate.head)
         {
             summary.failures.push(Failure {
@@ -418,6 +419,25 @@ mod tests {
         assert!(!path.exists());
         assert!(fixture.has_branch("main"));
         assert!(fixture.has_branch("kept"));
+    }
+
+    #[test]
+    fn keeps_the_local_default_branch_that_proved_a_worktree_landed() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["switch", "-q", "-c", "other"]);
+        let path = fixture.home.join("worktrees/main");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", &text(&path), "main"],
+        );
+        let plan = fixture.plan();
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(!path.exists());
+        assert!(fixture.has_branch("main"));
+        assert!(summary.failures.is_empty(), "{summary}");
     }
 
     #[test]

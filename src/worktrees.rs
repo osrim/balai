@@ -186,10 +186,10 @@ fn plan_repository(
                     });
                     continue;
                 }
-                plan.to_remove.push(candidate(repo, entry));
+                plan.to_remove.push(candidate(repo, entry, &default_branch));
             }
             Ok((reasons, pull_request)) => plan.reviews.push(Review {
-                candidate: candidate(repo, entry),
+                candidate: candidate(repo, entry, &default_branch),
                 reasons,
                 pull_request,
             }),
@@ -201,13 +201,18 @@ fn plan_repository(
     }
 }
 
-fn candidate(repo: &Path, entry: Entry) -> Candidate {
+fn candidate(repo: &Path, entry: Entry, default_branch: &Result<String, &str>) -> Candidate {
+    let delete_branch = entry
+        .branch
+        .as_deref()
+        .is_some_and(|branch| !landed::is_default_branch(branch, default_branch.as_deref().ok()));
     Candidate {
         size: size::measure(&entry.path),
         path: entry.path,
         repo: repo.to_owned(),
         head: entry.head,
         branch: entry.branch,
+        delete_branch,
     }
 }
 

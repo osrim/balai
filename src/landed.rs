@@ -22,6 +22,14 @@ pub fn fetched_default_branch(repo: &Path) -> Result<Option<String>> {
     Ok(Some(format!("refs/remotes/{REMOTE}/{branch}")))
 }
 
+pub fn is_default_branch(branch: &str, default_branch: Option<&str>) -> bool {
+    DEFAULT_BRANCH_NAMES.contains(&branch)
+        || default_branch.is_some_and(|reference| {
+            reference.strip_prefix("refs/heads/") == Some(branch)
+                || reference.strip_prefix(&format!("refs/remotes/{REMOTE}/")) == Some(branch)
+        })
+}
+
 pub fn head_is_in(worktree: &Path, reference: &str) -> Result<bool> {
     let answer =
         git::query(git::at(worktree).args(["merge-base", "--is-ancestor", "HEAD", reference]))?;
@@ -158,6 +166,25 @@ fn first_existing_branch(repo: &Path, namespace: &str) -> Result<Option<String>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_default_branch_matches_main_master_and_the_resolved_default() {
+        assert!(is_default_branch("main", None));
+        assert!(is_default_branch(
+            "master",
+            Some("refs/remotes/origin/trunk")
+        ));
+        assert!(is_default_branch(
+            "trunk",
+            Some("refs/remotes/origin/trunk")
+        ));
+        assert!(is_default_branch("trunk", Some("refs/heads/trunk")));
+        assert!(!is_default_branch(
+            "feature",
+            Some("refs/remotes/origin/trunk")
+        ));
+        assert!(!is_default_branch("origin/trunk", Some("refs/heads/trunk")));
+    }
 
     #[test]
     fn github_repository_reads_ssh_https_and_scp_urls() {
