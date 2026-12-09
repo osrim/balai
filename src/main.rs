@@ -15,6 +15,7 @@ mod screen;
 mod size;
 mod style;
 mod term;
+mod worktree_removal;
 mod worktrees;
 
 #[cfg(test)]

@@ -4,20 +4,19 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::display::{self, count};
 use crate::gh::PullRequest;
 use crate::git;
-use crate::plan::{Candidate, Failure, Plan, Review};
+use crate::plan::{Failure, Plan, Review};
 use crate::prompt::{Choice, Launch, Prompt};
-use crate::removal::{self, Summary};
-use crate::safety;
+use crate::removal::Summary;
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
-use crate::worktrees;
+use crate::worktree_removal::{self, Authorization, Losses};
 
 const QUESTION: &str = "What should balai do with this worktree?";
 const DELETE_QUESTION: &str = "Delete it?";
@@ -169,15 +168,19 @@ fn delete(
     };
     prompt.show(&Deleting {
         folder: &card.folder,
-        uncommitted: changes(&losses.status).len(),
+        uncommitted: changes(losses.status()).len(),
         in_no_branch: card.in_no_branch(),
-        submodules: losses.submodules,
+        submodules: losses.submodules(),
         branch: identity.display_branch().as_deref(),
     });
     if !prompt.confirm(DELETE_QUESTION)? {
         return Ok(false);
     }
-    if summary.record_removal(candidate, remove(candidate, &losses, home)) {
+    let reviewed = Authorization::Reviewed { confirmed: &losses };
+    if summary.record_removal(
+        candidate,
+        worktree_removal::remove(identity, reviewed, home),
+    ) {
         prompt.report(&Deleted {
             repository: &card.heading.repository,
             branch: &card.heading.branch,
@@ -185,54 +188,6 @@ fn delete(
         });
     }
     Ok(true)
-}
-
-/// What a removal would discard, read when the person chooses Delete.
-struct Losses {
-    status: Vec<u8>,
-    submodules: bool,
-}
-
-impl Losses {
-    fn read(worktree: &Path) -> Result<Self> {
-        let git_dir = worktrees::git_dir(worktree)?;
-        Ok(Self {
-            status: status(worktree)?,
-            submodules: worktrees::has_submodules(worktree, &git_dir)?,
-        })
-    }
-
-    /// git refuses a plain removal of a worktree with uncommitted files or submodules.
-    fn need_force(&self) -> bool {
-        !self.status.is_empty() || self.submodules
-    }
-}
-
-fn remove(candidate: &Candidate, confirmed: &Losses, home: &Path) -> Result<()> {
-    let identity = &candidate.identity;
-    let path = safety::removable(&identity.path, home)?;
-    removal::ensure_unchanged_since_plan(&path, identity)?;
-    let mut remove = git::at(&identity.repo);
-    remove.args(["worktree", "remove"]);
-    if confirmed.need_force() {
-        if status(&path)? != confirmed.status {
-            bail!("its uncommitted files changed after you confirmed, so balai kept this worktree");
-        }
-        remove.arg("--force");
-    }
-    git::output(remove.arg(&path))?;
-    Ok(())
-}
-
-fn status(worktree: &Path) -> Result<Vec<u8>> {
-    git::output(git::at(worktree).args([
-        "--no-optional-locks",
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=all",
-        "--ignore-submodules=none",
-    ]))
 }
 
 #[derive(Debug, PartialEq)]
@@ -313,7 +268,7 @@ fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
         last_commit: None,
         ahead: None,
         pull_request: review.pull_request.as_ref().map(pull_request),
-        uncommitted: changes(&status(worktree)?),
+        uncommitted: changes(&worktree_removal::status(worktree)?),
         only_here: 0,
         detached: identity.branch_bytes().is_none(),
     };
