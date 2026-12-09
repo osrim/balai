@@ -170,7 +170,9 @@ impl Terminal<'_> {
         }
         write!(err, "{SAVE_CURSOR}")?;
         err.flush()?;
-        Ok(self.screen.decisions().1)
+        let decision = self.screen.decisions().1;
+        console::set_colors_enabled(decision.colour);
+        Ok(decision)
     }
 
     /// After Ctrl-C, replaces what the prompt left on screen with its question and `stopped`.

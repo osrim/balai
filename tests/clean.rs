@@ -2,7 +2,7 @@ mod fixture;
 mod pty;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use fixture::{Fixture, age_worktree, commit};
 use pty::{Ended, Pty};
@@ -237,6 +237,26 @@ fn escape_leaves_no_and_keep_it_in_bold() {
     );
     assert!(worktrees.landed().exists());
     assert!(worktrees.review().exists());
+}
+
+#[test]
+fn escape_leaves_no_in_bold_with_stdout_piped() {
+    let worktrees = Worktrees::new(true, false);
+    let pty = Pty::open();
+    let mut command = worktrees.clean_on(&pty);
+    command.stdout(Stdio::null());
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
+    assert!(
+        ended.output.contains("\x1b[1mno\x1b[0m"),
+        "{:?}",
+        ended.output
+    );
 }
 
 #[test]
