@@ -910,18 +910,15 @@ impl Render for DryRunFooter<'_> {
         let Some(work) = self.plan.dry_run_work() else {
             return Ok(());
         };
-        let flags: Vec<String> = self
-            .repos
-            .iter()
-            .map(|repo| {
-                let value = display::shell_word(&repo.to_string_lossy());
-                format!("--repo {}", display::escaped(&value))
-            })
-            .collect();
+        let mut command = String::from("balai clean");
+        for repo in self.repos {
+            let value = display::shell_word(&repo.to_string_lossy());
+            command.push_str(&format!(" --repo {}", display::escaped(&value)));
+        }
         let work = format!("to {work}.");
-        let units = "Dry run: nothing removed. Run balai clean"
+        let units = "Dry run: nothing removed. Run"
             .split(' ')
-            .chain(flags.iter().map(String::as_str))
+            .chain([command.as_str()])
             .chain(work.split(' '));
         writeln!(f)?;
         for line in display::wrap_units(units, self.width, 0) {
@@ -2034,7 +2031,7 @@ none idle for 1 day.\n"
     }
 
     #[test]
-    fn the_dry_run_footer_repeats_each_repo_flag_as_one_shell_word() {
+    fn the_dry_run_footer_keeps_the_command_and_its_repo_flags_on_one_line() {
         let plan = Plan {
             reviews: vec![review(
                 "app",
@@ -2047,16 +2044,26 @@ none idle for 1 day.\n"
             ..Plan::default()
         };
         let repos = [OsString::from("my app"), OsString::from("infra")];
-        let footer = DryRunFooter {
-            plan: &plan,
-            repos: &repos,
-            width: 48,
+        let footer = |width| {
+            let footer = DryRunFooter {
+                plan: &plan,
+                repos: &repos,
+                width,
+            };
+            Styled::new(&footer, Decision::PLAIN).to_string()
         };
 
         assert_eq!(
-            Styled::new(&footer, Decision::PLAIN).to_string(),
-            "\nDry run: nothing removed. Run balai clean\n\
-             --repo 'my app' --repo infra to review 1.\n"
+            footer(48),
+            "\nDry run: nothing removed. Run\n\
+             balai clean --repo 'my app' --repo infra to\n\
+             review 1.\n"
+        );
+        assert_eq!(
+            footer(30),
+            "\nDry run: nothing removed. Run\n\
+             balai clean --repo 'my app' --repo infra\n\
+             to review 1.\n"
         );
     }
 }
