@@ -2,6 +2,7 @@ mod fixture;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -140,6 +141,91 @@ fn leaves_out_a_worktree_with_recent_git_state() {
         !listing.contains(&worktree.display().to_string()),
         "{listing}"
     );
+}
+
+#[test]
+fn plans_recently_used_worktrees_without_launching_git_in_them() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktrees: Vec<PathBuf> = (0..50)
+        .map(|number| fixture.worktree(&repo, &format!("recent-{number}")))
+        .collect();
+    let log = fixture.log_git_calls();
+
+    let listing = fixture.listing();
+
+    assert!(listing.contains("No idle worktrees"), "{listing}");
+    let calls = fs::read_to_string(log).expect("git call log");
+    for worktree in &worktrees {
+        assert_eq!(calls_in(&calls, worktree), Vec::<&str>::new(), "{calls}");
+    }
+}
+
+/// An idle worktree whose index git cannot read, with a recent HEAD.
+fn recent_worktree_with_a_corrupt_index(fixture: &Fixture, repo: &Path) -> PathBuf {
+    let worktree = fixture.idle_worktree(repo, "broken");
+    let git_dir = git_dir(&worktree);
+    let index = git_dir.join("index");
+    fs::write(&index, "not an index").expect("corrupt index");
+    age(&index);
+    File::open(git_dir.join("HEAD"))
+        .expect("open HEAD")
+        .set_modified(SystemTime::now())
+        .expect("touch HEAD");
+    worktree
+}
+
+#[test]
+fn leaves_out_a_recently_used_worktree_with_a_corrupt_index_without_launching_git_in_it() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = recent_worktree_with_a_corrupt_index(&fixture, &repo);
+    let log = fixture.log_git_calls();
+
+    let output = fixture.dry_run();
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(!stdout.contains("Failed"), "{stdout}");
+    assert!(
+        !stdout.contains(&worktree.display().to_string()),
+        "{stdout}"
+    );
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert_eq!(calls_in(&calls, &worktree), Vec::<&str>::new(), "{calls}");
+}
+
+#[test]
+fn lists_files_of_a_recent_worktree_when_git_resolves_its_git_folder() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = recent_worktree_with_a_corrupt_index(&fixture, &repo);
+
+    let output = fixture
+        .dry_run_command()
+        .env("GIT_CEILING_DIRECTORIES", fixture.root.join("nowhere"))
+        .output()
+        .expect("balai runs");
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    line_for(section(&stdout, "Failed"), &worktree);
+}
+
+#[test]
+fn fails_a_worktree_whose_git_state_cannot_be_read() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    let logs = git_dir(&worktree).join("logs");
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o000)).expect("lock logs");
+
+    let output = fixture.dry_run();
+
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).expect("unlock logs");
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    line_for(section(&stdout, "Failed"), &worktree);
 }
 
 #[test]
@@ -692,7 +778,9 @@ fn writes_no_escape_or_carriage_return_to_files() {
     let (_, repo) = fixture.cloned_repo("app", "main");
     fixture.idle_worktree(&repo, "landed");
     let broken = fixture.idle_worktree(&repo, "broken");
-    fs::write(git_dir(&broken).join("index"), "not an index").expect("corrupt index");
+    let index = git_dir(&broken).join("index");
+    fs::write(&index, "not an index").expect("corrupt index");
+    age(&index);
     let stdout = fixture.root.join("stdout.txt");
     let stderr = fixture.root.join("stderr.txt");
 

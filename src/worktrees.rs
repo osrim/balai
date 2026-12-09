@@ -322,9 +322,7 @@ fn plan_worktree_entry(
         });
         return None;
     }
-    let idle_git_dir = git_dir(&identity.path)
-        .and_then(|git_dir| Ok(is_idle(&identity.path, &git_dir, cutoff)?.then_some(git_dir)));
-    match idle_git_dir {
+    match idle_git_dir(&identity.path, cutoff) {
         Ok(None) => None,
         Ok(Some(git_dir)) => match locked {
             Some(reason) => {
@@ -390,7 +388,25 @@ fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
     is_linked_git_dir.then_some(git_dir)
 }
 
-fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
+/// Only a git folder read from the `.git` file may end the check before git lists the files.
+fn idle_git_dir(worktree: &Path, cutoff: SystemTime) -> Result<Option<PathBuf>> {
+    if let Some(git_dir) = gitfile_target(worktree) {
+        let idle = !has_recent_git_state(&git_dir, cutoff)? && !has_recent_files(worktree, cutoff)?;
+        return Ok(idle.then_some(git_dir));
+    }
+    let git_dir = git_dir(worktree)?;
+    let idle = !has_recent_files(worktree, cutoff)? && !has_recent_git_state(&git_dir, cutoff)?;
+    Ok(idle.then_some(git_dir))
+}
+
+fn has_recent_git_state(git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
+    any_modified_after(
+        GIT_STATE_FILES.iter().map(|name| git_dir.join(name)),
+        cutoff,
+    )
+}
+
+fn has_recent_files(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
     let files = git::output(git::at(worktree).args([
         "ls-files",
         "--cached",
@@ -403,17 +419,20 @@ fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> 
         .split(|byte| *byte == 0)
         .filter(|name| !name.is_empty())
         .map(|name| worktree.join(OsStr::from_bytes(name)));
-    let git_state = GIT_STATE_FILES.iter().map(|name| git_dir.join(name));
-    for path in worktree_files.chain(git_state) {
+    any_modified_after(worktree_files, cutoff)
+}
+
+fn any_modified_after(paths: impl Iterator<Item = PathBuf>, cutoff: SystemTime) -> Result<bool> {
+    for path in paths {
         match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.modified()? > cutoff => return Ok(false),
+            Ok(metadata) if metadata.modified()? > cutoff => return Ok(true),
             Ok(_) => {}
             Err(error)
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 fn path_from_line(output: &[u8]) -> PathBuf {
@@ -612,7 +631,54 @@ worktree /wt/empty\0HEAD 0000000000000000000000000000000000000000\0branch refs/h
         fs::write(worktree.join(".git"), "gitdir: /nowhere\n").unwrap();
 
         assert_eq!(gitfile_target(&worktree), None);
+        assert!(idle_git_dir(&worktree, SystemTime::now()).is_err());
         assert!(git_dir(&worktree).is_err());
+    }
+
+    fn set_modified(path: &Path, time: SystemTime) {
+        fs::File::open(path).unwrap().set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn counts_each_git_state_file_as_recent_only_after_the_cutoff() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let git_dir = gitfile_target(&worktree).unwrap();
+        let long_ago = SystemTime::now() - Duration::from_secs(10 * 24 * 60 * 60);
+        let days_ago = SystemTime::now() - Duration::from_secs(5 * 24 * 60 * 60);
+        for name in GIT_STATE_FILES {
+            for other in GIT_STATE_FILES {
+                set_modified(&git_dir.join(other), long_ago);
+            }
+            let state_file = git_dir.join(name);
+            set_modified(&state_file, days_ago);
+            let modified = fs::symlink_metadata(&state_file)
+                .unwrap()
+                .modified()
+                .unwrap();
+
+            assert!(!has_recent_git_state(&git_dir, modified).unwrap(), "{name}");
+            assert!(
+                has_recent_git_state(&git_dir, modified - Duration::from_nanos(1)).unwrap(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn counts_absent_git_state_files_as_unchanged() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let git_dir = gitfile_target(&worktree).unwrap();
+        fs::remove_file(git_dir.join("index")).unwrap();
+        fs::remove_dir_all(git_dir.join("logs")).unwrap();
+        fs::write(git_dir.join("logs"), "").unwrap();
+        let after_head = fs::symlink_metadata(git_dir.join("HEAD"))
+            .unwrap()
+            .modified()
+            .unwrap();
+
+        assert!(!has_recent_git_state(&git_dir, after_head).unwrap());
     }
 
     #[test]
