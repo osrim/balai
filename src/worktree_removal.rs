@@ -1,9 +1,9 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -124,10 +124,9 @@ impl Losses {
         let worktree = &planned.path;
         let git_dir = worktrees::git_dir(worktree)?;
         let status = status(worktree)?;
-        let in_no_branch = if planned.branch_bytes().is_none() && planned.head.is_some() {
-            commits_in_no_branch(worktree)?
-        } else {
-            0
+        let in_no_branch = match (planned.branch_bytes(), &planned.head) {
+            (None, Some(tip)) => only_here(worktree, tip, None)?,
+            _ => 0,
         };
         let staged = staged(worktree)?;
         Ok(Self {
@@ -167,18 +166,13 @@ impl Losses {
     }
 }
 
-fn commits_in_no_branch(worktree: &Path) -> Result<usize> {
-    let output = git::output(git::at(worktree).args([
-        "rev-list",
-        "--count",
-        "HEAD",
-        "--not",
-        "--remotes",
-        "--branches",
-    ]))?;
-    String::from_utf8_lossy(output.trim_ascii_end())
-        .parse()
-        .context("git rev-list printed an unexpected count")
+/// Commits on no remote and in no other local branch, or in no branch for a detached HEAD.
+pub fn only_here(worktree: &Path, tip: &str, branch: Option<&[u8]>) -> Result<usize> {
+    let exclude = branch.map(|branch| OsString::from_vec([b"--exclude=", branch].concat()));
+    let mut range: Vec<&OsStr> = [tip, "--not", "--remotes"].map(OsStr::new).to_vec();
+    range.extend(exclude.as_deref());
+    range.push(OsStr::new("--branches"));
+    git::commits(worktree, &range)
 }
 
 /// The `git status` entries that a forced removal discards.

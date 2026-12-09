@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::path::Path;
@@ -23,6 +24,13 @@ pub fn succeeded(output: Output) -> Result<Vec<u8>> {
         return Err(failure(&output));
     }
     Ok(output.stdout)
+}
+
+pub fn commits<S: AsRef<OsStr>>(dir: &Path, range: &[S]) -> Result<usize> {
+    let output = output(at(dir).args(["rev-list", "--count"]).args(range))?;
+    String::from_utf8_lossy(output.trim_ascii_end())
+        .parse()
+        .context("unexpected output from git rev-list")
 }
 
 /// Runs a git command that answers "no" with exit code 1, such as `merge-base --is-ancestor`.
