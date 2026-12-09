@@ -134,9 +134,11 @@ For each idle linked worktree, balai does one of these:
 
 For a review, an interactive run shows the last commit, the commits ahead of
 the default branch, the commits that exist only in this branch, the pull
-request state, and the uncommitted files. It offers to keep the worktree, open
-the pull request or branch in the browser, open the folder, or delete the
-worktree. Deleting a review keeps its local branch, so its commits stay
+request state, and the uncommitted files. It reads the history at the commit
+the plan saw. It offers to keep the worktree, open the pull request or branch
+in the browser, open the folder, or delete the worktree. When the checkout's
+HEAD or branch changed since the plan, it shows only the plan's facts and a
+warning, and doesn't offer to delete the worktree. Deleting a review keeps its local branch, so its commits stay
 recoverable.
 
 The landed check works like this:

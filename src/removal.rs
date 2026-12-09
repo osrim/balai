@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::display::count;
 use crate::git;
-use crate::identity::Identity;
+use crate::identity::{Change, Identity};
 use crate::landed;
 use crate::plan::{Candidate, Failure, Plan};
 use crate::prompt::Prompt;
@@ -104,15 +104,13 @@ fn remove_worktree(identity: &Identity, home: &Path) -> Result<()> {
 }
 
 pub fn ensure_unchanged_since_plan(worktree: &Path, identity: &Identity) -> Result<()> {
-    let head = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
-    if head.as_deref().map(<[u8]>::trim_ascii_end) != identity.head.as_deref().map(str::as_bytes) {
-        bail!("HEAD moved since the plan, so balai kept this worktree");
+    match identity.change_at(worktree)? {
+        Some(Change::Head) => bail!("HEAD moved since the plan, so balai kept this worktree"),
+        Some(Change::Branch) => {
+            bail!("the checked-out branch changed since the plan, so balai kept this worktree")
+        }
+        None => Ok(()),
     }
-    let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
-    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != identity.reference.as_deref() {
-        bail!("the checked-out branch changed since the plan, so balai kept this worktree");
-    }
-    Ok(())
 }
 
 fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<()> {
