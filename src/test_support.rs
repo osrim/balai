@@ -594,10 +594,15 @@ pub fn assert_snapshot(name: &str, actual: &str) {
     );
 }
 
+/// `error` as balai prints it on a stream without colour.
+pub fn plain_report(error: &anyhow::Error) -> String {
+    Styled::new(&error::Report(error), Decision::PLAIN).to_string()
+}
+
 /// Compares the plain render of `error` with `tests/snapshots/<name>`, and checks that styling it
 /// changes no word.
 pub fn assert_error_screen(name: &str, error: &anyhow::Error) {
-    let plain = Styled::new(&error::Report(error), Decision::PLAIN).to_string();
+    let plain = plain_report(error);
     assert_snapshot(name, &plain);
     assert_eq!(
         strip(&Styled::new(&error::Report(error), STYLED).to_string()),

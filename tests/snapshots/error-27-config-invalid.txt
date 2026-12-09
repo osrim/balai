@@ -1,7 +1,7 @@
 error: invalid config at ~/.config/balai/config.toml
-Caused by:
   TOML parse error at line 4, column 1
     |
   4 | idle_day = 3
     | ^^^^^^^^
   unknown field `idle_day`, expected `idle_days`
+hint: fix the line shown

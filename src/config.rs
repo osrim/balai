@@ -3,7 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::Deserialize;
 
 use crate::display;
@@ -62,10 +62,18 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
             ));
         }
         Err(error) => {
-            return Err(error).with_context(|| format!("can't read the config at {shown}"));
+            bail!(Hinted::new(
+                format!("can't read the config at {shown}\n{error}"),
+                "check that it is a UTF-8 text file you can read",
+            ));
         }
     };
-    let file: File = toml::from_str(&text).with_context(|| format!("invalid config at {shown}"))?;
+    let file: File = toml::from_str(&text).map_err(|error| {
+        Hinted::new(
+            format!("invalid config at {shown}\n{error}"),
+            "fix the line shown",
+        )
+    })?;
     let Some(roots) = file.roots else {
         bail!(Hinted::new(
             format!("the config at {shown} has no `roots`"),
@@ -101,7 +109,7 @@ fn expand_tilde(path: &Path, home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::assert_error_screen;
+    use crate::test_support::{assert_error_screen, plain_report};
     use std::fs;
 
     const HOME: &str = "/Users/someone";
@@ -206,6 +214,32 @@ mod tests {
         let error = read(&path, home.path()).unwrap_err();
 
         assert_error_screen("error-27-config-invalid.txt", &error);
+    }
+
+    #[test]
+    fn a_syntax_error_renders_as_screen_27() {
+        let (home, path) = config_in_home(Some(
+            "roots = [\"~/projects\"\n\n[worktrees]\nidle_days = 3\n",
+        ));
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_error_screen("error-27-config-syntax.txt", &error);
+    }
+
+    #[test]
+    fn an_unreadable_config_shows_the_reason_under_the_error_then_a_hint() {
+        let (home, path) = config_in_home(None);
+        fs::create_dir_all(&path).unwrap();
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_eq!(
+            plain_report(&error),
+            "error: can't read the config at ~/.config/balai/config.toml\n  \
+             Is a directory (os error 21)\n\
+             hint: check that it is a UTF-8 text file you can read\n"
+        );
     }
 
     #[test]

@@ -155,18 +155,24 @@ fn a_missing_config_names_its_path_and_hints_at_an_example() {
 }
 
 #[test]
-fn an_invalid_config_shows_the_parse_error_under_caused_by() {
-    let output = Env::with_config("roots = \"~/projects\"\n").balai(&["clean", "--dry-run"]);
+fn a_config_syntax_error_shows_toml_s_caret_block_then_a_hint() {
+    let output = Env::with_config("roots = [\"~/projects\"\n\n[worktrees]\nidle_days = 3\n")
+        .balai(&["clean", "--dry-run"]);
 
     let lines = error_lines(&output);
     assert_eq!(output.status.code(), Some(1), "{lines:?}");
     assert_eq!(
-        lines[0],
-        "error: invalid config at ~/.config/balai/config.toml"
+        lines,
+        [
+            "error: invalid config at ~/.config/balai/config.toml",
+            "  TOML parse error at line 3, column 1",
+            "    |",
+            "  3 | [worktrees]",
+            "    | ^",
+            "  missing comma between array elements, expected `,`",
+            "hint: fix the line shown",
+        ]
     );
-    assert_eq!(lines[1], "Caused by:");
-    assert_eq!(lines[2], "  TOML parse error at line 1, column 9");
-    assert_eq!(hint(&lines), None);
 }
 
 #[test]
