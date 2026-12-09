@@ -33,12 +33,14 @@ pub struct Plan {
     pub scope: Option<Scope>,
 }
 
-/// What balai looked at, for a plan with nothing to clean.
+/// What balai looked at, including what the plan does not list.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Seen {
     pub repositories: usize,
     /// Linked worktrees, main checkouts left out.
     pub worktrees: usize,
+    /// Linked worktrees changed since the cutoff.
+    pub active: usize,
 }
 
 #[derive(Debug)]
@@ -283,6 +285,7 @@ impl Plan {
         self.default_branches.extend(default_branches);
         self.seen.repositories += seen.repositories;
         self.seen.worktrees += seen.worktrees;
+        self.seen.active += seen.active;
     }
 
     pub fn has_failed_steps(&self) -> bool {
@@ -371,7 +374,7 @@ impl Plan {
         }
         parts.extend(self.prune_clause());
         if !self.reviews.is_empty() {
-            parts.push(format!("review {}", self.reviews.len()));
+            parts.push(format!("review {}", count(self.reviews.len(), "worktree")));
         }
         if parts.is_empty() {
             return None;
@@ -509,6 +512,9 @@ impl Render for Listing<'_> {
         if !has_rows {
             sections.start(f)?;
             self.write_nothing_to_clean(f)?;
+        } else if plan.seen.active > 0 {
+            sections.start(f)?;
+            self.write_not_listed(f)?;
         }
         if !plan.skipped_checks.is_empty() {
             sections.start(f)?;
@@ -811,7 +817,7 @@ impl Listing<'_> {
                     let host = origin.host.as_deref().map(display::escaped);
                     let clause = format!(
                         "no pull request check for {}",
-                        host.as_deref().unwrap_or("this origin")
+                        host.as_deref().unwrap_or("a local origin")
                     );
                     let lead = format!("{repository} ");
                     let units = [lead.as_str()].into_iter().chain(clause.split(' '));
@@ -837,21 +843,35 @@ impl Listing<'_> {
         Ok(())
     }
 
+    fn idle_period(&self) -> String {
+        count(usize::try_from(self.idle_days).unwrap_or(usize::MAX), "day")
+    }
+
+    fn write_not_listed(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let active = self.plan.seen.active;
+        let line = format!(
+            "{} changed less than {} ago and {} not listed.",
+            count(active, "worktree"),
+            self.idle_period(),
+            if active == 1 { "is" } else { "are" }
+        );
+        for line in display::wrap(&line, self.width) {
+            writeln!(f, "{line}")?;
+        }
+        Ok(())
+    }
+
     fn write_nothing_to_clean(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let seen = self.plan.seen;
+        if self.found_no_repository() {
+            return writeln!(f, "No repositories found.");
+        }
+        let idle = self.idle_period();
         let roots: Vec<String> = self
             .roots
             .iter()
             .map(|root| display::folder(root, self.home))
             .collect();
-        if self.found_no_repository() {
-            let headline = format!("No repositories found under {}.", join_and(&roots));
-            for line in display::wrap(&headline, self.width) {
-                writeln!(f, "{line}")?;
-            }
-            return Ok(());
-        }
-        let idle = count(usize::try_from(self.idle_days).unwrap_or(usize::MAX), "day");
         if let Some(scope) = &self.plan.scope {
             let headline = format!(
                 "Nothing to clean in {}. {}, none idle for {idle}.",
@@ -1240,12 +1260,66 @@ correct access rights\nand the repository exists."
             seen: Seen {
                 repositories: 3,
                 worktrees: 14,
+                active: 14,
             },
             ..Plan::default()
         };
 
         assert_screen("plan-23-empty.txt", &plan, &plain(&plan));
         assert_eq!(footer(&plan), "");
+    }
+
+    #[test]
+    fn counts_the_worktrees_not_idle_after_the_worktree_sections_and_before_the_checks() {
+        let mut plan = failed_fetch();
+        plan.skipped = rich().skipped;
+        plan.skipped_checks = vec![SkippedCheck::RootNotFound(PathBuf::from("/Users/dev/code"))];
+        plan.seen.active = 1;
+        let not_listed = "      ~/worktrees/balai/t3-c0ffee12-88aa7d3e5f19b260\n\
+                          \n\
+                          1 worktree changed less than 3 days ago and is not listed.\n\
+                          \n";
+
+        let shown = plain(&plan);
+        assert!(
+            shown.contains(&format!("{not_listed}Skipped checks\n")),
+            "{shown}"
+        );
+
+        plan.skipped_checks.clear();
+        let shown = plain(&plan);
+        assert!(shown.contains(&format!("{not_listed}Failed\n")), "{shown}");
+    }
+
+    #[test]
+    fn the_not_listed_line_takes_the_plural_and_the_configured_days_and_wraps() {
+        let mut plan = rich();
+        plan.seen.active = 83;
+        let roots = [PathBuf::from("/Users/dev/projects")];
+        let listing = |width| {
+            let listing = Listing {
+                plan: &plan,
+                home: Path::new(HOME),
+                roots: &roots,
+                config: Path::new(CONFIG),
+                idle_days: 1,
+                width,
+            };
+            Styled::new(&listing, STYLED).to_string()
+        };
+
+        assert!(
+            listing(80)
+                .ends_with("\n\n83 worktrees changed less than 1 day ago and are not listed.\n"),
+            "{}",
+            listing(80)
+        );
+        assert!(
+            listing(48)
+                .ends_with("\n\n83 worktrees changed less than 1 day ago and are\nnot listed.\n"),
+            "{}",
+            listing(48)
+        );
     }
 
     fn pull_requests(cause: PullRequestSkip, worktrees: usize) -> SkippedCheck {
@@ -2003,14 +2077,15 @@ records\nin 2 repositories\n"
         assert_eq!(
             footer(&plan),
             "\nDry run: nothing removed. Run balai clean to remove 4 worktrees, prune stale\n\
-records in 1 repository and review 5.\n"
+records in 1 repository and review 5 worktrees.\n"
         );
 
         plan.records_to_prune.clear();
         plan.reviews.truncate(1);
         assert_eq!(
             footer(&plan),
-            "\nDry run: nothing removed. Run balai clean to remove 4 worktrees and review 1.\n"
+            "\nDry run: nothing removed. Run balai clean to remove 4 worktrees and review 1\n\
+worktree.\n"
         );
 
         plan.to_remove.truncate(1);
@@ -2030,6 +2105,7 @@ records in 1 repository and review 5.\n"
             seen: Seen {
                 repositories: 1,
                 worktrees: 1,
+                active: 1,
             },
             ..Plan::default()
         };
@@ -2083,7 +2159,7 @@ none idle for 1 day.\n"
 
         assert_eq!(
             shown.lines().next(),
-            Some("No repositories found under ~/code and ~/empty."),
+            Some("No repositories found."),
             "{shown}"
         );
         assert!(shown.contains("\n\nSkipped checks\n"), "{shown}");
@@ -2196,13 +2272,13 @@ none idle for 1 day.\n"
             footer(48),
             "\nDry run: nothing removed. Run\n\
              balai clean --repo 'my app' --repo infra to\n\
-             review 1.\n"
+             review 1 worktree.\n"
         );
         assert_eq!(
             footer(30),
             "\nDry run: nothing removed. Run\n\
              balai clean --repo 'my app' --repo infra\n\
-             to review 1.\n"
+             to review 1 worktree.\n"
         );
     }
 }

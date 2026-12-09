@@ -803,7 +803,7 @@ fn a_root_without_repositories_says_so_in_the_headline_and_exits_0() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
-        "No repositories found under ~/empty.\n\
+        "No repositories found.\n\
          \n\
          Skipped checks\n  \
          project root has no repositories one level down: ~/empty\n    \
@@ -1047,16 +1047,16 @@ Remove 1 landed worktree (<size>), delete 1 branch and prune stale records in 1 
       ~/worktrees/bravo-stale
 
 Review 4 worktrees
-  alpha  no pull request check for this origin
+  alpha  no pull request check for a local origin
     alpha-idle  <size>  fetch failed
       ~/worktrees/alpha-idle
   bravo
     bravo-dirty  <size>  landed, uncommitted changes
       ~/worktrees/bravo-dirty
-  charlie  no pull request check for this origin
+  charlie  no pull request check for a local origin
     charlie-idle  <size>  fetch failed
       ~/worktrees/charlie-idle
-  delta  no pull request check for this origin
+  delta  no pull request check for a local origin
     delta-ahead  <size>  not in the default branch
       ~/worktrees/delta-ahead
 
@@ -1064,6 +1064,8 @@ Skipped 1 worktree
   bravo
     bravo-locked  locked
       ~/worktrees/bravo-locked
+
+1 worktree changed less than 3 days ago and is not listed.
 "
     );
     let failures: Vec<&str> = failed
@@ -1588,7 +1590,7 @@ fn a_dry_run_names_every_part_the_command_would_do() {
     assert_eq!(
         footer(&output),
         "Dry run: nothing removed. Run balai clean to remove 1 worktree, \
-prune stale records in 1 repository and review 1."
+prune stale records in 1 repository and review 1 worktree."
     );
 }
 
@@ -1619,7 +1621,7 @@ fn a_dry_run_with_only_a_review_names_the_review() {
 
     assert_eq!(
         footer(&output),
-        "Dry run: nothing removed. Run balai clean to review 1."
+        "Dry run: nothing removed. Run balai clean to review 1 worktree."
     );
 }
 
