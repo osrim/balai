@@ -149,11 +149,10 @@ attached, so an unattended run never waits for input.
 
 - balai runs the `git` and `gh` CLIs instead of using libraries. See
   [ADR 0001](adr/0001-run-git-and-gh-clis.md).
-- The crates are `clap`, `serde`, `toml`, `inquire` for prompts (with
-  `console`, its terminal backend, told balai's colour decision), `anyhow`,
-  `anstyle` for styled output, `rustix` for terminal and process control, and
-  `signal-hook` to end the `git` and `gh` calls on Ctrl-C, with `tempfile` for
-  tests.
+- The crates are `clap`, `serde`, `toml`, `console` to read the keys of the
+  questions balai draws, `anyhow`, `anstyle` for styled output, `rustix` for
+  terminal and process control, and `signal-hook` to end the `git` and `gh`
+  calls on Ctrl-C, with `tempfile` for tests.
 - The code is one crate, organized by concern: command line, config,
   worktrees, the `git` and `gh` runners, and the report. Each run builds a
   plan, then applies it, so a dry run stops after the plan. A `Target` trait

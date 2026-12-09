@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
+use console::measure_text_width;
 
 use crate::display::{self, count};
 use crate::gh::{PullRequest, Unavailable};
@@ -40,7 +41,7 @@ pub fn ask_each(
             repository: display::repository(&review.candidate.identity.repo, &repositories, home),
             branch: display::branch(review.candidate.identity.lossy_branch().as_deref()).to_owned(),
         };
-        let card = match card(review, heading, home) {
+        let card = match card(review, heading, home, prompt.width()) {
             Ok(card) => card,
             Err(error) => {
                 summary.unreviewed -= 1;
@@ -273,6 +274,7 @@ struct Card {
     detached: bool,
     /// The checkout's HEAD or branch differs from the plan's.
     changed: bool,
+    width: usize,
 }
 
 impl Card {
@@ -288,7 +290,7 @@ impl Card {
 }
 
 /// Reads history at the planned tip, or shows only the plan's facts when the checkout changed.
-fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
+fn card(review: &Review, heading: Heading, home: &Path, width: usize) -> Result<Card> {
     let identity = &review.candidate.identity;
     let worktree = &identity.path;
     let mut card = Card {
@@ -302,6 +304,7 @@ fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
         only_here: 0,
         detached: identity.branch_bytes().is_none(),
         changed: identity.change_at(worktree)?.is_some(),
+        width,
     };
     if card.changed {
         return Ok(card);
@@ -374,26 +377,51 @@ impl Render for Card {
                 format!("{files}, lost if you delete"),
             ));
         }
-        let width = details
+        let label_width = details
             .iter()
-            .map(|(label, _)| label.chars().count() + 2)
+            .map(|(label, _)| measure_text_width(label) + 2)
             .max()
             .unwrap_or_default();
         for (label, value) in &details {
-            writeln!(f, "  {label:<width$}{value}")?;
+            let padding = label_width - measure_text_width(label);
+            let lead = format!("  {label}{:padding$}", "");
+            in_column(f, &lead, 2 + label_width, value, self.width)?;
         }
-        file_rows(f, &" ".repeat(2 + width + 2), self.uncommitted.iter())?;
-        if let Some(warning) = self.warning() {
-            writeln!(f, "  {warn}! Warning:{warn:#} {warning}")?;
+        file_rows(f, &" ".repeat(2 + label_width + 2), self.uncommitted.iter())?;
+        let warning = format!("  {warn}! Warning:{warn:#} ");
+        let warning_column = "  ! Warning: ".len();
+        if let Some(text) = self.warning() {
+            in_column(f, &warning, warning_column, &text, self.width)?;
         }
         if self.changed {
-            writeln!(
-                f,
-                "  {warn}! Warning:{warn:#} the checkout changed since the plan, so balai won't delete it"
-            )?;
+            let text = "the checkout changed since the plan, so balai won't delete it";
+            in_column(f, &warning, warning_column, text, self.width)?;
         }
         Ok(())
     }
+}
+
+/// `text` after `lead`, which ends at `column`, wrapped at spaces and continued in that column;
+/// a word too long for the column continues at the card's indent instead.
+fn in_column(
+    f: &mut fmt::Formatter<'_>,
+    lead: &str,
+    column: usize,
+    text: &str,
+    width: usize,
+) -> fmt::Result {
+    let room = width.saturating_sub(column);
+    let mut lines = display::wrap(text, room).into_iter();
+    writeln!(f, "{lead}{}", lines.next().unwrap_or_default())?;
+    for line in lines {
+        let indent = if measure_text_width(&line) > room {
+            2
+        } else {
+            column
+        };
+        writeln!(f, "{:indent$}{line}", "")?;
+    }
+    Ok(())
 }
 
 fn file_rows<'a>(
@@ -423,7 +451,10 @@ struct Deleting<'a> {
 
 impl Render for Deleting<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
-        writeln!(f, "  Deleting removes {}", self.folder)?;
+        let removes = ["Deleting", "removes", self.folder];
+        for line in display::wrap_units(removes, self.width.saturating_sub(2), 0) {
+            writeln!(f, "  {line}")?;
+        }
         let mut removed = Vec::new();
         match self.in_no_branch {
             0 => {}
@@ -567,6 +598,7 @@ mod tests {
 
     mod screens {
         use super::*;
+        use crate::question::{self, Field, List};
 
         fn heading(number: usize, repository: &str, branch: &str) -> Heading {
             Heading {
@@ -600,6 +632,7 @@ mod tests {
                 only_here: 0,
                 detached: false,
                 changed: false,
+                width: 80,
             }
         }
 
@@ -619,6 +652,7 @@ mod tests {
                 only_here: 2,
                 detached: false,
                 changed: false,
+                width: 80,
             }
         }
 
@@ -634,6 +668,7 @@ mod tests {
                 only_here: 1,
                 detached: true,
                 changed: false,
+                width: 80,
             }
         }
 
@@ -649,19 +684,14 @@ mod tests {
             }
         }
 
-        /// A prompt line as inquire leaves it once answered.
         fn answered(question: &str, answer: impl fmt::Display) -> Box<dyn Render> {
-            Box::new(format!("? {question} {answer}\n"))
+            let lines = question::answered(question, &answer.to_string(), 80, Decision::PLAIN);
+            Box::new(lines.join("\n") + "\n")
         }
 
         fn list(choices: &[Choice]) -> Box<dyn Render> {
-            let mut lines = format!("? {QUESTION}\n");
-            for (index, choice) in choices.iter().enumerate() {
-                let cursor = if index == 0 { ">" } else { " " };
-                lines.push_str(&format!("{cursor} {choice}\n"));
-            }
-            lines.push_str(&format!("{}\n", crate::LIST_KEYS));
-            Box::new(lines)
+            let lines = List::new(choices).lines(QUESTION, 80, Decision::PLAIN);
+            Box::new(lines.join("\n") + "\n")
         }
 
         const KEEP_OPEN_DELETE: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];
@@ -804,6 +834,69 @@ mod tests {
             assert!(shown.contains("\n                 and 2 more\n"), "{shown}");
         }
 
+        #[test]
+        fn the_card_wraps_a_long_value_and_a_warning_at_spaces_in_their_own_column() {
+            let mut card = size_lower_bound();
+            card.reason = "not in the default branch, uncommitted changes".to_owned();
+            card.width = 48;
+
+            let shown = Styled::new(&card, Decision::PLAIN).to_string();
+
+            assert!(
+                shown.contains(
+                    "\n  Reason         not in the default branch,\n                 uncommitted changes\n"
+                ),
+                "{shown}"
+            );
+            assert!(
+                shown.contains(
+                    "\n  ! Warning: 2 commits exist only in this\n             worktree's branch\n"
+                ),
+                "{shown}"
+            );
+            assert!(
+                shown.contains("\n  https://github.com/acme/balai/pull/67\n"),
+                "{shown}"
+            );
+            assert!(
+                shown.lines().all(|line| line.chars().count() <= 48),
+                "{shown}"
+            );
+        }
+
+        #[test]
+        fn the_card_lines_up_values_after_a_wide_default_branch_name() {
+            let mut card = size_lower_bound();
+            card.ahead = Some(("主要開発".to_owned(), 2));
+
+            let shown = Styled::new(&card, Decision::PLAIN).to_string();
+
+            assert!(
+                shown.contains("\n  Ahead of 主要開発  2 commits\n"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains("\n  Pull request       #67 open,"),
+                "{shown}"
+            );
+        }
+
+        #[test]
+        fn a_changed_checkout_wraps_its_warning_in_its_own_column() {
+            let mut card = start_balai_cli();
+            card.changed = true;
+            card.width = 48;
+
+            let shown = Styled::new(&card, Decision::PLAIN).to_string();
+
+            assert!(
+                shown.ends_with(
+                    "  ! Warning: the checkout changed since the\n             plan, so balai won't delete it\n"
+                ),
+                "{shown}"
+            );
+        }
+
         fn deleting_lines(deleting: &Deleting) -> String {
             Styled::new(deleting, Decision::PLAIN).to_string()
         }
@@ -834,7 +927,7 @@ they hold. The branch is kept.\n"
         }
 
         #[test]
-        fn the_second_question_wraps_its_prose_at_spaces_and_keeps_the_folder_line_whole() {
+        fn the_second_question_wraps_at_spaces_and_moves_the_folder_whole_to_its_own_line() {
             let mut narrow = Deleting {
                 folder: "~/worktrees/alpha-landed-dirty",
                 uncommitted: 1,
@@ -847,15 +940,23 @@ they hold. The branch is kept.\n"
 
             assert_eq!(
                 deleting_lines(&narrow),
-                "  Deleting removes ~/worktrees/alpha-landed-dirty\n  and permanently discards \
-1 uncommitted file.\n  The branch is kept.\n"
+                "  Deleting removes\n  ~/worktrees/alpha-landed-dirty\n  and permanently \
+discards 1 uncommitted file.\n  The branch is kept.\n"
             );
 
-            narrow.folder = "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35";
+            narrow.folder = "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35-and-more";
             assert!(
                 deleting_lines(&narrow).starts_with(
-                    "  Deleting removes ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35\n"
+                    "  Deleting removes\n  ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35-and-more\n"
                 ),
+                "{}",
+                deleting_lines(&narrow)
+            );
+
+            narrow.folder = "~/team projects/app";
+            narrow.width = 30;
+            assert!(
+                deleting_lines(&narrow).starts_with("  Deleting removes\n  ~/team projects/app\n"),
                 "{}",
                 deleting_lines(&narrow)
             );

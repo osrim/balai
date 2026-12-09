@@ -17,6 +17,8 @@ const CTRL_C: &str = "\x03";
 const ESCAPE: &str = "\x1b";
 const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
+const BACKSPACE: &str = "\x7f";
+const LIST_KEYS: &str = "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop";
 const REMOVE_STARTS: &str = "<git worktree remove starts>";
 const REMOVING: &str = "Removing worktrees, 1 of 1: app landed";
 const SIGINT: i32 = 2;
@@ -353,7 +355,7 @@ fn with_a_stale_record() -> (Worktrees, PathBuf) {
     (worktrees, gone)
 }
 
-/// The question's rows joined as one line, and the non-blank lines below them.
+/// The question's two rows joined as one line, and the non-blank lines below them.
 fn wrapped_question(ended: &Ended) -> (String, Vec<String>) {
     let lines = ended.screen.lines();
     let screen = lines.join("\n");
@@ -361,8 +363,13 @@ fn wrapped_question(ended: &Ended) -> (String, Vec<String>) {
         .iter()
         .position(|line| line.starts_with(LANDED_QUESTION))
         .unwrap_or_else(|| panic!("no landed question:\n{screen}"));
-    assert_eq!(lines[first].chars().count(), 80, "not wrapped:\n{screen}");
-    let question = format!("{}{}", lines[first], lines[first + 1]);
+    assert!(lines[first].chars().count() <= 80, "{screen}");
+    let continued = &lines[first + 1];
+    assert!(
+        continued.starts_with("  ") && !continued[2..].starts_with(' '),
+        "not wrapped at a space:\n{screen}"
+    );
+    let question = format!("{} {}", lines[first], &continued[2..]);
     let below = lines[first + 2..]
         .iter()
         .filter(|line| !line.is_empty())
@@ -612,18 +619,20 @@ fn a_typed_n_leaves_no_in_bold() {
 }
 
 #[test]
-fn typing_in_the_review_list_does_not_filter_it() {
+fn a_letter_the_card_lacks_and_an_uppercase_letter_leave_the_highlight_on_keep_it() {
     let worktrees = Worktrees::new(false, true);
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(REVIEW_QUESTION);
-    session.press("d");
+    session.press("p");
+    session.press("D");
     session.send("\r");
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert_eq!(
         line_starting(&ended, REVIEW_QUESTION),
         format!("{REVIEW_QUESTION} Keep it"),
@@ -632,6 +641,69 @@ fn typing_in_the_review_list_does_not_filter_it() {
     assert!(worktrees.review().exists());
 }
 
+#[test]
+fn f_then_enter_opens_the_folder_and_asks_again() {
+    let worktrees = Worktrees::new(false, true);
+    let opened = worktrees.fixture.root.join("opened");
+    worktrees
+        .fixture
+        .write_script("open", &format!("echo \"$@\" > '{}'\n", opened.display()));
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.press("f");
+    session.press("\r");
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert_eq!(
+        lines_after(&ended, "Review 1 of 1")
+            .into_iter()
+            .skip_while(|line| !line.starts_with(REVIEW_QUESTION))
+            .take(3)
+            .collect::<Vec<_>>(),
+        [
+            &format!("{REVIEW_QUESTION} Open the folder"),
+            "  Opened ~/worktrees/work",
+            &format!("{REVIEW_QUESTION} Keep it"),
+        ],
+        "{screen}"
+    );
+    let folder = fs::read_to_string(&opened).expect("open ran");
+    assert_eq!(folder.trim_end(), worktrees.review().display().to_string());
+}
+
+#[test]
+fn the_key_hint_is_faint_with_no_brackets_and_each_choice_has_its_letter() {
+    let worktrees = Worktrees::new(false, true);
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    let output = &ended.output;
+    assert!(
+        output.contains(&format!("\x1b[2m{LIST_KEYS}\x1b[0m")),
+        "{output:?}"
+    );
+    assert!(
+        !output.contains("[up/down") && !output.contains("stop]"),
+        "{output:?}"
+    );
+    assert!(
+        output.contains(
+            "\x1b[1m> k  Keep it\x1b[0m\r\n  f  Open the folder\r\n  d  Delete the worktree...\r\n"
+        ),
+        "{output:?}"
+    );
+}
 #[test]
 fn a_resize_during_the_review_list_leaves_no_stray_lines() {
     let worktrees = Worktrees::new(false, true);
@@ -696,12 +768,18 @@ fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
     assert!(later.exists());
 }
 
-#[test]
-fn up_then_enter_then_enter_on_a_dirty_review_keeps_it_and_asks_again() {
+/// A review with an uncommitted file, so Delete needs `y` at its second question.
+fn dirty_review() -> (Worktrees, PathBuf) {
     let worktrees = Worktrees::new(false, true);
     let draft = worktrees.review().join("draft.txt");
     fs::write(&draft, "unsaved\n").expect("draft");
     age_worktree(worktrees.review());
+    (worktrees, draft)
+}
+
+#[test]
+fn up_at_keep_it_stays_on_keep_it() {
+    let (worktrees, draft) = dirty_review();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = pty.spawn(command);
@@ -709,9 +787,31 @@ fn up_then_enter_then_enter_on_a_dirty_review_keeps_it_and_asks_again() {
     session.wait_for_question(REVIEW_QUESTION);
     session.press(UP);
     session.send("\r");
-    session.wait_for_question("? Delete it? (y/N)");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert_eq!(
+        line_starting(&ended, REVIEW_QUESTION),
+        format!("{REVIEW_QUESTION} Keep it"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Delete it?"), "{screen}");
+    assert!(draft.exists(), "{screen}");
+}
+
+#[test]
+fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
+    let (worktrees, draft) = dirty_review();
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.press("d");
     session.send("\r");
-    session.wait_for_question_again(REVIEW_QUESTION, 2);
+    session.wait_for_question("? Delete it? (y/N)");
+    session.press("\r");
     session.send("\r");
     let ended = session.finish();
 
@@ -732,34 +832,173 @@ fn up_then_enter_then_enter_on_a_dirty_review_keeps_it_and_asks_again() {
 }
 
 #[test]
-fn ctrl_c_after_an_invalid_answer_on_a_short_terminal_clears_the_error() {
-    let worktrees = Worktrees::new(true, false);
-    let pty = Pty::with_rows(5);
+fn no_keys_without_y_then_enter_at_delete_it_remove_the_review() {
+    let (worktrees, draft) = dirty_review();
+    let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question("(y/N)");
-    session.press("xyz");
+    session.wait_for_question(REVIEW_QUESTION);
+    for key in ["d", "\r", "n", "\r"] {
+        session.press(key);
+    }
+    for _ in 0..5 {
+        session.press(DOWN);
+    }
+    for key in ["\r", ESCAPE, "d", "\r", "Y", BACKSPACE, "\r", "y"] {
+        session.press(key);
+    }
     session.send("\r");
-    session.wait_for_question("Invalid answer");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert_eq!(screen.matches("? Delete it? no").count(), 3, "{screen}");
+    assert!(!screen.contains("? Delete it? yes"), "{screen}");
+    assert_eq!(
+        screen
+            .lines()
+            .rfind(|line| line.starts_with(REVIEW_QUESTION)),
+        Some(format!("{REVIEW_QUESTION} Keep it").as_str()),
+        "{screen}"
+    );
+    assert!(draft.exists(), "{screen}");
+}
+
+#[test]
+fn a_delete_exchange_at_48_columns_wraps_at_spaces_with_colour_and_without() {
+    for no_color in [false, true] {
+        let (worktrees, draft) = dirty_review();
+        let pty = Pty::with_size(48, 40);
+        let mut command = worktrees.clean_on(&pty);
+        if no_color {
+            command.env("NO_COLOR", "1");
+        }
+        let mut session = pty.spawn(command);
+
+        session.wait_for_question(REVIEW_QUESTION);
+        session.press("d");
+        session.send("\r");
+        session.wait_for_question("? Delete it? (y/N)");
+        session.press("\r");
+        session.send(ESCAPE);
+        let ended = session.finish();
+
+        let screen = ended.screen.lines().join("\n");
+        assert_eq!(ended.status.code(), Some(0), "{screen}");
+        assert_eq!(
+            lines_after(&ended, "  Uncommitted")
+                .into_iter()
+                .skip_while(|line| !line.starts_with(REVIEW_QUESTION))
+                .collect::<Vec<_>>(),
+            [
+                REVIEW_QUESTION,
+                "  Delete the worktree...",
+                "  Deleting removes ~/worktrees/work",
+                "  and permanently discards 1 uncommitted file.",
+                "  The branch is kept.",
+                "? Delete it? no",
+                REVIEW_QUESTION,
+                "  Keep it",
+                "Nothing removed.",
+                "Kept 1 reviewed worktree.",
+            ],
+            "NO_COLOR {no_color}:\n{screen}"
+        );
+        let hint = if no_color {
+            "up/down or a letter to move, enter to choose,\r\nesc to keep, ctrl-c to stop"
+        } else {
+            "\x1b[2mup/down or a letter to move, enter to choose,\x1b[0m\r\n\x1b[2mesc to keep, ctrl-c to stop\x1b[0m"
+        };
+        assert!(ended.output.contains(hint), "{:?}", ended.output);
+        assert!(draft.exists(), "{screen}");
+    }
+}
+
+#[test]
+fn ctrl_c_at_delete_it_stops_with_the_summary_and_restores_the_terminal() {
+    let (worktrees, draft) = dirty_review();
+    let pty = Pty::open();
+    let modes = pty.modes();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.press("d");
+    session.send("\r");
+    session.wait_for_question("? Delete it? (y/N)");
+    session.press("y");
     session.send(CTRL_C);
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(130), "{screen}");
-    assert!(
-        line_starting(&ended, LANDED_QUESTION).ends_with("? stopped"),
-        "{screen}"
-    );
     assert_eq!(
-        lines_after(&ended, LANDED_QUESTION),
-        ["Nothing removed.", "Kept 1 landed worktree.", "Stopped."],
+        lines_after(&ended, "  Deleting removes "),
+        [
+            "  and permanently discards 1 uncommitted file. The branch is kept.",
+            "? Delete it? stopped",
+            "Nothing removed.",
+            "Kept 1 unreviewed worktree.",
+            "Stopped.",
+        ],
         "{screen}"
     );
-    assert!(!screen.contains("Invalid answer"), "{screen}");
+    assert!(ended.screen.cursor_visible, "{:?}", ended.output);
+    let lasting = |modes: LocalModes| modes - LocalModes::PENDIN;
+    assert_eq!(lasting(ended.modes.local_modes), lasting(modes.local_modes));
+    assert_eq!(ended.modes.input_modes, modes.input_modes);
+    assert!(draft.exists(), "{screen}");
+}
+#[test]
+fn a_key_other_than_y_or_n_leaves_the_field_empty_so_enter_answers_no() {
+    let worktrees = Worktrees::new(true, false);
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.press("x");
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        line_starting(&ended, LANDED_QUESTION).ends_with("? no"),
+        "{screen}"
+    );
     assert!(worktrees.landed().exists());
 }
 
+#[test]
+fn uppercase_y_answers_yes_and_backspace_takes_it_back() {
+    for (keys, answer) in [(&["Y"][..], "yes"), (&["Y", BACKSPACE][..], "no")] {
+        let worktrees = Worktrees::new(true, false);
+        let pty = Pty::open();
+        let command = worktrees.clean_on(&pty);
+        let mut session = pty.spawn(command);
+
+        session.wait_for_question("(y/N)");
+        for key in keys {
+            session.press(key);
+        }
+        session.send("\r");
+        let ended = session.finish();
+
+        let screen = ended.screen.lines().join("\n");
+        assert_eq!(ended.status.code(), Some(0), "{keys:?}:\n{screen}");
+        assert!(
+            line_starting(&ended, LANDED_QUESTION).ends_with(&format!("? {answer}")),
+            "{keys:?}:\n{screen}"
+        );
+        assert_eq!(
+            worktrees.landed().exists(),
+            answer == "no",
+            "{keys:?}:\n{screen}"
+        );
+    }
+}
 #[test]
 fn clean_refuses_a_dumb_or_unknown_terminal_before_planning() {
     for term in [Some("dumb"), None] {

@@ -1,0 +1,442 @@
+use std::iter;
+
+use console::Key;
+
+use crate::display;
+use crate::prompt::Choice;
+use crate::style;
+use crate::term::Decision;
+
+pub const LIST_KEYS: &str =
+    "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pressed<T> {
+    Waiting,
+    Answered(T),
+    Stopped,
+}
+
+/// What a question shows while it waits, and how it takes each key.
+pub trait Field {
+    type Answer;
+    fn press(&mut self, key: &Key) -> Pressed<Self::Answer>;
+    fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String>;
+    fn label(answer: &Self::Answer) -> String;
+}
+
+/// A yes or no question with a field of one letter, which only Enter answers.
+#[derive(Default)]
+pub struct YesNo {
+    typed: Option<bool>,
+}
+
+impl Field for YesNo {
+    type Answer = bool;
+
+    fn press(&mut self, key: &Key) -> Pressed<bool> {
+        match key {
+            Key::Char('y' | 'Y') => self.typed = Some(true),
+            Key::Char('n' | 'N') => self.typed = Some(false),
+            Key::Backspace => self.typed = None,
+            Key::Enter => return Pressed::Answered(self.typed.unwrap_or(false)),
+            Key::Escape => return Pressed::Answered(false),
+            Key::CtrlC => return Pressed::Stopped,
+            _ => {}
+        }
+        Pressed::Waiting
+    }
+
+    fn lines(&self, question: &str, width: usize, _: Decision) -> Vec<String> {
+        // Laid out with a letter in the field, so typing one never moves the line break.
+        let mut lines = display::wrap_units(asked(question).chain(["(y/N) y"]), width, 2);
+        if let Some(last) = lines.last_mut() {
+            last.pop();
+            last.push_str(match self.typed {
+                Some(true) => "y",
+                Some(false) => "n",
+                None => "",
+            });
+        }
+        lines
+    }
+
+    fn label(yes: &bool) -> String {
+        if *yes { "yes" } else { "no" }.to_owned()
+    }
+}
+
+/// A list of choices with a highlight, which a letter or an arrow moves and Enter chooses.
+pub struct List<'a> {
+    choices: &'a [Choice],
+    highlight: usize,
+}
+
+impl<'a> List<'a> {
+    pub fn new(choices: &'a [Choice]) -> Self {
+        let keep = choices.iter().position(|choice| *choice == Choice::Keep);
+        Self {
+            choices,
+            highlight: keep.unwrap_or_default(),
+        }
+    }
+}
+
+impl Field for List<'_> {
+    type Answer = Choice;
+
+    fn press(&mut self, key: &Key) -> Pressed<Choice> {
+        match key {
+            Key::ArrowUp => self.highlight = self.highlight.saturating_sub(1),
+            Key::ArrowDown => self.highlight = (self.highlight + 1).min(self.choices.len() - 1),
+            Key::Char(letter) => {
+                if let Some(at) = self.choices.iter().position(|c| c.letter() == *letter) {
+                    self.highlight = at;
+                }
+            }
+            Key::Enter => return Pressed::Answered(self.choices[self.highlight]),
+            Key::Escape => return Pressed::Answered(Choice::Keep),
+            Key::CtrlC => return Pressed::Stopped,
+            _ => {}
+        }
+        Pressed::Waiting
+    }
+
+    fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String> {
+        let strong = decision.style(style::STRONG);
+        let muted = decision.style(style::MUTED);
+        let rows = self.choices.iter().enumerate().map(|(at, choice)| {
+            let row = format!("{}  {choice}", choice.letter());
+            if at == self.highlight {
+                format!("{strong}> {row}{strong:#}")
+            } else {
+                format!("  {row}")
+            }
+        });
+        let keys = display::wrap(LIST_KEYS, width)
+            .into_iter()
+            .map(|line| format!("{muted}{line}{muted:#}"));
+        display::wrap_units(asked(question), width, 2)
+            .into_iter()
+            .chain(rows)
+            .chain(keys)
+            .collect()
+    }
+
+    fn label(choice: &Choice) -> String {
+        choice.to_string()
+    }
+}
+
+/// The question with its answer in bold, wrapped at spaces; the answer never splits.
+pub fn answered(question: &str, answer: &str, width: usize, decision: Decision) -> Vec<String> {
+    let strong = decision.style(style::STRONG);
+    let mut lines = display::wrap_units(asked(question).chain([answer]), width, 2);
+    if let Some(last) = lines.last_mut() {
+        last.truncate(last.len() - answer.len());
+        last.push_str(&format!("{strong}{answer}{strong:#}"));
+    }
+    lines
+}
+
+fn asked(question: &str) -> impl Iterator<Item = &str> {
+    iter::once("?").chain(question.split(' ').filter(|word| !word.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::STYLED;
+
+    const REVIEW: &str = "What should balai do with this worktree?";
+    const LANDED: &str = "Remove 1 landed worktree (12.3 kB) and delete 1 branch?";
+    const EVERY_CHOICE: [Choice; 6] = [
+        Choice::Keep,
+        Choice::KeepWithNext(2),
+        Choice::OpenPullRequest,
+        Choice::OpenBranch,
+        Choice::OpenFolder,
+        Choice::Delete,
+    ];
+    const KEEP_OPEN_DELETE: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];
+
+    fn pressed<F: Field>(field: &mut F, keys: &[Key]) -> Vec<Pressed<F::Answer>> {
+        keys.iter().map(|key| field.press(key)).collect()
+    }
+
+    fn after<F: Field>(mut field: F, keys: &[Key]) -> F {
+        for key in keys {
+            assert!(matches!(field.press(key), Pressed::Waiting), "{key:?}");
+        }
+        field
+    }
+
+    #[test]
+    fn enter_at_an_empty_yes_no_answers_no() {
+        assert_eq!(
+            YesNo::default().press(&Key::Enter),
+            Pressed::Answered(false)
+        );
+    }
+
+    #[test]
+    fn y_or_n_in_either_case_fills_the_field_and_enter_answers_it() {
+        for (letter, yes) in [('y', true), ('Y', true), ('n', false), ('N', false)] {
+            let mut field = after(YesNo::default(), &[Key::Char(letter)]);
+
+            assert_eq!(field.press(&Key::Enter), Pressed::Answered(yes), "{letter}");
+        }
+    }
+
+    #[test]
+    fn the_last_letter_typed_wins_and_backspace_clears_the_field() {
+        let mut changed = after(YesNo::default(), &[Key::Char('y'), Key::Char('n')]);
+        let mut cleared = after(YesNo::default(), &[Key::Char('y'), Key::Backspace]);
+
+        assert_eq!(changed.press(&Key::Enter), Pressed::Answered(false));
+        assert_eq!(cleared.press(&Key::Enter), Pressed::Answered(false));
+    }
+
+    #[test]
+    fn escape_answers_no_and_ctrl_c_stops_even_after_y() {
+        let mut escaped = after(YesNo::default(), &[Key::Char('y')]);
+        let mut stopped = after(YesNo::default(), &[Key::Char('y')]);
+
+        assert_eq!(escaped.press(&Key::Escape), Pressed::Answered(false));
+        assert_eq!(stopped.press(&Key::CtrlC), Pressed::Stopped);
+    }
+
+    #[test]
+    fn other_keys_leave_the_yes_no_field_as_it_was() {
+        let ignored = [
+            Key::Char('x'),
+            Key::Char('1'),
+            Key::Char(' '),
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::Tab,
+            Key::Del,
+            Key::Unknown,
+            Key::UnknownEscSeq(vec!['[']),
+        ];
+        let mut field = after(YesNo::default(), &[Key::Char('y')]);
+
+        assert!(
+            pressed(&mut field, &ignored)
+                .iter()
+                .all(|pressed| *pressed == Pressed::Waiting)
+        );
+        assert_eq!(field.press(&Key::Enter), Pressed::Answered(true));
+    }
+
+    #[test]
+    fn a_yes_no_shows_its_field_after_the_default() {
+        let empty = YesNo::default();
+        let typed = after(YesNo::default(), &[Key::Char('Y')]);
+
+        assert_eq!(
+            empty.lines("Delete it?", 80, STYLED),
+            ["? Delete it? (y/N) "]
+        );
+        assert_eq!(
+            typed.lines("Delete it?", 80, STYLED),
+            ["? Delete it? (y/N) y"]
+        );
+    }
+
+    #[test]
+    fn a_yes_no_wraps_at_spaces_and_keeps_the_default_and_field_on_its_last_line() {
+        let typed = after(YesNo::default(), &[Key::Char('n')]);
+
+        assert_eq!(
+            typed.lines(LANDED, 48, Decision::PLAIN),
+            [
+                "? Remove 1 landed worktree (12.3 kB) and delete",
+                "  1 branch? (y/N) n"
+            ]
+        );
+        assert_eq!(
+            YesNo::default().lines(LANDED, 54, Decision::PLAIN),
+            [
+                "? Remove 1 landed worktree (12.3 kB) and delete 1",
+                "  branch? (y/N) "
+            ]
+        );
+    }
+
+    #[test]
+    fn the_list_starts_on_keep_it() {
+        let mut list = List::new(&EVERY_CHOICE);
+
+        assert_eq!(list.press(&Key::Enter), Pressed::Answered(Choice::Keep));
+    }
+
+    #[test]
+    fn each_letter_moves_the_highlight_to_its_choice() {
+        for (letter, choice) in [
+            ('k', Choice::Keep),
+            ('a', Choice::KeepWithNext(2)),
+            ('p', Choice::OpenPullRequest),
+            ('b', Choice::OpenBranch),
+            ('f', Choice::OpenFolder),
+            ('d', Choice::Delete),
+        ] {
+            let mut list = after(
+                List::new(&EVERY_CHOICE),
+                &[Key::Char('d'), Key::Char(letter)],
+            );
+
+            assert_eq!(
+                list.press(&Key::Enter),
+                Pressed::Answered(choice),
+                "{letter}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_letter_the_card_lacks_or_in_uppercase_leaves_the_highlight() {
+        let ignored = ['p', 'b', 'a', 'K', 'A', 'B', 'D', 'F', 'x', 'y', 'n'].map(Key::Char);
+        let mut list = after(List::new(&KEEP_OPEN_DELETE), &[Key::Char('f')]);
+
+        assert!(
+            pressed(&mut list, &ignored)
+                .iter()
+                .all(|pressed| *pressed == Pressed::Waiting)
+        );
+        assert_eq!(
+            list.press(&Key::Enter),
+            Pressed::Answered(Choice::OpenFolder)
+        );
+    }
+
+    #[test]
+    fn up_stops_at_the_first_choice_and_down_at_the_last() {
+        let mut top = after(List::new(&KEEP_OPEN_DELETE), &[Key::ArrowUp, Key::ArrowUp]);
+        let mut bottom = after(List::new(&KEEP_OPEN_DELETE), &[const { Key::ArrowDown }; 5]);
+        let mut back = after(
+            List::new(&KEEP_OPEN_DELETE),
+            &[Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::ArrowUp],
+        );
+
+        assert_eq!(top.press(&Key::Enter), Pressed::Answered(Choice::Keep));
+        assert_eq!(bottom.press(&Key::Enter), Pressed::Answered(Choice::Delete));
+        assert_eq!(
+            back.press(&Key::Enter),
+            Pressed::Answered(Choice::OpenFolder)
+        );
+    }
+
+    #[test]
+    fn escape_keeps_wherever_the_highlight_is_and_ctrl_c_stops() {
+        let mut escaped = after(List::new(&EVERY_CHOICE), &[Key::Char('d')]);
+        let mut stopped = after(List::new(&EVERY_CHOICE), &[Key::Char('d')]);
+
+        assert_eq!(escaped.press(&Key::Escape), Pressed::Answered(Choice::Keep));
+        assert_eq!(stopped.press(&Key::CtrlC), Pressed::Stopped);
+    }
+
+    #[test]
+    fn other_keys_leave_the_highlight() {
+        let ignored = [
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Backspace,
+            Key::Tab,
+            Key::Home,
+            Key::End,
+            Key::Char(' '),
+            Key::Char('['),
+            Key::Unknown,
+            Key::UnknownEscSeq(vec!['O']),
+        ];
+        let mut list = after(List::new(&EVERY_CHOICE), &[Key::Char('b')]);
+
+        assert!(
+            pressed(&mut list, &ignored)
+                .iter()
+                .all(|pressed| *pressed == Pressed::Waiting)
+        );
+        assert_eq!(
+            list.press(&Key::Enter),
+            Pressed::Answered(Choice::OpenBranch)
+        );
+    }
+
+    #[test]
+    fn a_list_puts_a_letter_before_each_choice_and_the_plain_hint_last() {
+        assert_eq!(
+            List::new(&EVERY_CHOICE).lines(REVIEW, 80, Decision::PLAIN),
+            [
+                "? What should balai do with this worktree?",
+                "> k  Keep it",
+                "  a  Keep it and the 2 after it",
+                "  p  Open the pull request",
+                "  b  Open the branch",
+                "  f  Open the folder",
+                "  d  Delete the worktree...",
+                "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_highlighted_row_is_bold_and_the_hint_faint_with_no_brackets() {
+        let list = after(List::new(&KEEP_OPEN_DELETE), &[Key::Char('f')]);
+
+        assert_eq!(
+            list.lines(REVIEW, 48, STYLED),
+            [
+                "? What should balai do with this worktree?",
+                "  k  Keep it",
+                "\x1b[1m> f  Open the folder\x1b[0m",
+                "  d  Delete the worktree...",
+                "\x1b[2mup/down or a letter to move, enter to choose,\x1b[0m",
+                "\x1b[2mesc to keep, ctrl-c to stop\x1b[0m",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_wraps_its_question_with_a_hanging_indent() {
+        let lines = List::new(&KEEP_OPEN_DELETE).lines(REVIEW, 30, Decision::PLAIN);
+
+        assert_eq!(
+            lines[..3],
+            [
+                "? What should balai do with",
+                "  this worktree?",
+                "> k  Keep it"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answer_is_bold_and_moves_whole_to_the_next_line() {
+        assert_eq!(
+            answered(LANDED, "yes", 48, STYLED),
+            [
+                "? Remove 1 landed worktree (12.3 kB) and delete",
+                "  1 branch? \x1b[1myes\x1b[0m"
+            ]
+        );
+        assert_eq!(
+            answered(REVIEW, "Keep it and the 2 after it", 48, Decision::PLAIN),
+            [
+                "? What should balai do with this worktree?",
+                "  Keep it and the 2 after it"
+            ]
+        );
+        assert_eq!(
+            answered("Delete it?", "no", 80, Decision::PLAIN),
+            ["? Delete it? no"]
+        );
+    }
+
+    #[test]
+    fn a_yes_no_answer_reads_yes_or_no() {
+        assert_eq!(YesNo::label(&true), "yes");
+        assert_eq!(YesNo::label(&false), "no");
+        assert_eq!(List::label(&Choice::Delete), "Delete the worktree...");
+    }
+}

@@ -1,6 +1,6 @@
 /// What a terminal that does not reflow shows after it reads some output.
 ///
-/// It knows only the sequences balai and inquire write, and panics on any other.
+/// It knows only the sequences balai writes, and panics on any other.
 pub struct Screen {
     columns: usize,
     rows: usize,
