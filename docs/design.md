@@ -130,8 +130,8 @@ The landed check works like this:
   approval could prompt with nobody present. See
   [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
 - A repository without a remote uses its local default branch.
-- The pull request rule needs `gh` and a GitHub remote. Otherwise balai skips
-  that check and reports it.
+- The pull request rule needs `gh` 2.57 or newer and a GitHub remote.
+  Otherwise balai skips that check and reports it.
 - A deleted remote branch alone doesn't prove that a worktree has landed.
 
 ## Open decisions
