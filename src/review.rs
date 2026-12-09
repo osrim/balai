@@ -108,12 +108,12 @@ fn open(target: &std::ffi::OsStr) -> Command {
 }
 
 fn remove_with_changes(candidate: &Candidate, home: &Path) -> Result<()> {
-    safety::removable(&candidate.path, home)?;
-    removal::ensure_unchanged_since_plan(&candidate.path, candidate)?;
+    let path = safety::removable(&candidate.path, home)?;
+    removal::ensure_unchanged_since_plan(&path, candidate)?;
     git::output(
         git::at(&candidate.repo)
             .args(["worktree", "remove", "--force"])
-            .arg(&candidate.path),
+            .arg(&path),
     )?;
     Ok(())
 }

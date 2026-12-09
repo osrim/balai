@@ -1,18 +1,22 @@
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::git;
 use crate::plan::{Candidate, Failure, Plan};
 use crate::prompt::Prompt;
 use crate::safety;
 use crate::size::Size;
+use crate::worktrees;
 
 #[derive(Debug, Default)]
 pub struct Summary {
     pub asked: bool,
+    pub confirmed: bool,
     pub interrupted: bool,
     pub removed: usize,
     pub freed: Size,
@@ -24,6 +28,7 @@ pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summ
     if let Some(question) = question(plan) {
         summary.asked = true;
         if prompt.confirm(&question)? {
+            summary.confirmed = true;
             remove_landed(plan, home, summary);
             prune_records(plan, summary);
         }
@@ -34,14 +39,13 @@ pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summ
 fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
     for candidate in &plan.to_remove {
         if summary.record_removal(candidate, remove_worktree(candidate, home))
+            && candidate.delete_branch
             && let Some(branch) = &candidate.branch
             && let Err(error) = delete_branch_at(&candidate.repo, branch, &candidate.head)
         {
             summary.failures.push(Failure {
                 path: candidate.path.clone(),
-                error: error.context(format!(
-                    "removed the worktree, but kept the branch {branch}"
-                )),
+                error: error.context("removed the worktree"),
             });
         }
     }
@@ -54,12 +58,14 @@ fn prune_records(plan: &Plan, summary: &mut Summary) {
         .map(|record| record.repo.as_path())
         .collect();
     for repo in repos {
-        match git::output(git::at(repo).args(["worktree", "prune"])) {
-            Ok(_) => {
+        let remaining = git::output(git::at(repo).args(["worktree", "prune"]))
+            .and_then(|_| worktrees::recorded_paths(repo));
+        match remaining {
+            Ok(remaining) => {
                 summary.pruned += plan
                     .records_to_prune
                     .iter()
-                    .filter(|record| record.repo == repo)
+                    .filter(|record| record.repo == repo && !remaining.contains(&record.path))
                     .count();
             }
             Err(error) => summary.failures.push(Failure {
@@ -86,12 +92,12 @@ fn question(plan: &Plan) -> Option<String> {
 }
 
 fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
-    safety::removable(&candidate.path, home)?;
-    ensure_unchanged_since_plan(&candidate.path, candidate)?;
+    let path = safety::removable(&candidate.path, home)?;
+    ensure_unchanged_since_plan(&path, candidate)?;
     git::output(
         git::at(&candidate.repo)
             .args(["worktree", "remove"])
-            .arg(&candidate.path),
+            .arg(&path),
     )?;
     Ok(())
 }
@@ -115,9 +121,103 @@ pub fn ensure_unchanged_since_plan(worktree: &Path, candidate: &Candidate) -> Re
 
 fn delete_branch_at(repo: &Path, branch: &str, head: &str) -> Result<()> {
     let reference = format!("refs/heads/{branch}");
-    let tip = git::query(git::at(repo).args(["rev-parse", "--verify", "--quiet", &reference]))?;
-    if tip.as_deref().map(<[u8]>::trim_ascii_end) == Some(head.as_bytes()) {
-        git::output(git::at(repo).args(["branch", "-D", branch]))?;
+    let checked_out_in =
+        git::output(git::at(repo).args(["for-each-ref", "--format=%(worktreepath)", &reference]))?;
+    let checked_out_in = checked_out_in.trim_ascii();
+    if !checked_out_in.is_empty() {
+        bail!(
+            "kept the branch {branch}, checked out in {}",
+            String::from_utf8_lossy(checked_out_in)
+        );
+    }
+    if let Some(admin_dir) =
+        paused_operation_using(repo, branch).with_context(|| format!("kept the branch {branch}"))?
+    {
+        bail!(
+            "kept the branch {branch}, used by a rebase or bisect in {}",
+            admin_dir.display()
+        );
+    }
+    git::output(git::at(repo).args(["update-ref", "--no-deref", "-d", &reference, head]))
+        .with_context(|| format!("kept the branch {branch}"))?;
+    remove_branch_config(repo, branch)
+        .with_context(|| format!("deleted the branch {branch}, but kept its config"))
+}
+
+/// Mirrors the rebase and bisect checks behind `git branch -D` refusing a branch in use.
+fn paused_operation_using(repo: &Path, branch: &str) -> Result<Option<PathBuf>> {
+    for admin_dir in admin_dirs(repo)? {
+        if pauses_on(&admin_dir, branch)? {
+            return Ok(Some(admin_dir));
+        }
+    }
+    Ok(None)
+}
+
+fn admin_dirs(repo: &Path) -> Result<Vec<PathBuf>> {
+    let common_dir = worktrees::path_from_line(&git::output(git::at(repo).args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+    ]))?);
+    let mut admin_dirs = vec![common_dir.clone()];
+    match fs::read_dir(common_dir.join("worktrees")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    admin_dirs.push(entry.path());
+                }
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(admin_dirs)
+}
+
+fn pauses_on(admin_dir: &Path, branch: &str) -> Result<bool> {
+    let reference = format!("refs/heads/{branch}");
+    let reference = reference.as_bytes();
+    Ok(
+        first_line(&admin_dir.join("rebase-merge/head-name"))?.as_deref() == Some(reference)
+            || first_line(&admin_dir.join("rebase-apply/head-name"))?.as_deref() == Some(reference)
+            || first_line(&admin_dir.join("BISECT_START"))?.as_deref() == Some(branch.as_bytes())
+            || read_if_present(&admin_dir.join("rebase-merge/update-refs"))?.is_some_and(|refs| {
+                refs.split(|byte| *byte == b'\n')
+                    .any(|line| line == reference)
+            }),
+    )
+}
+
+fn first_line(path: &Path) -> Result<Option<Vec<u8>>> {
+    Ok(read_if_present(path)?.map(|contents| {
+        contents
+            .split(|byte| *byte == b'\n')
+            .next()
+            .unwrap_or_default()
+            .to_vec()
+    }))
+}
+
+fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),
+    }
+}
+
+fn remove_branch_config(repo: &Path, branch: &str) -> Result<()> {
+    let names =
+        git::output(git::at(repo).args(["config", "--local", "--name-only", "--list", "-z"]))?;
+    let section = format!("branch.{branch}");
+    if names.split(|byte| *byte == 0).any(|name| {
+        name.rsplitn(2, |byte| *byte == b'.')
+            .nth(1)
+            .is_some_and(|name_section| name_section == section.as_bytes())
+    }) {
+        git::output(git::at(repo).args(["config", "--local", "--remove-section", &section]))?;
     }
     Ok(())
 }
@@ -151,7 +251,7 @@ impl Summary {
 
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.removed > 0 {
+        if self.confirmed || self.removed > 0 {
             writeln!(
                 f,
                 "\nRemoved {}. Freed: {}",
@@ -162,7 +262,7 @@ impl fmt::Display for Summary {
         if self.pruned > 0 {
             writeln!(f, "Pruned {}.", count(self.pruned, "worktree record"))?;
         }
-        if self.asked && self.removed == 0 && self.pruned == 0 {
+        if self.asked && !self.confirmed && self.removed == 0 {
             writeln!(f, "\nNothing removed.")?;
         }
         if !self.failures.is_empty() {
@@ -181,15 +281,23 @@ impl fmt::Display for Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-
-    use crate::test_support::{Fixture, Reply, Script, git, text};
+    use crate::test_support::{Fixture, Reply, Script, commit, git, git_command, text};
 
     fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
         let mut summary = Summary::default();
         super::run(plan, home, script, &mut summary).unwrap();
         assert!(script.is_done(), "the script has replies left");
         summary
+    }
+
+    fn pause_rebase(worktree: &Path, args: &[&str]) {
+        let stopped = git_command(
+            worktree,
+            &[&["rebase", "-q", "--exec", "false"], args].concat(),
+        )
+        .output()
+        .unwrap();
+        assert!(!stopped.status.success(), "the rebase did not pause");
     }
 
     #[test]
@@ -244,6 +352,7 @@ mod tests {
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
         assert!(fixture.records().contains(&text(&gone)));
+        assert!(!summary.confirmed);
         assert_eq!(summary.removed, 0);
         assert!(summary.to_string().contains("Nothing removed"), "{summary}");
     }
@@ -325,6 +434,206 @@ mod tests {
         assert!(!path.exists());
         assert!(fixture.has_branch("main"));
         assert!(fixture.has_branch("kept"));
+    }
+
+    #[test]
+    fn keeps_the_local_default_branch_that_proved_a_worktree_landed() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["switch", "-q", "-c", "other"]);
+        let path = fixture.home.join("worktrees/main");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", &text(&path), "main"],
+        );
+        let plan = fixture.plan();
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!path.exists());
+        assert!(fixture.has_branch("main"));
+        assert!(summary.failures.is_empty(), "{summary}");
+    }
+
+    #[test]
+    fn deletes_the_branch_config_with_the_branch() {
+        let fixture = Fixture::new();
+        fixture.worktree("feature");
+        git(
+            &fixture.repo,
+            &["config", "branch.feature.remote", "origin"],
+        );
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!fixture.has_branch("feature"));
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(!git(&fixture.repo, &["config", "--list"]).contains("branch.feature."));
+    }
+
+    #[test]
+    fn keeps_and_reports_a_branch_whose_tip_moved() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["branch", "feature"]);
+        let planned = git(&fixture.repo, &["rev-parse", "feature"]);
+        git(
+            &fixture.repo,
+            &["commit", "-q", "--allow-empty", "-m", "later"],
+        );
+        git(&fixture.repo, &["branch", "-f", "feature", "main"]);
+
+        let result = delete_branch_at(&fixture.repo, "feature", planned.trim());
+
+        assert!(result.is_err());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_a_branch_checked_out_in_another_worktree() {
+        let fixture = Fixture::new();
+        fixture.worktree("feature");
+        let head = git(&fixture.repo, &["rev-parse", "feature"]);
+
+        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+
+        assert!(result.is_err());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn deletes_a_symbolic_ref_without_deleting_its_target() {
+        let fixture = Fixture::new();
+        git(
+            &fixture.repo,
+            &["symbolic-ref", "refs/heads/feature", "refs/heads/main"],
+        );
+        let head = git(&fixture.repo, &["rev-parse", "main"]);
+
+        delete_branch_at(&fixture.repo, "feature", head.trim()).unwrap();
+
+        assert!(fixture.has_branch("main"));
+    }
+
+    #[test]
+    fn deletes_a_branch_with_config_only_in_a_deeper_subsection() {
+        let fixture = Fixture::new();
+        fixture.worktree("feature");
+        git(
+            &fixture.repo,
+            &["config", "branch.feature.followup.remote", "origin"],
+        );
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!fixture.has_branch("feature"));
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(
+            git(&fixture.repo, &["config", "--list"]).contains("branch.feature.followup.remote")
+        );
+    }
+
+    #[test]
+    fn keeps_a_branch_that_a_paused_rebase_uses() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        commit(&worktree, "second", "second");
+        let head = git(&fixture.repo, &["rev-parse", "feature"]);
+        pause_rebase(&worktree, &["HEAD~1"]);
+
+        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("rebase or bisect"), "{error}");
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_a_branch_that_a_paused_rebase_will_update() {
+        let fixture = Fixture::new();
+        let top = fixture.worktree("top");
+        commit(&top, "second", "second");
+        git(&fixture.repo, &["branch", "feature", "top"]);
+        commit(&top, "third", "third");
+        let head = git(&fixture.repo, &["rev-parse", "feature"]);
+        pause_rebase(&top, &["--update-refs", "main"]);
+
+        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+
+        assert!(result.is_err());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_a_branch_that_a_bisect_started_from() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        commit(&worktree, "second", "second");
+        commit(&worktree, "third", "third");
+        let head = git(&fixture.repo, &["rev-parse", "feature"]);
+        git(&worktree, &["bisect", "start", "HEAD", "HEAD~2"]);
+
+        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+
+        assert!(result.is_err());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn does_not_remove_a_worktree_whose_branch_changed_since_the_plan() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let plan = fixture.plan();
+        git(&worktree, &["switch", "-q", "-c", "other"]);
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("feature"));
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("branch changed"), "{failure}");
+    }
+
+    #[test]
+    fn counts_only_the_records_git_pruned() {
+        let fixture = Fixture::new();
+        let back = fixture.worktree("back");
+        let away = fixture.home.join("away");
+        fs::rename(&back, &away).unwrap();
+        let plan = fixture.plan();
+        assert_eq!(plan.records_to_prune.len(), 1, "{plan}");
+        fs::rename(&away, &back).unwrap();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(fixture.records().contains(&text(&back)));
+        assert_eq!(summary.pruned, 0);
+    }
+
+    #[test]
+    fn shows_zero_freed_when_every_removal_fails() {
+        let fixture = Fixture::new();
+        let failing = fixture.worktree("failing");
+        let plan = fixture.plan();
+        fs::write(failing.join("notes.txt"), "new since the plan\n").unwrap();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
+    }
+
+    #[test]
+    fn shows_zero_freed_on_a_prune_only_run() {
+        let fixture = Fixture::new();
+        let gone = fixture.worktree("gone");
+        fs::remove_dir_all(&gone).unwrap();
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
     }
 
     #[test]

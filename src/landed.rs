@@ -3,11 +3,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::gh::{self, PullRequest};
+use crate::gh::{self, PullRequest, State};
 use crate::git;
 
 const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
+const GITHUB_HOSTS: [&str; 2] = [gh::HOST, "ssh.github.com"];
 
 pub fn fetched_default_branch(repo: &Path) -> Result<Option<String>> {
     if !has_remote(repo)? {
@@ -17,9 +18,24 @@ pub fn fetched_default_branch(repo: &Path) -> Result<Option<String>> {
     let Some(branch) = remote_default_branch(repo)? else {
         return Ok(None);
     };
-    git::output(git::at(repo).args(["fetch", REMOTE, &branch]))
+    let tracking = format!("refs/remotes/{REMOTE}/{branch}");
+    let refspec = format!("+refs/heads/{branch}:{tracking}");
+    git::output(git::at(repo).args(["fetch", REMOTE, &refspec]))
         .with_context(|| format!("can't fetch {branch} from {REMOTE}"))?;
-    Ok(Some(format!("refs/remotes/{REMOTE}/{branch}")))
+    Ok(Some(tracking))
+}
+
+pub fn has_commits(worktree: &Path) -> Result<bool> {
+    let commit = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
+    Ok(commit.is_some())
+}
+
+pub fn is_default_branch(branch: &str, default_branch: Option<&str>) -> bool {
+    DEFAULT_BRANCH_NAMES.contains(&branch)
+        || default_branch.is_some_and(|reference| {
+            reference.strip_prefix("refs/heads/") == Some(branch)
+                || reference.strip_prefix(&format!("refs/remotes/{REMOTE}/")) == Some(branch)
+        })
 }
 
 pub fn head_is_in(worktree: &Path, reference: &str) -> Result<bool> {
@@ -54,7 +70,6 @@ pub struct PullRequestRule {
 }
 
 impl PullRequestRule {
-    /// The pull request whose head commit is the worktree's HEAD, preferring merged, then open.
     pub fn pull_request(
         &mut self,
         worktree: &Path,
@@ -78,7 +93,7 @@ impl PullRequestRule {
         Ok(gh::pull_requests(repository, &branch)?
             .into_iter()
             .filter(|pull_request| pull_request.head == head)
-            .max_by_key(|pull_request| pull_request.state))
+            .max_by_key(|pull_request| precedence(pull_request.state)))
     }
 
     pub fn skipped_checks(&self) -> impl Iterator<Item = String> {
@@ -94,9 +109,21 @@ impl PullRequestRule {
     }
 }
 
+fn precedence(state: State) -> u8 {
+    match state {
+        State::Merged => 2,
+        State::Open => 1,
+        State::Closed => 0,
+    }
+}
+
 fn branch(worktree: &Path) -> Result<Option<String>> {
-    let name = git::query(git::at(worktree).args(["symbolic-ref", "-q", "--short", "HEAD"]))?;
-    Ok(name.map(|name| String::from_utf8_lossy(name.trim_ascii_end()).into_owned()))
+    let reference = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
+    Ok(reference.and_then(|reference| {
+        String::from_utf8_lossy(reference.trim_ascii_end())
+            .strip_prefix("refs/heads/")
+            .map(str::to_owned)
+    }))
 }
 
 fn head(worktree: &Path) -> Result<String> {
@@ -113,7 +140,10 @@ fn github_repository(url: &str) -> Option<String> {
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
     let host = host.split_once(':').map_or(host, |(host, _)| host);
-    if !host.eq_ignore_ascii_case(gh::HOST) {
+    if !GITHUB_HOSTS
+        .iter()
+        .any(|github| host.eq_ignore_ascii_case(github))
+    {
         return None;
     }
     let path = path.trim_matches('/');
@@ -160,6 +190,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn is_default_branch_matches_main_master_and_the_resolved_default() {
+        assert!(is_default_branch("main", None));
+        assert!(is_default_branch(
+            "master",
+            Some("refs/remotes/origin/trunk")
+        ));
+        assert!(is_default_branch(
+            "trunk",
+            Some("refs/remotes/origin/trunk")
+        ));
+        assert!(is_default_branch("trunk", Some("refs/heads/trunk")));
+        assert!(!is_default_branch(
+            "feature",
+            Some("refs/remotes/origin/trunk")
+        ));
+        assert!(!is_default_branch("origin/trunk", Some("refs/heads/trunk")));
+    }
+
+    #[test]
     fn github_repository_reads_ssh_https_and_scp_urls() {
         for url in [
             "git@github.com:acme/app.git",
@@ -167,6 +216,7 @@ mod tests {
             "https://github.com/acme/app.git",
             "https://user@github.com/acme/app/",
             "ssh://git@github.com:22/acme/app.git",
+            "ssh://git@ssh.github.com:443/acme/app.git",
         ] {
             assert_eq!(github_repository(url).as_deref(), Some("acme/app"), "{url}");
         }

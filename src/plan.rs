@@ -21,6 +21,7 @@ pub struct Candidate {
     pub repo: PathBuf,
     pub head: String,
     pub branch: Option<String>,
+    pub delete_branch: bool,
 }
 
 #[derive(Debug)]
