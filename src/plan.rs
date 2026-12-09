@@ -527,9 +527,7 @@ impl Render for Listing<'_> {
                         count(*worktrees, "worktree")
                     )?;
                 }
-                if let Some(hint) = check.hint(self.home, self.config) {
-                    write_hint(f, decision, &hint)?;
-                }
+                write_hint(f, decision, &check.hint(self.home, self.config))?;
             }
         }
         if plan.has_failed_steps() {
@@ -638,7 +636,7 @@ impl SkippedCheck {
         }
     }
 
-    fn hint(&self, home: &Path, config: &Path) -> Option<String> {
+    fn hint(&self, home: &Path, config: &Path) -> String {
         let hint = match self {
             Self::PullRequests { cause, .. } => match cause {
                 PullRequestSkip::Gh(Unavailable::NotFound) => {
@@ -658,12 +656,12 @@ impl SkippedCheck {
                 }
             },
             Self::RootNotFound(_) => {
-                return Some(format!("fix roots in {}", display::folder(config, home)));
+                return format!("fix roots in {}", display::folder(config, home));
             }
             Self::RootWithoutRepositories(_) => "balai looks one folder below each root",
             Self::GitNotFound => "add /usr/bin to PATH, then run balai again",
         };
-        Some(hint.to_owned())
+        hint.to_owned()
     }
 }
 
