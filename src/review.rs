@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -179,7 +179,7 @@ fn delete(
             })
             .collect(),
         in_no_branch: losses.in_no_branch,
-        submodules: losses.submodules,
+        submodules: losses.submodules(),
         branch: candidate.branch.as_deref(),
     });
     if !prompt.confirm(DELETE_QUESTION)? {
@@ -199,9 +199,11 @@ fn delete(
 #[derive(PartialEq)]
 struct Losses {
     status: Vec<u8>,
+    staged: Vec<u8>,
     contents: u64,
     in_no_branch: usize,
-    submodules: bool,
+    module_store: bool,
+    initialized_submodules: Vec<PathBuf>,
 }
 
 impl Losses {
@@ -214,17 +216,24 @@ impl Losses {
         } else {
             0
         };
+        let staged = worktrees::staged(worktree)?;
         Ok(Self {
             contents: contents(worktree, &status)?,
             status,
             in_no_branch,
-            submodules: worktrees::has_submodules(worktree, &git_dir)?,
+            module_store: worktrees::has_module_store(&git_dir)?,
+            initialized_submodules: worktrees::initialized_submodules(worktree, &staged)?,
+            staged,
         })
+    }
+
+    fn submodules(&self) -> bool {
+        self.module_store || !self.initialized_submodules.is_empty()
     }
 
     /// git refuses a plain removal of a worktree with uncommitted files or submodules.
     fn need_force(&self) -> bool {
-        !self.status.is_empty() || self.submodules
+        !self.status.is_empty() || self.submodules()
     }
 }
 
@@ -1409,7 +1418,7 @@ uncommitted file. The branch is kept.\n"
     #[test]
     fn keeps_a_dirty_review_whose_submodule_was_initialized_after_yes_was_asked() {
         let fixture = Fixture::new();
-        fixture.commit_submodule();
+        fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
         fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
         let plan = fixture.plan();
@@ -1429,6 +1438,76 @@ uncommitted file. The branch is kept.\n"
         let shown = &prompt.script.shown;
         assert!(!shown.contains("submodules"), "{shown}");
         assert!(submodule.join(".git").exists(), "{summary}");
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_review_whose_second_submodule_was_initialized_after_yes_was_asked() {
+        const SECOND: &str = "vendor/second";
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        fixture.commit_submodule(SECOND);
+        let worktree = fixture.worktree("feature");
+        git(
+            &worktree,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+                "-q",
+                "--",
+                SUBMODULE,
+            ],
+        );
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let second = worktree.join(SECOND);
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || {
+                init_submodules(&worktree);
+                git(&second, &["switch", "-q", "-c", "local"]);
+                commit(&second, "local.txt", "local only");
+                git(&second, &["switch", "-q", "--detach", "HEAD~1"]);
+            },
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert!(second.join(".git").exists(), "{summary}");
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_dirty_review_whose_staged_file_was_restaged_after_yes_was_asked() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        fs::write(worktree.join("one.txt"), "staged 1\n").unwrap();
+        git(&worktree, &["add", "one.txt"]);
+        fs::write(worktree.join("one.txt"), "working\n").unwrap();
+        let plan = fixture.plan();
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || {
+                fs::write(worktree.join("one.txt"), "staged 2\n").unwrap();
+                git(&worktree, &["add", "one.txt"]);
+                fs::write(worktree.join("one.txt"), "working\n").unwrap();
+            },
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert_eq!(git(&worktree, &["show", ":one.txt"]), "staged 2\n");
         assert_eq!(summary.removed, 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
@@ -1603,7 +1682,7 @@ the card above:\n    untracked  late.txt\n"
     #[test]
     fn delete_names_and_removes_a_landed_worktree_with_submodules_and_keeps_its_branch() {
         let fixture = Fixture::new();
-        fixture.commit_submodule();
+        fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
         init_submodules(&worktree);
         let plan = fixture.plan();

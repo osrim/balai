@@ -170,8 +170,8 @@ impl Fixture {
         )
     }
 
-    pub fn commit_submodule(&self) {
-        let library = self.home.with_file_name("library");
+    pub fn commit_submodule(&self, path: &str) {
+        let library = self.home.with_file_name(path.replace('/', "-"));
         fs::create_dir_all(&library).unwrap();
         git(&library, &["init", "-q", "-b", "main"]);
         commit(&library, "library.txt", "library");
@@ -184,10 +184,10 @@ impl Fixture {
                 "add",
                 "-q",
                 &text(&library),
-                SUBMODULE,
+                path,
             ],
         );
-        git(&self.repo, &["commit", "-q", "-m", "add library"]);
+        git(&self.repo, &["commit", "-q", "-m", &format!("add {path}")]);
     }
 
     pub fn has_branch(&self, name: &str) -> bool {
