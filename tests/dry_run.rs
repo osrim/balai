@@ -480,6 +480,10 @@ fn reviews_a_worktree_that_is_not_in_the_default_branch() {
 fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
+    run(&mut git(
+        &repo,
+        &["config", "status.showUntrackedFiles", "no"],
+    ));
     let changed = fixture.worktree(&repo, "changed");
     fs::write(changed.join("README.md"), "changed\n").expect("change file");
     age_worktree(&changed);

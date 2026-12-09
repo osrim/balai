@@ -207,8 +207,12 @@ fn review_reasons(
 }
 
 fn is_clean(worktree: &Path) -> Result<bool> {
-    let status =
-        git::output(git::at(worktree).args(["--no-optional-locks", "status", "--porcelain"]))?;
+    let status = git::output(git::at(worktree).args([
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+    ]))?;
     Ok(status.is_empty())
 }
 
