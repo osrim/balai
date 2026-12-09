@@ -158,6 +158,10 @@ fn lock_reason(reason: &str) -> String {
 }
 
 fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
+    let deleted = git::output(git::at(worktree).args(["ls-files", "--deleted", "-z"]))?;
+    if !deleted.is_empty() {
+        return Ok(false);
+    }
     let files = git::output(git::at(worktree).args([
         "ls-files",
         "--cached",
@@ -177,7 +181,8 @@ fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.modified()? > cutoff => return Ok(false),
             Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(error) => return Err(error.into()),
         }
     }

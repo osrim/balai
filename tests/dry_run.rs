@@ -411,3 +411,54 @@ fn reports_a_failed_worktree_lists_the_others_and_exits_1() {
         .unwrap_or_else(|| panic!("no failed section in:\n{stdout}"));
     assert!(failed.contains(&broken.display().to_string()), "{stdout}");
 }
+
+#[test]
+fn leaves_out_a_worktree_with_a_deleted_tracked_file() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fs::remove_file(worktree.join("README.md")).expect("delete tracked file");
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn leaves_out_a_worktree_with_a_renamed_tracked_file() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fs::rename(worktree.join("README.md"), worktree.join("OLD.md")).expect("rename");
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktree(&repo, "feature");
+    fs::create_dir(worktree.join("dir")).expect("dir");
+    fs::write(worktree.join("dir/file"), "a\n").expect("tracked file");
+    run(&mut git(&worktree, &["add", "dir"]));
+    run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
+    fs::remove_dir_all(worktree.join("dir")).expect("remove dir");
+    fs::write(worktree.join("dir"), "now a file\n").expect("file in its place");
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
