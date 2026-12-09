@@ -14,9 +14,17 @@ pub trait Confirm {
     fn confirm(&mut self, question: &str) -> Result<bool>;
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum Confirmation {
+    #[default]
+    NotAsked,
+    Declined,
+    Confirmed,
+}
+
 #[derive(Debug, Default)]
 pub struct Summary {
-    pub declined: bool,
+    pub confirmation: Confirmation,
     pub removed: usize,
     pub freed: Size,
     pub pruned: usize,
@@ -29,11 +37,14 @@ pub fn run(plan: &Plan, home: &Path, confirm: &mut dyn Confirm) -> Result<Summar
     };
     if !confirm.confirm(&question)? {
         return Ok(Summary {
-            declined: true,
+            confirmation: Confirmation::Declined,
             ..Summary::default()
         });
     }
-    let mut summary = Summary::default();
+    let mut summary = Summary {
+        confirmation: Confirmation::Confirmed,
+        ..Summary::default()
+    };
     remove_landed(plan, home, &mut summary);
     prune_records(plan, &mut summary);
     Ok(summary)
@@ -166,16 +177,15 @@ fn count(n: usize, noun: &str) -> String {
 
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.declined {
-            return writeln!(f, "\nNothing removed.");
-        }
-        if self.removed > 0 {
-            writeln!(
+        match self.confirmation {
+            Confirmation::NotAsked => return Ok(()),
+            Confirmation::Declined => return writeln!(f, "\nNothing removed."),
+            Confirmation::Confirmed => writeln!(
                 f,
                 "\nRemoved {}. Freed: {}",
                 count(self.removed, "worktree"),
                 self.freed
-            )?;
+            )?,
         }
         if self.pruned > 0 {
             writeln!(f, "Pruned {}.", count(self.pruned, "worktree record"))?;
@@ -369,7 +379,7 @@ mod tests {
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
         assert!(fixture.records().contains(&text(&gone)));
-        assert!(summary.declined);
+        assert_eq!(summary.confirmation, Confirmation::Declined);
         assert_eq!(summary.removed, 0);
         assert!(summary.to_string().contains("Nothing removed"), "{summary}");
     }
@@ -548,6 +558,30 @@ mod tests {
 
         assert!(fixture.records().contains(&text(&back)));
         assert_eq!(summary.pruned, 0);
+    }
+
+    #[test]
+    fn shows_zero_freed_when_every_removal_fails() {
+        let fixture = Fixture::new();
+        let failing = fixture.worktree("failing");
+        let plan = fixture.plan();
+        fs::write(failing.join("notes.txt"), "new since the plan\n").unwrap();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
+    }
+
+    #[test]
+    fn shows_zero_freed_on_a_prune_only_run() {
+        let fixture = Fixture::new();
+        let gone = fixture.worktree("gone");
+        fs::remove_dir_all(&gone).unwrap();
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
     }
 
     #[test]
