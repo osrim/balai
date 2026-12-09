@@ -2111,7 +2111,7 @@ fn shows_the_merged_pull_request_of_a_worktree_with_changes() {
 
     let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(
-        line.contains("* uncommitted") && line.ends_with("  landed"),
+        line.contains("* uncommitted") && line.ends_with("  landed · PR #7 merged"),
         "{listing}"
     );
     assert!(!listing.contains(PR_URL), "{listing}");

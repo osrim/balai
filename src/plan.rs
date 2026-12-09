@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::detached;
 use crate::display::{self, count, join_and, plural};
-use crate::gh::{self, PullRequest, Unavailable};
+use crate::gh::{self, PullRequest, State, Unavailable};
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{self, PullRequestSkip, UncheckedOrigin};
@@ -14,6 +14,7 @@ use crate::scope::Scope;
 use crate::screen::Render;
 use crate::size::Size;
 use anstyle::Style;
+use console::measure_text_width;
 
 use crate::style::{self, Glyph};
 use crate::term::Decision;
@@ -264,6 +265,12 @@ impl Review {
         }
         if self.is_landed() {
             parts.push("landed".to_owned());
+        }
+        if let Some(pull_request) = &self.pull_request
+            && pull_request.state == State::Merged
+            && let Some(number) = number
+        {
+            parts.push(format!("PR #{number} merged"));
         }
         for concern in concerns {
             match number {
@@ -987,8 +994,20 @@ impl Listing<'_> {
                 .iter()
                 .map(|candidate| &candidate.identity)
                 .collect();
+            let mut lines = Vec::new();
             if !identities.is_empty() {
-                let line = format!("in {}", self.spread(&identities));
+                lines.push(format!("in {}", self.spread(&identities)));
+            }
+            if !stale.is_empty() {
+                let names: Vec<String> = stale.iter().map(|repo| self.repository(repo)).collect();
+                let lead = if identities.is_empty() {
+                    "in"
+                } else {
+                    "stale records in"
+                };
+                lines.push(format!("{lead} {}", join_and(&names)));
+            }
+            for line in lines {
                 for line in display::wrap(&line, self.width.saturating_sub(2)) {
                     writeln!(f, "  {muted}{line}{muted:#}")?;
                 }
@@ -1106,10 +1125,22 @@ impl Listing<'_> {
                 let role = decision.style(size_role(row.size));
                 line.push_str(&format!("{GAP}{role}{text:>size$}{role:#}"));
             }
-            if !row.detail.is_empty() {
-                line.push_str(&format!("{GAP}{muted}{}{muted:#}", row.detail));
+            let line = line.trim_end();
+            let detail_width = GAP.len() + row.detail.chars().count();
+            let detail_fits = measure_text_width(line) + detail_width <= self.width;
+            if row.detail.is_empty() || detail_fits {
+                if row.detail.is_empty() {
+                    writeln!(f, "{line}")?;
+                } else {
+                    writeln!(f, "{line}{GAP}{muted}{}{muted:#}", row.detail)?;
+                }
+            } else {
+                writeln!(f, "{line}")?;
+                let width = self.width.saturating_sub(folder_indent);
+                for text in display::wrap(&row.detail, width) {
+                    writeln!(f, "{:folder_indent$}{muted}{text}{muted:#}", "")?;
+                }
             }
-            writeln!(f, "{}", line.trim_end())?;
             if self.verbose {
                 writeln!(f, "{:folder_indent$}{muted}{}{muted:#}", "", row.folder)?;
             }
@@ -2131,6 +2162,61 @@ x /Volumes/work: Permission denied (os error 13)\n"
     }
 
     #[test]
+    fn a_review_detail_names_the_merged_pull_request_a_worktree_landed_by() {
+        let dirty = review(
+            "app",
+            Some("b"),
+            "/w",
+            1,
+            &["has changes"],
+            Some((State::Merged, 7)),
+        );
+
+        assert_eq!(dirty.detail(), "landed · PR #7 merged");
+    }
+
+    #[test]
+    fn a_detail_that_does_not_fit_the_width_goes_under_the_row() {
+        let plan = Plan {
+            reviews: vec![Review {
+                unchecked_origin: Some(UncheckedOrigin {
+                    host: Some("git.internal.example.com".to_owned()),
+                }),
+                ..review(
+                    "payments",
+                    Some("feat/refunds"),
+                    "/Users/dev/worktrees/payments/refunds",
+                    1_000,
+                    &["not in the default branch"],
+                    None,
+                )
+            }],
+            ..Plan::default()
+        };
+        let listing = Listing {
+            plan: &plan,
+            home: Path::new(HOME),
+            roots: &[],
+            config: Path::new(CONFIG),
+            idle_days: 3,
+            width: 48,
+            dry_run: true,
+            verbose: false,
+        };
+
+        let shown = Styled::new(&listing, Decision::PLAIN).to_string();
+
+        assert!(
+            shown.contains(
+                "\n  o not landed  payments  feat/refunds  1.0 kB\n\
+                 \x20               no PR check for\n\
+                 \x20               git.internal.example.com\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn a_review_row_tags_its_riskiest_reason_and_lists_the_rest() {
         let plan = failed_fetch();
 
@@ -2244,6 +2330,13 @@ x /Volumes/work: Permission denied (os error 13)\n"
             ),
             "{shown}"
         );
+        let compact = plain(&plan);
+        assert!(
+            compact.contains(
+                "\n  in balai, infra (2) and webapp\n  stale records in balai and infra\n"
+            ),
+            "{compact}"
+        );
         assert!(
             shown.ends_with(
                 "  Stale records\n    balai\n      ~/worktrees/balai/t3-0a1b2c3d-gone\n      \
@@ -2265,7 +2358,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             plan.remove_heading().unwrap(),
             "Prune stale records in 1 repository"
         );
-        assert!(plain(&plan).ends_with("\n+ Prune stale records in 1 repository\n"));
+        assert!(plain(&plan).ends_with("\n+ Prune stale records in 1 repository\n  in balai\n"));
         assert!(
             verbose(&plan).contains("\n+ Prune stale records in 1 repository\n  Stale records\n")
         );
