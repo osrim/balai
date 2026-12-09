@@ -88,7 +88,8 @@ attached, so an unattended run never waits for input.
   forcing its removal deletes commits that exist only in the submodule.
   Deleting a review asks a second question that names the folder and what is
   lost. balai forces the removal only when that question named uncommitted
-  files or submodules, and keeps the worktree when its files changed after the
+  files or submodules. It keeps the worktree when its uncommitted files, their
+  contents, its submodules, or its commits in no branch changed after the
   question.
 
 ### Implementation
