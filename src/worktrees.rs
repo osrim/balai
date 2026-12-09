@@ -1,0 +1,273 @@
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use anyhow::Result;
+
+use crate::git;
+use crate::plan::{Failure, IdleWorktree, Plan, Skipped};
+use crate::size;
+
+const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
+
+pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime) -> Plan {
+    let cutoff = now
+        .checked_sub(idle_period)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut plan = Plan::default();
+    for repo in find_repositories(roots, &mut plan) {
+        match list(&repo) {
+            Ok(entries) => {
+                for entry in entries.into_iter().skip(1) {
+                    plan_worktree(entry, cutoff, &mut plan);
+                }
+            }
+            Err(error) => plan.failures.push(Failure { path: repo, error }),
+        }
+    }
+    plan
+}
+
+fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
+    let mut common_dirs = HashSet::new();
+    let mut repositories = Vec::new();
+    for root in roots {
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                plan.skipped_checks
+                    .push(format!("project root not found: {}", root.display()));
+                continue;
+            }
+            Err(error) => {
+                plan.failures.push(Failure {
+                    path: root.clone(),
+                    error: error.into(),
+                });
+                continue;
+            }
+        };
+        let mut children: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| !is_git_metadata_name(path) && path.is_dir())
+            .filter(|path| looks_like_repository(path))
+            .collect();
+        children.sort();
+        for child in children {
+            match common_dir(&child, root) {
+                Ok(common_dir) => {
+                    if common_dirs.insert(common_dir) {
+                        repositories.push(child);
+                    }
+                }
+                Err(error) if git::is_not_installed(&error) => {
+                    plan.skipped_checks
+                        .push("worktrees: git isn't installed".to_owned());
+                    return Vec::new();
+                }
+                Err(error) => plan.failures.push(Failure { path: child, error }),
+            }
+        }
+    }
+    repositories
+}
+
+fn is_git_metadata_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+}
+
+fn looks_like_repository(dir: &Path) -> bool {
+    let is_checkout = fs::symlink_metadata(dir.join(".git")).is_ok();
+    let is_bare = dir.join("HEAD").is_file() && dir.join("objects").is_dir();
+    is_checkout || is_bare
+}
+
+fn common_dir(dir: &Path, root: &Path) -> Result<PathBuf> {
+    let output = git::output(
+        git::at(dir)
+            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .env("GIT_CEILING_DIRECTORIES", root),
+    )?;
+    Ok(path_from_line(&output))
+}
+
+#[derive(Debug, PartialEq)]
+struct Entry {
+    path: PathBuf,
+    locked: Option<String>,
+    prunable: bool,
+}
+
+fn list(repo: &Path) -> Result<Vec<Entry>> {
+    let output = git::output(git::at(repo).args(["worktree", "list", "--porcelain", "-z"]))?;
+    Ok(parse_list(&output))
+}
+
+fn parse_list(output: &[u8]) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for field in output.split(|byte| *byte == 0) {
+        let (key, value) = match field.iter().position(|byte| *byte == b' ') {
+            Some(space) => (&field[..space], &field[space + 1..]),
+            None => (field, &[][..]),
+        };
+        match key {
+            b"worktree" => entries.push(Entry {
+                path: PathBuf::from(OsStr::from_bytes(value)),
+                locked: None,
+                prunable: false,
+            }),
+            b"locked" => {
+                if let Some(entry) = entries.last_mut() {
+                    entry.locked = Some(String::from_utf8_lossy(value).into_owned());
+                }
+            }
+            b"prunable" => {
+                if let Some(entry) = entries.last_mut() {
+                    entry.prunable = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    entries
+}
+
+fn plan_worktree(entry: Entry, cutoff: SystemTime, plan: &mut Plan) {
+    if entry.prunable {
+        plan.records_to_prune.push(entry.path);
+        return;
+    }
+    if entry.locked.is_some() && !entry.path.exists() {
+        plan.skipped.push(Skipped {
+            path: entry.path,
+            reason: "locked, folder missing".to_owned(),
+        });
+        return;
+    }
+    match is_idle(&entry.path, cutoff) {
+        Ok(false) => {}
+        Ok(true) => match entry.locked {
+            Some(reason) => plan.skipped.push(Skipped {
+                path: entry.path,
+                reason: lock_reason(&reason),
+            }),
+            None => plan.idle_worktrees.push(IdleWorktree {
+                size: size::measure(&entry.path),
+                path: entry.path,
+            }),
+        },
+        Err(error) => plan.failures.push(Failure {
+            path: entry.path,
+            error,
+        }),
+    }
+}
+
+fn lock_reason(reason: &str) -> String {
+    if reason.is_empty() {
+        "locked".to_owned()
+    } else {
+        format!("locked ({reason})")
+    }
+}
+
+fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
+    let files = git::output(git::at(worktree).args([
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ]))?;
+    let git_dir = path_from_line(&git::output(
+        git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
+    )?);
+    // shortcut: the idle check uses surviving file mtimes, so it cannot date deletions.
+    let worktree_files = files
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| worktree.join(OsStr::from_bytes(name)));
+    let git_state = GIT_STATE_FILES.iter().map(|name| git_dir.join(name));
+    for path in worktree_files.chain(git_state) {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.modified()? > cutoff => return Ok(false),
+            Ok(_) => {}
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
+}
+
+fn path_from_line(output: &[u8]) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(
+        output.strip_suffix(b"\n").unwrap_or(output),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_list_reads_paths_locks_and_prunable_markers() {
+        let output = b"worktree /repo\0HEAD abc\0branch refs/heads/main\0\0\
+worktree /wt/locked\0HEAD def\0detached\0locked\0\0\
+worktree /wt/usb\0HEAD def\0detached\0locked on a USB drive\0\0\
+worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points to non-existent location\0\0";
+
+        assert_eq!(
+            parse_list(output),
+            [
+                Entry {
+                    path: PathBuf::from("/repo"),
+                    locked: None,
+                    prunable: false,
+                },
+                Entry {
+                    path: PathBuf::from("/wt/locked"),
+                    locked: Some(String::new()),
+                    prunable: false,
+                },
+                Entry {
+                    path: PathBuf::from("/wt/usb"),
+                    locked: Some("on a USB drive".to_owned()),
+                    prunable: false,
+                },
+                Entry {
+                    path: PathBuf::from("/wt/gone"),
+                    locked: None,
+                    prunable: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_list_keeps_a_newline_in_a_path() {
+        let entries = parse_list(b"worktree /repo\0\0worktree /wt/odd\nname\0\0");
+
+        assert_eq!(entries[1].path, PathBuf::from("/wt/odd\nname"));
+    }
+
+    #[test]
+    fn path_from_line_keeps_trailing_whitespace_in_the_path() {
+        assert_eq!(
+            path_from_line(b"/repos/bare \n"),
+            PathBuf::from("/repos/bare ")
+        );
+    }
+
+    #[test]
+    fn lock_reason_shows_the_reason_when_there_is_one() {
+        assert_eq!(lock_reason(""), "locked");
+        assert_eq!(lock_reason("on a USB drive"), "locked (on a USB drive)");
+    }
+}
