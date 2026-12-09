@@ -37,8 +37,7 @@ pub fn ask_each(
             number: index + 1,
             total: plan.reviews.len(),
             repository: display::repository(&review.candidate.identity.repo, &repositories, home),
-            branch: display::branch(review.candidate.identity.display_branch().as_deref())
-                .to_owned(),
+            branch: display::branch(review.candidate.identity.lossy_branch().as_deref()).to_owned(),
         };
         let card = match card(review, heading, home) {
             Ok(card) => card,
@@ -133,7 +132,7 @@ fn target(review: &Review, choice: Choice, home: &Path) -> String {
         (Choice::OpenBranch, _) => {
             format!(
                 "{} on GitHub",
-                display::branch(identity.display_branch().as_deref())
+                display::branch(identity.lossy_branch().as_deref())
             )
         }
         _ => display::folder(&identity.path, home),
@@ -172,7 +171,7 @@ fn delete(
         uncommitted: changes(&losses.status).len(),
         in_no_branch: card.in_no_branch(),
         submodules: losses.submodules,
-        branch: identity.display_branch().as_deref(),
+        branch: identity.lossy_branch().as_deref(),
     });
     if !prompt.confirm(DELETE_QUESTION)? {
         return Ok(false);
@@ -929,7 +928,7 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             .iter()
             .enumerate()
             .map(|(index, review)| {
-                let branch = review.candidate.identity.display_branch().unwrap();
+                let branch = review.candidate.identity.lossy_branch().unwrap();
                 format!("Review {} of 2: app {branch}", index + 1)
             })
             .collect();

@@ -49,7 +49,7 @@ fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
         let identity = &candidate.identity;
         let default_branch = plan.default_branches.get(&identity.repo);
         if summary.record_removal(candidate, remove_worktree(identity, home))
-            && let Some(branch) = identity.display_branch()
+            && let Some(branch) = identity.lossy_branch()
             && !landed::is_default_branch(&branch, default_branch.map(String::as_str))
             && let (Some(reference), Some(head)) = (&identity.reference, &identity.head)
             && let Err(error) = delete_branch_at(&identity.repo, reference, head)

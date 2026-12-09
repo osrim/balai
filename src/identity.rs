@@ -14,8 +14,8 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// The branch name for messages, with U+FFFD for bytes that aren't UTF-8.
-    pub fn display_branch(&self) -> Option<Cow<'_, str>> {
+    /// The branch name with U+FFFD for bytes that aren't UTF-8, so distinct names can match.
+    pub fn lossy_branch(&self) -> Option<Cow<'_, str>> {
         self.branch_bytes().map(String::from_utf8_lossy)
     }
 
