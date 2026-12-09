@@ -11,8 +11,7 @@ they did.
 balai cleans these targets:
 
 - Finished git worktrees.
-- Rebuildable artifacts, such as `node_modules`.
-- Stale package manager caches and container data.
+- Stale container data.
 - AI agent leftovers, such as temporary directories and logs.
 
 balai leaves these out:
@@ -20,6 +19,8 @@ balai leaves these out:
 - General macOS cleanup. [Mole](https://github.com/tw93/Mole) handles it, and
   the README points to Mole. Before you add a target, check that Mole doesn't
   already clean it.
+- Package manager caches and rebuildable artifacts, such as `node_modules`.
+  `mo clean` clears the caches, and `mo purge` removes the artifacts.
 - Hugging Face caches.
 
 ## Product decisions
@@ -85,8 +86,7 @@ attached, so an unattended run never waits for input.
   format as the built-in ones. A path target removes matching paths older than
   an age. A command target runs a tool's cleanup command when the tool is
   installed.
-- Worktrees and `node_modules` are built into the code, because their rules
-  need git.
+- Worktrees are built into the code, because their rules need git.
 
 ### Runs
 

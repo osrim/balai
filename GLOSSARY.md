@@ -8,13 +8,11 @@ developer's Mac.
 ### Cleanup
 
 **Target**:
-A kind of thing balai cleans, such as worktrees, `node_modules`, or a package
-manager cache.
+A kind of thing balai cleans, such as worktrees or container data.
 _Avoid_: step, cleaner
 
 **Candidate**:
-One item a target found that balai may remove, such as one worktree or one
-`node_modules` directory.
+One item a target found that balai may remove, such as one worktree.
 _Avoid_: item, entry
 
 **Review**:
