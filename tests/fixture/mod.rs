@@ -168,7 +168,7 @@ done"#
                 "case \" $* \" in\n\
   *' fetch '*)\n\
     echo start >> \"{log}\"\n\
-    sleep {delay}\n\
+    /bin/sleep {delay}\n\
     \"{real}\" \"$@\"\n\
     status=$?\n\
     echo end >> \"{log}\"\n\
@@ -188,7 +188,7 @@ exec \"{real}\" \"$@\"\n",
         self.write_script(
             "gh",
             &format!(
-                "echo \"start $1 $2\" >> \"{log}\"\nsleep 0.05\n{answer}\necho end >> \"{log}\"\n",
+                "echo \"start $1 $2\" >> \"{log}\"\n/bin/sleep 0.05\n{answer}\necho end >> \"{log}\"\n",
                 log = log.display(),
                 answer = self.gh_answer(),
             ),
