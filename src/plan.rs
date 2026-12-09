@@ -582,7 +582,6 @@ impl SkippedCheck {
                 let cause = match cause {
                     PullRequestSkip::Gh(Unavailable::NotFound) => "can't find gh",
                     PullRequestSkip::Gh(Unavailable::CantRun) => "gh can't run",
-                    PullRequestSkip::Gh(Unavailable::TooOld) => "gh is older than 2.57",
                     PullRequestSkip::Gh(Unavailable::LoginUnconfirmed) => {
                         "gh can't confirm a login to github.com"
                     }
@@ -616,9 +615,6 @@ impl SkippedCheck {
                 }
                 PullRequestSkip::Gh(Unavailable::CantRun) => {
                     "run gh --version to see why, then run balai again"
-                }
-                PullRequestSkip::Gh(Unavailable::TooOld) => {
-                    "update gh the way you installed it, then run balai again"
                 }
                 PullRequestSkip::Gh(Unavailable::LoginUnconfirmed) => {
                     "run gh auth login, then run balai again"
@@ -1205,11 +1201,6 @@ correct access rights\nand the repository exists."
                 PullRequestSkip::Gh(Unavailable::CantRun),
                 "gh can't run",
                 Some("run gh --version to see why, then run balai again"),
-            ),
-            (
-                PullRequestSkip::Gh(Unavailable::TooOld),
-                "gh is older than 2.57",
-                Some("update gh the way you installed it, then run balai again"),
             ),
             (
                 PullRequestSkip::Gh(Unavailable::LoginUnconfirmed),

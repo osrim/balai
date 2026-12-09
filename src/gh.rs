@@ -53,7 +53,6 @@ impl fmt::Display for State {
 pub enum Unavailable {
     NotFound,
     CantRun,
-    TooOld,
     LoginUnconfirmed,
     /// `gh auth status` gave no answer within this deadline.
     NoAnswer(Duration),
@@ -70,11 +69,6 @@ impl PullRequests for Cli {
             Err(error) if error.kind() == ErrorKind::NotFound => Some(Unavailable::NotFound),
             Err(_) => Some(Unavailable::CantRun),
             Ok(None) => Some(Unavailable::NoAnswer(self.deadline)),
-            Ok(Some(output))
-                if String::from_utf8_lossy(&output.stderr).contains("unknown flag: --active") =>
-            {
-                Some(Unavailable::TooOld)
-            }
             Ok(Some(output)) if !output.status.success() => Some(Unavailable::LoginUnconfirmed),
             Ok(Some(_)) => None,
         }
