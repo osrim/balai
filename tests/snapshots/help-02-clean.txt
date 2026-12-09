@@ -1,0 +1,31 @@
+Remove git worktrees whose work has landed
+
+Usage: balai clean [OPTIONS]
+
+Options:
+      --dry-run
+          Print the plan and remove nothing
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+balai looks one folder below each root in its config file (by default
+~/.config/balai/config.toml) for git repositories, and checks their linked
+worktrees. A worktree is idle when neither its files nor its git state changed
+for idle_days (3 by default). An idle worktree has landed when its commit is
+in the default branch, or is the exact commit of a merged pull request.
+
+balai prints the plan, then asks once before it removes the landed worktrees
+without changes or submodules, deletes each of their branches that points at
+the landed commit, and prunes stale records. It skips locked worktrees, then
+asks about each other idle worktree one by one.
+
+Examples:
+  balai clean --dry-run    See the plan, remove nothing
+  balai clean              Remove landed worktrees, review the rest
+
+Exit status:
+  0    Done, or nothing to do
+  1    A step failed, or the setup is wrong (see the error)
+  2    Wrong arguments
+  130  Stopped with Ctrl-C

@@ -2,6 +2,7 @@ mod cli;
 mod config;
 mod detached;
 mod display;
+mod error;
 mod fetch;
 mod gh;
 mod git;
@@ -34,6 +35,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, bail};
 use cli::{CleanArgs, Command};
 use config::Config;
+use error::{Hinted, Report};
 use inquire::InquireError;
 use inquire::ui::{Attributes, Color, ErrorMessageRenderConfig, RenderConfig, StyleSheet, Styled};
 use plan::{DryRunFooter, Listing, Plan};
@@ -47,13 +49,17 @@ use term::Decision;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const STOPPED_BY_CTRL_C: u8 = 130;
 
-fn main() -> anyhow::Result<ExitCode> {
+fn main() -> ExitCode {
     let env = term::Env::from_process();
     let mut screen = Screen::new(&env);
     let (stdout, stderr) = screen.decisions();
-    match cli::parse(stdout, stderr).command {
+    let ran = match cli::parse(stdout, stderr).command {
         Command::Clean(args) => clean(&args, &env, &mut screen),
-    }
+    };
+    ran.unwrap_or_else(|error| {
+        let _ = screen.show_fatal(&Report(&error));
+        ExitCode::FAILURE
+    })
 }
 
 fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<ExitCode> {
@@ -81,16 +87,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         screen.show(&DryRunFooter { plan: &plan, width })?;
         return Ok(exit_code(!plan.has_failed_steps()));
     }
-    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
-        bail!(
-            "`balai clean` asks before it removes anything, so it needs a terminal. Run `balai clean --dry-run` to see the plan."
-        );
-    }
-    if !env.can_move_cursor() {
-        bail!(
-            "`balai clean` needs a terminal that can move the cursor, and TERM is unset or `dumb`. Run `balai clean --dry-run` to see the plan."
-        );
-    }
+    require_terminal(io::stdin().is_terminal() && io::stderr().is_terminal(), env)?;
     let _lock = lock::acquire(&home)?;
     let plan = build_plan(&config, &home, env, screen);
     screen.print(&listing(&plan))?;
@@ -112,6 +109,29 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     Ok(exit_code(
         !plan.has_failed_steps() && summary.failures.is_empty(),
     ))
+}
+
+const DRY_RUN_HINT: &str = "run balai clean --dry-run to see the plan";
+
+fn require_terminal(has_terminal: bool, env: &term::Env) -> anyhow::Result<()> {
+    if !has_terminal {
+        bail!(Hinted::new(
+            "balai clean asks before it removes anything, so it needs a terminal",
+            DRY_RUN_HINT,
+        ));
+    }
+    if !env.can_move_cursor() {
+        let term = if env.term_is_set() {
+            "TERM=dumb"
+        } else {
+            "TERM is unset"
+        };
+        bail!(Hinted::new(
+            format!("balai clean needs a terminal that can move the cursor ({term})"),
+            DRY_RUN_HINT,
+        ));
+    }
+    Ok(())
 }
 
 fn remove_then_review(
@@ -302,10 +322,51 @@ fn render_config(decision: Decision, escaped: &'static str) -> RenderConfig<'sta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::STYLED;
+    use crate::test_support::{STYLED, assert_error_screen};
 
     fn lines(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|&text| text.to_owned()).collect()
+    }
+
+    fn env(vars: &[(&str, &str)]) -> term::Env {
+        term::Env::read(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.into())
+        })
+    }
+
+    const XTERM: (&str, &str) = ("TERM", "xterm-256color");
+
+    #[test]
+    fn a_terminal_that_can_move_the_cursor_can_run_clean() {
+        assert!(require_terminal(true, &env(&[XTERM])).is_ok());
+    }
+
+    #[test]
+    fn no_terminal_renders_as_screen_30() {
+        let error = require_terminal(false, &env(&[XTERM])).unwrap_err();
+
+        assert_error_screen("error-30-no-terminal.txt", &error);
+    }
+
+    #[test]
+    fn a_dumb_terminal_renders_as_screen_30() {
+        let error = require_terminal(true, &env(&[("TERM", "dumb")])).unwrap_err();
+
+        assert_error_screen("error-30-term-dumb.txt", &error);
+    }
+
+    #[test]
+    fn an_unset_or_empty_term_is_named_as_unset() {
+        for vars in [&[][..], &[("TERM", "")]] {
+            let error = require_terminal(true, &env(vars)).unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "balai clean needs a terminal that can move the cursor (TERM is unset)"
+            );
+        }
     }
 
     #[test]

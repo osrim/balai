@@ -1,0 +1,2 @@
+error: the root `projects` in ~/.config/balai/config.toml is not absolute
+hint: start it with / or ~/

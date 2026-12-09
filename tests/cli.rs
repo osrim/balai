@@ -33,7 +33,8 @@ impl Env {
         let mut command = Command::new(env!("CARGO_BIN_EXE_balai"));
         command
             .env("HOME", self.home())
-            .env_remove("XDG_CONFIG_HOME");
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CLICOLOR_FORCE");
         command
     }
 
@@ -44,8 +45,7 @@ impl Env {
             .args(args)
             .env("TERM", "xterm-256color")
             .env_remove("NO_COLOR")
-            .env_remove("CLICOLOR")
-            .env_remove("CLICOLOR_FORCE");
+            .env_remove("CLICOLOR");
         command
     }
 
@@ -107,50 +107,210 @@ fn clean_dry_run_reads_the_config_in_xdg_config_home() {
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
-#[test]
-fn clean_dry_run_without_a_config_names_the_path_and_shows_an_example() {
-    let env = Env::new();
+/// The lines of stderr, for a setup error checked by its first line and its `hint:` line.
+fn error_lines(output: &Output) -> Vec<String> {
+    stderr(output).lines().map(str::to_owned).collect()
+}
 
-    let output = env.balai(&["clean", "--dry-run"]);
-
-    let expected_path = env.home().join(".config/balai/config.toml");
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains(&expected_path.display().to_string()),
-        "{}",
-        stderr(&output)
-    );
-    assert!(stderr(&output).contains("roots = ["), "{}", stderr(&output));
+fn hint(lines: &[String]) -> Option<&str> {
+    lines.iter().find_map(|line| line.strip_prefix("hint: "))
 }
 
 #[test]
-fn clean_dry_run_with_an_invalid_config_points_at_the_problem() {
+fn a_dry_run_reports_a_closed_stdout_pipe() {
+    let (reader, writer) = std::io::pipe().expect("stdout pipe");
+    drop(reader);
+    let output = Env::with_config("roots = []")
+        .command()
+        .args(["clean", "--dry-run"])
+        .stdout(writer)
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("error: Broken pipe"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn a_missing_config_names_its_path_and_hints_at_an_example() {
+    let output = Env::new().balai(&["clean", "--dry-run"]);
+
+    let lines = error_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert_eq!(
+        lines[0],
+        "error: balai has no config at ~/.config/balai/config.toml"
+    );
+    assert_eq!(
+        hint(&lines),
+        Some("create it with the folders that hold your projects, for example:")
+    );
+    assert!(
+        lines.contains(&"    roots = [\"~/projects\"]".to_owned()),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_invalid_config_shows_the_parse_error_under_caused_by() {
     let output = Env::with_config("roots = \"~/projects\"\n").balai(&["clean", "--dry-run"]);
 
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("line 1"), "{}", stderr(&output));
-    assert!(stderr(&output).contains("roots"), "{}", stderr(&output));
+    let lines = error_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert_eq!(
+        lines[0],
+        "error: invalid config at ~/.config/balai/config.toml"
+    );
+    assert_eq!(lines[1], "Caused by:");
+    assert_eq!(lines[2], "  TOML parse error at line 1, column 9");
+    assert_eq!(hint(&lines), None);
+}
+
+#[test]
+fn a_config_without_roots_hints_at_the_key_instead_of_showing_toml() {
+    let output = Env::with_config("[worktrees]\nidle_days = 3\n").balai(&["clean", "--dry-run"]);
+
+    let lines = error_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert_eq!(
+        lines,
+        [
+            "error: the config at ~/.config/balai/config.toml has no `roots`",
+            "hint: list the folders that hold your projects: roots = [\"~/projects\"]",
+        ]
+    );
+}
+
+#[test]
+fn a_relative_root_is_named_in_backticks() {
+    let output = Env::with_config("roots = [\"projects\"]\n").balai(&["clean", "--dry-run"]);
+
+    let lines = error_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert_eq!(
+        lines,
+        [
+            "error: the root `projects` in ~/.config/balai/config.toml is not absolute",
+            "hint: start it with / or ~/",
+        ]
+    );
 }
 
 #[test]
 fn clean_without_dry_run_reports_a_missing_config_first() {
     let output = Env::new().balai(&["clean"]);
 
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("no config"), "{}", stderr(&output));
+    let lines = error_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert!(
+        lines[0].starts_with("error: balai has no config"),
+        "{lines:?}"
+    );
 }
 
 #[test]
-fn clean_without_a_terminal_stops_and_suggests_a_dry_run() {
+fn clean_without_a_terminal_stops_and_hints_at_a_dry_run() {
     let output = Env::with_config(r#"roots = ["~/projects"]"#).balai(&["clean"]);
 
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("needs a terminal"),
-        "{}",
-        stderr(&output)
+    let lines = error_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert_eq!(
+        lines,
+        [
+            "error: balai clean asks before it removes anything, so it needs a terminal",
+            "hint: run balai clean --dry-run to see the plan",
+        ]
     );
-    assert!(stderr(&output).contains("--dry-run"), "{}", stderr(&output));
+}
+
+/// `balai clean` with every stream on a terminal, after `prepare` sets the variable under test.
+fn clean_on_a_terminal(
+    env: &Env,
+    prepare: impl FnOnce(&mut Command),
+) -> (Option<i32>, Vec<String>) {
+    let pty = Pty::open();
+    let mut command = env.terminal_command(&["clean"]);
+    command
+        .stdin(pty.stdio())
+        .stdout(pty.stdio())
+        .stderr(pty.stdio());
+    prepare(&mut command);
+
+    let (status, output) = pty.run(command);
+
+    (
+        status.code(),
+        output
+            .lines()
+            .map(|line| line.trim_end_matches('\r').to_owned())
+            .collect(),
+    )
+}
+
+#[test]
+fn a_dumb_or_unset_term_stops_clean_and_names_the_setting() {
+    let env = Env::with_config(r#"roots = ["~/projects"]"#);
+    for (term, named) in [(Some("dumb"), "TERM=dumb"), (None, "TERM is unset")] {
+        let (code, lines) = clean_on_a_terminal(&env, |command| {
+            match term {
+                Some(term) => command.env("TERM", term),
+                None => command.env_remove("TERM"),
+            };
+        });
+
+        assert_eq!(code, Some(1), "{lines:?}");
+        assert_eq!(
+            lines,
+            [
+                format!("error: balai clean needs a terminal that can move the cursor ({named})"),
+                "hint: run balai clean --dry-run to see the plan".to_owned(),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_held_lock_stops_clean_with_a_red_error_and_a_faint_hint() {
+    let env = Env::with_config(r#"roots = ["~/projects"]"#);
+    let lock_dir = env.home().join("Library/Caches/balai");
+    fs::create_dir_all(&lock_dir).expect("lock folder");
+    let lock = File::create(lock_dir.join("run.lock")).expect("lock file");
+    lock.try_lock().expect("hold the lock");
+
+    let (code, lines) = clean_on_a_terminal(&env, |_| {});
+
+    assert_eq!(code, Some(1), "{lines:?}");
+    assert_eq!(
+        lines,
+        [
+            "\x1b[31merror:\x1b[0m another balai run is in progress",
+            "\x1b[2mhint:\x1b[0m wait for it to finish, then run balai clean again",
+        ]
+    );
+}
+
+#[test]
+fn a_mistyped_flag_exits_2_with_clap_styled_tip() {
+    let pty = Pty::open();
+    let mut command = Env::new().terminal_command(&["clean", "--dryrun"]);
+    command.stdout(Stdio::null()).stderr(pty.stdio());
+
+    let (status, error) = pty.run(command);
+
+    assert_eq!(status.code(), Some(2), "{error}");
+    assert!(
+        error.starts_with(
+            "\x1b[1m\x1b[31merror:\x1b[0m unexpected argument '\x1b[1m--dryrun\x1b[0m' found"
+        ),
+        "{error:?}"
+    );
+    assert!(
+        error.contains("\x1b[1mtip:\x1b[0m a similar argument exists: '\x1b[1m--dry-run\x1b[0m'"),
+        "{error:?}"
+    );
 }
 
 #[test]

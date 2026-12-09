@@ -154,6 +154,14 @@ impl<O: Write, E: Write> Screen<O, E> {
         let decision = err.decision;
         write!(err, "{}", Styled::new(value, decision))
     }
+
+    /// Like `show`, but still writes when stdout can no longer be flushed, such as a closed pipe.
+    pub fn show_fatal(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
+        self.live = None;
+        let _ = self.out.flush();
+        let decision = self.err.decision;
+        write!(self.err, "{}", Styled::new(value, decision))
+    }
 }
 
 #[cfg(test)]
