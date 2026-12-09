@@ -264,6 +264,37 @@ fn ctrl_c_at_a_review_stops_with_the_summary_so_far() {
 }
 
 #[test]
+fn one_blank_line_separates_the_plan_from_the_landed_question_with_colour_and_without() {
+    for no_color in [false, true] {
+        let worktrees = Worktrees::new(true, false);
+        let pty = Pty::open();
+        let mut command = worktrees.clean_on(&pty);
+        if no_color {
+            command.env("NO_COLOR", "1");
+        }
+        let mut session = pty.spawn(command);
+
+        session.wait_for_question("(y/N)");
+        session.send("\r");
+        let ended = session.finish();
+
+        let lines = ended.screen.lines();
+        let screen = lines.join("\n");
+        assert_eq!(ended.status.code(), Some(0), "{screen}");
+        let question = lines
+            .iter()
+            .position(|line| line.starts_with(LANDED_QUESTION))
+            .unwrap_or_else(|| panic!("no landed question:\n{screen}"));
+        assert_eq!(lines[question - 1], "", "NO_COLOR {no_color}:\n{screen}");
+        assert_eq!(
+            lines[question - 2],
+            "      ~/worktrees/landed",
+            "NO_COLOR {no_color}:\n{screen}"
+        );
+    }
+}
+
+#[test]
 fn keys_typed_before_the_landed_question_do_not_answer_it() {
     let worktrees = Worktrees::new(true, false);
     let pty = Pty::open();

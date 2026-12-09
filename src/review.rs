@@ -287,7 +287,9 @@ fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
         card.last_commit = Some(last_commit(worktree, tip)?);
         if let Some(default_branch) = &review.default_branch {
             let ahead = git::commits(worktree, &[&format!("{default_branch}..{tip}")])?;
-            card.ahead = Some((short_name(default_branch).to_owned(), ahead));
+            if ahead > 0 || !review.is_landed() {
+                card.ahead = Some((short_name(default_branch).to_owned(), ahead));
+            }
         }
         card.only_here = worktree_removal::only_here(worktree, tip, identity.branch_bytes())?;
     }
@@ -527,7 +529,7 @@ mod tests {
                 folder: "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35".to_owned(),
                 reason: "landed, uncommitted changes".to_owned(),
                 last_commit: Some("Wire the clean command (2026-12-06)".to_owned()),
-                ahead: Some(("main".to_owned(), 0)),
+                ahead: None,
                 pull_request: None,
                 uncommitted: vec![
                     change("modified", "src/main.rs"),
@@ -730,18 +732,15 @@ mod tests {
             let shown = Styled::new(&card, Decision::PLAIN).to_string();
 
             assert!(
-                shown.contains("  Uncommitted    7 files, lost if you delete\n"),
+                shown.contains("  Uncommitted  7 files, lost if you delete\n"),
                 "{shown}"
             );
             assert!(
-                shown.contains("                   added      file5.txt\n"),
+                shown.contains("                 added      file5.txt\n"),
                 "{shown}"
             );
             assert!(!shown.contains("file6.txt"), "{shown}");
-            assert!(
-                shown.contains("\n                   and 2 more\n"),
-                "{shown}"
-            );
+            assert!(shown.contains("\n                 and 2 more\n"), "{shown}");
         }
 
         fn deleting_lines(deleting: &Deleting) -> String {
@@ -987,6 +986,24 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             ),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn a_landed_card_leaves_out_ahead_of_main_at_0_commits() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("landed");
+        fs::write(worktree.join("notes.txt"), "notes\n").unwrap();
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(
+            shown.contains("  Reason       landed, uncommitted changes\n"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Ahead of"), "{shown}");
     }
 
     #[test]

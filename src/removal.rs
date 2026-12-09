@@ -39,6 +39,7 @@ pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summ
     let repositories_to_prune = plan.repositories_with_stale_records();
     if let Some(heading) = plan.remove_heading() {
         summary.asked = true;
+        prompt.show(&"\n".to_owned());
         if prompt.confirm(&format!("{heading}?"))? {
             remove_landed(plan, home, prompt, summary);
             prune_records(&repositories_to_prune, summary);
