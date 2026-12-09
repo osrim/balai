@@ -36,7 +36,7 @@ use cli::{CleanArgs, Command};
 use config::Config;
 use inquire::InquireError;
 use inquire::ui::{Attributes, Color, ErrorMessageRenderConfig, RenderConfig, StyleSheet, Styled};
-use plan::Plan;
+use plan::{DryRunFooter, Listing, Plan};
 use progress::{Phase, Progress};
 use prompt::{Choice, Interrupted, Launch, Prompt};
 use removal::Summary;
@@ -60,9 +60,23 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
     let config = config::load(&home)?;
+    let stdout_columns = io::stdout()
+        .is_terminal()
+        .then(|| termios::tcgetwinsize(io::stdout()).ok())
+        .flatten()
+        .map(|size| size.ws_col);
+    let width = env.width(stdout_columns);
+    let listing = |plan| Listing {
+        plan,
+        home: &home,
+        roots: &config.roots,
+        idle_days: config.worktrees.idle_days,
+        width,
+    };
     if args.dry_run {
         let plan = build_plan(&config, &home, env, screen);
-        screen.print(&plan)?;
+        screen.print(&listing(&plan))?;
+        screen.show(&DryRunFooter { plan: &plan, width })?;
         return Ok(exit_code(!plan.has_failed_steps()));
     }
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
@@ -77,7 +91,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     }
     let _lock = lock::acquire(&home)?;
     let plan = build_plan(&config, &home, env, screen);
-    screen.print(&plan)?;
+    screen.print(&listing(&plan))?;
     let summary = remove_then_review(
         &plan,
         &home,

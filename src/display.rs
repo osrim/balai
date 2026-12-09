@@ -1,11 +1,39 @@
 use std::path::Path;
 
 pub fn count(n: usize, noun: &str) -> String {
+    plural(n, noun, &format!("{noun}s"))
+}
+
+pub fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
-        format!("1 {noun}")
+        format!("1 {one}")
     } else {
-        format!("{n} {noun}s")
+        format!("{n} {many}")
     }
+}
+
+/// `a`, `a and b`, or `a, b and c`.
+pub fn join_and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// Lines of at most `width` characters, broken at spaces; a longer word keeps a line to itself.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
 }
 
 pub fn folder(path: &Path, home: &Path) -> String {
@@ -66,6 +94,42 @@ mod tests {
         assert_eq!(count(0, "file"), "0 files");
         assert_eq!(count(1, "file"), "1 file");
         assert_eq!(count(2, "commit"), "2 commits");
+    }
+
+    #[test]
+    fn counts_a_noun_with_its_own_plural() {
+        assert_eq!(plural(1, "branch", "branches"), "1 branch");
+        assert_eq!(plural(4, "branch", "branches"), "4 branches");
+        assert_eq!(plural(0, "repository", "repositories"), "0 repositories");
+    }
+
+    #[test]
+    fn joins_two_items_with_and_and_more_with_commas_first() {
+        let items = |texts: &[&str]| {
+            texts
+                .iter()
+                .map(|&text| text.to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(join_and(&items(&["a"])), "a");
+        assert_eq!(join_and(&items(&["a", "b"])), "a and b");
+        assert_eq!(join_and(&items(&["a", "b", "c"])), "a, b and c");
+    }
+
+    #[test]
+    fn wraps_at_spaces_within_the_width() {
+        assert_eq!(
+            wrap("fetch failed, pull request #74 closed without merging", 45),
+            ["fetch failed, pull request #74 closed without", "merging"]
+        );
+        assert_eq!(wrap("fits", 4), ["fits"]);
+        assert!(wrap("", 10).is_empty());
+    }
+
+    #[test]
+    fn keeps_a_word_longer_than_the_width_whole() {
+        assert_eq!(wrap("a verylongword b", 4), ["a", "verylongword", "b"]);
     }
 
     #[test]

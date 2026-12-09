@@ -70,6 +70,18 @@ fn quit(mut session: Session) -> String {
     session.finish().output
 }
 
+/// The plan row above the worktree's folder line.
+fn plan_row<'a>(fixture: &Fixture, output: &'a str, worktree: &Path) -> &'a str {
+    let folder = format!("      {}", fixture.shown(worktree));
+    let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
+    lines
+        .iter()
+        .position(|line| *line == folder)
+        .and_then(|index| index.checked_sub(1))
+        .map(|index| lines[index])
+        .unwrap_or_else(|| panic!("no plan row for {folder:?}:\n{output}"))
+}
+
 fn pids(log: &Path) -> Vec<String> {
     fs::read_to_string(log)
         .expect("ssh log")
@@ -101,10 +113,7 @@ read answer < /dev/tty\nexit 255"
 
         assert!(!output.contains(prompt.trim()), "{output}");
         assert!(asked_after < Duration::from_secs(5), "{asked_after:?}");
-        let review = output
-            .lines()
-            .find(|line| line.contains(&worktree.display().to_string()))
-            .unwrap_or_else(|| panic!("no review line:\n{output}"));
+        let review = plan_row(&fixture, &output, &worktree);
         assert!(review.contains("fetch failed"), "{output}");
         assert!(
             output.contains("Permission denied (publickey)."),
@@ -143,10 +152,7 @@ Content-Length: 0\r\nConnection: close\r\n\r\n",
         "{output}"
     );
     assert!(asked_after < Duration::from_secs(5), "{asked_after:?}");
-    let review = output
-        .lines()
-        .find(|line| line.contains(&worktree.display().to_string()))
-        .unwrap_or_else(|| panic!("no review line:\n{output}"));
+    let review = plan_row(&fixture, &output, &worktree);
     assert!(review.contains("fetch failed"), "{output}");
 }
 
@@ -209,7 +215,9 @@ fn a_host_that_never_answers_costs_one_deadline_for_all_its_repositories() {
         ),
         "{output}"
     );
-    let plan = output.split("Failed:").next().unwrap_or_default();
+    let (plan, _) = output
+        .split_once("\r\nFailed\r\n")
+        .unwrap_or_else(|| panic!("no Failed section in:\n{output}"));
     assert_eq!(plan.matches("fetch failed").count(), 3, "{output}");
     let pids = pids(&ssh_log);
     assert_eq!(pids.len(), 1, "{pids:?}");

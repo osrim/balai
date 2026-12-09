@@ -27,9 +27,9 @@ pub struct Summary {
 
 pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<()> {
     let repositories_to_prune = plan.repositories_with_stale_records();
-    if let Some(question) = question(plan, repositories_to_prune.len()) {
+    if let Some(heading) = plan.remove_heading() {
         summary.asked = true;
-        if prompt.confirm(&question)? {
+        if prompt.confirm(&format!("{heading}?"))? {
             summary.confirmed = true;
             remove_landed(plan, home, prompt, summary);
             prune_records(&repositories_to_prune, summary);
@@ -205,24 +205,6 @@ fn prune_records(repositories: &[&Path], summary: &mut Summary) {
                 error,
             }),
         }
-    }
-}
-
-fn question(plan: &Plan, repositories_to_prune: usize) -> Option<String> {
-    let total: Size = plan.to_remove.iter().map(|candidate| candidate.size).sum();
-    let remove = format!(
-        "{} ({total})",
-        count(plan.to_remove.len(), "landed worktree")
-    );
-    let prune = match repositories_to_prune {
-        1 => "stale records in 1 repository".to_owned(),
-        n => format!("stale records in {n} repositories"),
-    };
-    match (plan.to_remove.is_empty(), repositories_to_prune == 0) {
-        (true, true) => None,
-        (false, true) => Some(format!("Remove {remove}?")),
-        (true, false) => Some(format!("Prune {prune}?")),
-        (false, false) => Some(format!("Remove {remove} and prune {prune}?")),
     }
 }
 
@@ -599,10 +581,11 @@ mod tests {
             ..Plan::default()
         };
 
-        assert_eq!(
-            question(&plan, plan.repositories_with_stale_records().len()).as_deref(),
-            Some("Prune stale records in 2 repositories?")
-        );
+        let mut answer = Script::new([Reply::No]);
+
+        run(&plan, Path::new("/Users/dev"), &mut answer);
+
+        assert_eq!(answer.questions, ["Prune stale records in 2 repositories?"]);
     }
 
     #[test]

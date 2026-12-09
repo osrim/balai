@@ -1,6 +1,7 @@
 use anstyle::{AnsiColor, Color, Style};
 
 pub const HEADING: Style = Style::new().bold();
+pub const REPO: Style = HEADING;
 pub const STRONG: Style = HEADING;
 pub const MUTED: Style = Style::new().dimmed();
 pub const DONE: Style = Style::new().fg_color(Some(Color::Ansi(AnsiColor::Green)));
