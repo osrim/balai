@@ -41,7 +41,10 @@ mod tests {
     #[test]
     fn the_lock_is_free_again_once_the_first_run_ends() {
         let home = tempfile::tempdir().unwrap();
-        drop(acquire(home.path()).unwrap());
+        let first = acquire(home.path()).unwrap();
+        // A parallel test forking git shares this descriptor until exec, so drop alone may not release the lock.
+        first.unlock().unwrap();
+        drop(first);
 
         assert!(acquire(home.path()).is_ok());
     }
