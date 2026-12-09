@@ -105,8 +105,8 @@ attached, so an unattended run never waits for input.
   inside another old match once, as part of it.
 - Two path targets are built in and on by default: `codex-tmp` removes
   Codex's temporary checkouts, `~/.codex/.tmp/git-*`, and `t3-logs` removes
-  the files and folders in T3 Code's logs folder, `~/.t3/userdata/logs`, each
-  after 14 days. A run plans path targets in the order of their names.
+  the log files in T3 Code's logs folder, `~/.t3/userdata/logs`, and in its
+  subfolders, which stay, each after 14 days. A run plans path targets in the order of their names.
 - Worktrees are built into the code, because their rules need git.
 - The Worktrunk trash target is built in and on by default. In each
   repository, it removes the entries that

@@ -2510,6 +2510,8 @@ fn lists_each_built_in_path_target_in_its_own_section() {
     fixture.home_file(".t3/userdata/logs/server.trace.ndjson", AN_HOUR);
     fixture.home_file(".t3/userdata/logs/provider/events.old.log", FIFTEEN_DAYS);
     fixture.home_file(".t3/userdata/logs/provider/events.new.log", AN_HOUR);
+    fixture.home_file(".t3/userdata/logs/terminals/.keep", FIFTEEN_DAYS);
+    fixture.home_file(".t3/userdata/logs/terminals/terminal_a.log", FIFTEEN_DAYS);
 
     let output = fixture
         .command(&["clean", "--dry-run"])
@@ -2524,15 +2526,16 @@ fn lists_each_built_in_path_target_in_its_own_section() {
     );
     assert!(
         stdout.contains(
-            "\n+ Remove 2 t3-logs paths  <size>\n  \
+            "\n+ Remove 3 t3-logs paths  <size>\n  \
              ~/.t3/userdata/logs/provider/events.old.log  <size>\n  \
-             ~/.t3/userdata/logs/server.trace.ndjson.1  <size>\n"
+             ~/.t3/userdata/logs/server.trace.ndjson.1  <size>\n  \
+             ~/.t3/userdata/logs/terminals/terminal_a.log  <size>\n"
         ),
         "{stdout}"
     );
     let stderr = text(&output.stderr).replace('\n', " ");
     assert!(
-        stderr.contains("Run balai clean to remove 1 codex-tmp path and remove 2 t3-logs paths."),
+        stderr.contains("Run balai clean to remove 1 codex-tmp path and remove 3 t3-logs paths."),
         "{stderr}"
     );
 }

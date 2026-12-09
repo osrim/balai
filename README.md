@@ -141,7 +141,7 @@ paths = ["~/.codex/.tmp/git-*"]
 older_than = "14d"
 
 [targets.t3-logs]
-paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
+paths = ["~/.t3/userdata/logs/*.*", "~/.t3/userdata/logs/*/*.*"]
 older_than = "14d"
 ```
 

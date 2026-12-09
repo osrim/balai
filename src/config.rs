@@ -76,7 +76,7 @@ paths = ["~/.codex/.tmp/git-*"]
 older_than = "14d"
 
 [t3-logs]
-paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
+paths = ["~/.t3/userdata/logs/*.*", "~/.t3/userdata/logs/*/*.*"]
 older_than = "14d"
 "#;
 
@@ -533,8 +533,8 @@ mod tests {
                     path_target(
                         "t3-logs",
                         &[
-                            "/Users/someone/.t3/userdata/logs/*",
-                            "/Users/someone/.t3/userdata/logs/*/*",
+                            "/Users/someone/.t3/userdata/logs/*.*",
+                            "/Users/someone/.t3/userdata/logs/*/*.*",
                         ],
                         14,
                     ),
