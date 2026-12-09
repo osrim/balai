@@ -4,17 +4,19 @@ balai cleans up what software development and AI coding agents leave on your
 Mac.
 
 > [!NOTE]
-> balai is in early development and has no release yet.
+> balai is in early development and has no release yet. Today it cleans one
+> target: git worktrees. See [Planned](#planned) for the rest.
 
 ## Features
 
 - Removes git worktrees whose work has landed in the default branch or in a
-  merged pull request.
-- Removes rebuildable artifacts, such as `node_modules`.
-- Prunes package manager caches and old container data.
-- Removes temporary files and logs that AI coding agents leave behind.
-- Runs unattended on a schedule, or interactively. A setup command lets you
-  choose the schedule and what to clean.
+  merged pull request, along with a local branch that points at the landed
+  commit.
+- Asks about every other idle worktree, one at a time. You can keep it, keep
+  the rest, open its pull request, branch, or folder, or delete it.
+- Prunes the records of worktrees whose folders are gone.
+- Shows the plan, with the size of each worktree, before it removes anything.
+  A dry run stops there.
 
 ## Safety
 
@@ -39,7 +41,94 @@ interactive mode asks you about it. Two common cases:
 
 balai requires macOS. Linux support is planned.
 
-balai will ship as a single binary through the Homebrew tap `osrim/tap`.
+balai has no release yet, so you build it from source. You need:
+
+- Rust 1.89 or newer.
+- git 2.36 or newer.
+- Optional: the [GitHub CLI](https://cli.github.com) (`gh`) 2.57 or newer,
+  logged in. Without it, balai can't see merged pull requests, and reports
+  that check as skipped.
+
+Clone the repository and install the binary:
+
+```sh
+git clone https://github.com/osrim/balai
+cd balai
+cargo install --locked --path .
+```
+
+Cargo puts `balai` in `~/.cargo/bin`. balai will later ship as a single
+binary through the Homebrew tap `osrim/tap`.
+
+## Usage
+
+Before the first run, [create the config](#config).
+
+1. See the plan. A dry run (`--dry-run`, or `-n`) removes nothing and asks
+   nothing:
+
+   ```sh
+   balai clean --dry-run
+   ```
+
+2. Run the cleanup:
+
+   ```sh
+   balai clean
+   ```
+
+   balai prints the plan, and asks once before it removes the landed
+   worktrees. Then it asks about each remaining idle worktree.
+
+To look at some repositories only, name each one with `--repo`, by its folder
+name or its path:
+
+```sh
+balai clean --repo webapp --repo ~/projects/infra
+```
+
+A folder name selects every repository with that name, under all your
+roots. To select only one of them, give its path.
+
+For the rules and the exit codes, run `balai clean --help`.
+
+## Config
+
+balai reads `~/.config/balai/config.toml`, or
+`$XDG_CONFIG_HOME/balai/config.toml` when you set `XDG_CONFIG_HOME`. balai
+doesn't create the file. A minimal config:
+
+```toml
+roots = ["~/projects"]
+```
+
+The full config, with the default values:
+
+```toml
+roots = ["~/projects"]
+
+[worktrees]
+idle_days = 3
+```
+
+- `roots` (required): the folders that hold your projects. balai looks for
+  git repositories one level below each root. Each root starts with `/` or
+  `~/`.
+- `worktrees.idle_days` (default `3`): balai looks only at worktrees whose
+  files and git state haven't changed for this many days.
+
+balai stops with an error when the config has a key it doesn't know.
+
+## Planned
+
+These targets and commands are designed and not built yet. The
+[design](docs/design.md) describes them.
+
+- Removing rebuildable artifacts, such as `node_modules`.
+- Pruning package manager caches and old container data.
+- Removing temporary files and logs that AI coding agents leave behind.
+- Unattended runs on a schedule, and a setup command that writes the config
+  and the schedule.
 
 ## balai and Mole
 
