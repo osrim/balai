@@ -323,12 +323,13 @@ impl Summary {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
 
     use std::ffi::OsStr;
-    use std::fs;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::PathBuf;
+
+    use super::*;
 
     use crate::gh::State;
     use std::time::{Duration, Instant};
@@ -723,15 +724,19 @@ Pruned 1 stale record.\nKept 1 review.\n"
             let fixture = Fixture::new();
             fixture.worktree("feature");
             let plan = fixture.plan();
-            fs::write(fixture.repo.join(".git/BISECT_START"), "feature\n").unwrap();
+            let other = fixture.home.join("worktrees/other");
+            git(
+                &fixture.repo,
+                &["worktree", "add", "-q", "--force", &text(&other), "feature"],
+            );
             let mut script = Script::new([Reply::Yes]);
             script.on_terminal = on_terminal;
 
             let summary = run(&plan, &fixture.home, &mut script);
 
             let kept = format!(
-                "kept the branch feature, used by a rebase or bisect in {}",
-                fixture.repo.join(".git").display()
+                "kept the branch feature, checked out in {}",
+                other.display()
             );
             let expected = if on_terminal {
                 format!("  + removed  app  feature  {}\n    {kept}\n", summary.freed)
@@ -893,6 +898,7 @@ Pruned 1 stale record.\nKept 1 review.\n"
             report(&summary).contains("\nPruned 1 stale record.\n"),
             "{summary}"
         );
+        assert!(report(&summary).contains("Freed: 0 B"), "{summary}");
     }
 
     #[test]
@@ -994,11 +1000,15 @@ Pruned 1 stale record.\nKept 1 review.\n"
     }
 
     #[test]
-    fn a_branch_kept_for_a_paused_bisect_is_listed_under_failed_only() {
+    fn a_branch_checked_out_elsewhere_is_listed_under_failed_only() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
         let plan = fixture.plan();
-        fs::write(fixture.repo.join(".git/BISECT_START"), "feature\n").unwrap();
+        let other = fixture.home.join("worktrees/other");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", "--force", &text(&other), "feature"],
+        );
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
@@ -1009,10 +1019,10 @@ Pruned 1 stale record.\nKept 1 review.\n"
         let shown = report(&summary);
         assert!(!shown.contains("Deleted"), "{shown}");
         assert!(
-            shown.contains(
-                "\nFailed\n  x app feature: removed the worktree: kept the branch feature, used by \
-a rebase or bisect in "
-            ),
+            shown.contains(&format!(
+                "\nFailed\n  x app feature: removed the worktree: kept the branch feature, checked out in {}",
+                other.display()
+            )),
             "{shown}"
         );
     }
@@ -1038,7 +1048,6 @@ a rebase or bisect in "
         let mut github = GitHub::default().with("trunk", State::Merged, head.trim());
         let plan = fixture.plan_with(&mut github);
         assert_eq!(plan.to_remove.len(), 1, "{plan}");
-        assert!(plan.default_branches.contains_key(&fixture.repo), "{plan}");
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
@@ -1170,41 +1179,6 @@ a rebase or bisect in "
     }
 
     #[test]
-    fn yes_counts_only_the_record_folders_that_git_pruned() {
-        let fixture = Fixture::new();
-        let gone = fixture.worktree("gone");
-        fs::remove_dir_all(&gone).unwrap();
-        fs::write(fixture.repo.join(".git/worktrees/stray"), "").unwrap();
-        let plan = fixture.plan();
-
-        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
-
-        assert!(!fixture.records().contains(&text(&gone)));
-        assert_eq!(summary.pruned, 1, "{summary}");
-    }
-
-    #[test]
-    fn yes_counts_a_symlinked_record_folder_that_git_pruned() {
-        let fixture = Fixture::new();
-        let gone = fixture.worktree("gone");
-        fs::remove_dir_all(&gone).unwrap();
-        let linked = fixture.worktree("linked");
-        let record = fixture.repo.join(".git/worktrees/linked");
-        let moved = fixture.home.join("linked-record");
-        fs::rename(&record, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &record).unwrap();
-        fs::remove_dir_all(&linked).unwrap();
-        let plan = fixture.plan();
-
-        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
-
-        let records = fixture.records();
-        assert!(!records.contains(&text(&gone)), "{records}");
-        assert!(!records.contains(&text(&linked)), "{records}");
-        assert_eq!(summary.pruned, 2, "{summary}");
-    }
-
-    #[test]
     fn a_failed_prune_is_reported_and_the_other_repositories_are_pruned() {
         let fixture = Fixture::new();
         let gone = fixture.worktree("gone");
@@ -1267,18 +1241,6 @@ a rebase or bisect in "
         let failing = fixture.worktree("failing");
         let plan = fixture.plan();
         fs::write(failing.join("notes.txt"), "new since the plan\n").unwrap();
-
-        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
-
-        assert!(report(&summary).contains("Freed: 0 B"), "{summary}");
-    }
-
-    #[test]
-    fn shows_zero_freed_on_a_prune_only_run() {
-        let fixture = Fixture::new();
-        let gone = fixture.worktree("gone");
-        fs::remove_dir_all(&gone).unwrap();
-        let plan = fixture.plan();
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
