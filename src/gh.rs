@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io::ErrorKind;
 use std::process::Command;
 
@@ -18,6 +19,16 @@ pub struct PullRequest {
     pub state: State,
     pub head: String,
     pub url: String,
+}
+
+impl fmt::Display for State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            State::Closed => "closed",
+            State::Open => "open",
+            State::Merged => "merged",
+        })
+    }
 }
 
 pub fn unavailable_reason() -> Option<&'static str> {

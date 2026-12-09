@@ -28,6 +28,8 @@ pub struct Review {
     pub candidate: Candidate,
     pub reasons: Vec<&'static str>,
     pub pull_request: Option<PullRequest>,
+    pub default_branch: Option<String>,
+    pub github_repository: Option<String>,
 }
 
 #[derive(Debug)]

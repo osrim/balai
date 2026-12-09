@@ -192,6 +192,11 @@ fn plan_repository(
                 candidate: candidate(repo, entry),
                 reasons,
                 pull_request,
+                default_branch: default_branch.clone().ok(),
+                github_repository: match &origin {
+                    Origin::GitHub(repository) => Some(repository.clone()),
+                    Origin::Missing | Origin::NotGitHub => None,
+                },
             }),
             Err(error) => plan.failures.push(Failure {
                 path: entry.path,
