@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::gh::PullRequest;
 use crate::size::Size;
@@ -50,6 +50,18 @@ pub struct StaleRecord {
 pub struct Failure {
     pub path: PathBuf,
     pub error: anyhow::Error,
+}
+
+impl Plan {
+    pub fn repositories_with_stale_records(&self) -> Vec<&Path> {
+        let mut repositories: Vec<&Path> = Vec::new();
+        for record in &self.records_to_prune {
+            if !repositories.contains(&record.repo.as_path()) {
+                repositories.push(&record.repo);
+            }
+        }
+        repositories
+    }
 }
 
 impl fmt::Display for Plan {

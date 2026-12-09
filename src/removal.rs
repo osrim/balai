@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
@@ -27,12 +26,13 @@ pub struct Summary {
 }
 
 pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<()> {
-    if let Some(question) = question(plan) {
+    let repositories_to_prune = plan.repositories_with_stale_records();
+    if let Some(question) = question(plan, repositories_to_prune.len()) {
         summary.asked = true;
         if prompt.confirm(&question)? {
             summary.confirmed = true;
             remove_landed(plan, home, summary);
-            prune_records(plan, summary);
+            prune_records(&repositories_to_prune, summary);
         }
     }
     Ok(())
@@ -53,39 +53,29 @@ fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
     }
 }
 
-fn prune_records(plan: &Plan, summary: &mut Summary) {
-    let repos: BTreeSet<&Path> = plan
-        .records_to_prune
-        .iter()
-        .map(|record| record.repo.as_path())
-        .collect();
-    for repo in repos {
-        let remaining = git::output(git::at(repo).args(["worktree", "prune"]))
-            .and_then(|_| worktrees::recorded_paths(repo));
-        match remaining {
-            Ok(remaining) => {
-                summary.pruned += plan
-                    .records_to_prune
-                    .iter()
-                    .filter(|record| record.repo == repo && !remaining.contains(&record.path))
-                    .count();
-            }
+fn prune_records(repositories: &[&Path], summary: &mut Summary) {
+    for repo in repositories {
+        match worktrees::prune_records(repo) {
+            Ok(pruned) => summary.pruned += pruned,
             Err(error) => summary.failures.push(Failure {
-                path: repo.to_owned(),
+                path: repo.to_path_buf(),
                 error,
             }),
         }
     }
 }
 
-fn question(plan: &Plan) -> Option<String> {
+fn question(plan: &Plan, repositories_to_prune: usize) -> Option<String> {
     let total: Size = plan.to_remove.iter().map(|candidate| candidate.size).sum();
     let remove = format!(
         "{} ({total})",
         count(plan.to_remove.len(), "landed worktree")
     );
-    let prune = count(plan.records_to_prune.len(), "worktree record");
-    match (plan.to_remove.is_empty(), plan.records_to_prune.is_empty()) {
+    let prune = match repositories_to_prune {
+        1 => "stale records in 1 repository".to_owned(),
+        n => format!("stale records in {n} repositories"),
+    };
+    match (plan.to_remove.is_empty(), repositories_to_prune == 0) {
         (true, true) => None,
         (false, true) => Some(format!("Remove {remove}?")),
         (true, false) => Some(format!("Prune {prune}?")),
@@ -163,11 +153,7 @@ fn paused_operation_using(repo: &Path, reference: &[u8], branch: &[u8]) -> Resul
 }
 
 fn admin_dirs(repo: &Path) -> Result<Vec<PathBuf>> {
-    let common_dir = worktrees::path_from_line(&git::output(git::at(repo).args([
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-common-dir",
-    ]))?);
+    let common_dir = worktrees::common_dir(repo)?;
     let mut admin_dirs = vec![common_dir.clone()];
     match fs::read_dir(common_dir.join("worktrees")) {
         Ok(entries) => {
@@ -292,6 +278,7 @@ impl fmt::Display for Summary {
 mod tests {
     use super::*;
 
+    use crate::plan::StaleRecord;
     use crate::test_support::{
         Fixture, Reply, SUBMODULE, Script, commit, git, git_command, init_submodules, text,
     };
@@ -349,7 +336,31 @@ mod tests {
         let question = &answer.questions[0];
         assert!(question.contains("2 landed worktrees"), "{question}");
         assert!(question.contains(" kB"), "{question}");
-        assert!(question.contains("1 worktree record"), "{question}");
+        assert!(
+            question.ends_with(" and prune stale records in 1 repository?"),
+            "{question}"
+        );
+    }
+
+    #[test]
+    fn the_question_counts_the_repositories_whose_stale_records_git_prunes() {
+        let record = |repo: &str, path: &str| StaleRecord {
+            repo: PathBuf::from(repo),
+            path: PathBuf::from(path),
+        };
+        let plan = Plan {
+            records_to_prune: vec![
+                record("/projects/app", "/worktrees/one"),
+                record("/projects/lib", "/worktrees/two"),
+                record("/projects/app", "/worktrees/three"),
+            ],
+            ..Plan::default()
+        };
+
+        assert_eq!(
+            question(&plan, plan.repositories_with_stale_records().len()).as_deref(),
+            Some("Prune stale records in 2 repositories?")
+        );
     }
 
     #[test]
@@ -640,7 +651,47 @@ mod tests {
     }
 
     #[test]
-    fn counts_only_the_records_git_pruned() {
+    fn yes_prunes_and_counts_a_record_that_went_stale_after_the_plan() {
+        let fixture = Fixture::new();
+        let planned = fixture.worktree("planned");
+        fs::remove_dir_all(&planned).unwrap();
+        let plan = fixture.plan();
+        let later = fixture.worktree("later");
+        fs::remove_dir_all(&later).unwrap();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        let records = fixture.records();
+        assert!(!records.contains(&text(&planned)), "{records}");
+        assert!(!records.contains(&text(&later)), "{records}");
+        assert_eq!(summary.pruned, 2, "{summary}");
+    }
+
+    #[test]
+    fn a_failed_prune_is_reported_and_the_other_repositories_are_pruned() {
+        let fixture = Fixture::new();
+        let gone = fixture.worktree("gone");
+        fs::remove_dir_all(&gone).unwrap();
+        let mut plan = fixture.plan();
+        let missing = fixture.home.join("projects/missing");
+        plan.records_to_prune.insert(
+            0,
+            StaleRecord {
+                repo: missing.clone(),
+                path: fixture.home.join("worktrees/elsewhere"),
+            },
+        );
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!fixture.records().contains(&text(&gone)));
+        assert_eq!(summary.pruned, 1, "{summary}");
+        assert_eq!(summary.failures.len(), 1, "{summary}");
+        assert_eq!(summary.failures[0].path, missing);
+    }
+
+    #[test]
+    fn counts_zero_for_a_planned_record_whose_folder_came_back() {
         let fixture = Fixture::new();
         let back = fixture.worktree("back");
         let away = fixture.home.join("away");
