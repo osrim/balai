@@ -18,9 +18,16 @@ pub fn fetched_default_branch(repo: &Path) -> Result<Option<String>> {
     let Some(branch) = remote_default_branch(repo)? else {
         return Ok(None);
     };
-    git::output(git::at(repo).args(["fetch", REMOTE, &branch]))
+    let tracking = format!("refs/remotes/{REMOTE}/{branch}");
+    let refspec = format!("+refs/heads/{branch}:{tracking}");
+    git::output(git::at(repo).args(["fetch", REMOTE, &refspec]))
         .with_context(|| format!("can't fetch {branch} from {REMOTE}"))?;
-    Ok(Some(format!("refs/remotes/{REMOTE}/{branch}")))
+    Ok(Some(tracking))
+}
+
+pub fn has_commits(worktree: &Path) -> Result<bool> {
+    let commit = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
+    Ok(commit.is_some())
 }
 
 pub fn head_is_in(worktree: &Path, reference: &str) -> Result<bool> {

@@ -116,7 +116,6 @@ esac\n",
 
     fn worktree(&self, repo: &Path, name: &str) -> PathBuf {
         let path = self.root.join("worktrees").join(name);
-        git(repo, &["worktree", "add", "-q", "-b", name]).arg(&path);
         run(git(repo, &["worktree", "add", "-q", "-b", name]).arg(&path));
         path
     }
@@ -127,16 +126,20 @@ esac\n",
         path
     }
 
-    fn dry_run(&self) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_balai"))
+    fn dry_run_command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_balai"));
+        command
             .args(["clean", "--dry-run"])
             .env("HOME", self.root.join("home"))
             .env("PATH", self.root.join("bin"))
             .env("GIT_SSH_COMMAND", self.root.join("bin/ssh"))
             .env("GIT_SSH_VARIANT", "simple")
-            .env_remove("XDG_CONFIG_HOME")
-            .output()
-            .expect("balai runs")
+            .env_remove("XDG_CONFIG_HOME");
+        command
+    }
+
+    fn dry_run(&self) -> Output {
+        self.dry_run_command().output().expect("balai runs")
     }
 
     fn listing(&self) -> String {
@@ -221,9 +224,13 @@ fn git_dir(worktree: &Path) -> PathBuf {
 
 fn age_worktree(worktree: &Path) {
     age_files_in(worktree);
+    age(worktree);
     let git_dir = git_dir(worktree);
     for name in ["HEAD", "index", "logs/HEAD"] {
-        age(&git_dir.join(name));
+        let path = git_dir.join(name);
+        if path.exists() {
+            age(&path);
+        }
     }
 }
 
@@ -235,16 +242,13 @@ fn age_files_in(dir: &Path) {
         }
         if path.is_dir() {
             age_files_in(&path);
-        } else {
-            age(&path);
         }
+        age(&path);
     }
 }
 
 fn age(path: &Path) {
-    File::options()
-        .write(true)
-        .open(path)
+    File::open(path)
         .expect("open to age")
         .set_modified(SystemTime::now() - TEN_DAYS)
         .expect("set modified");
@@ -558,6 +562,10 @@ fn reviews_a_worktree_that_is_not_in_the_default_branch() {
 fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
+    run(&mut git(
+        &repo,
+        &["config", "status.showUntrackedFiles", "no"],
+    ));
     let changed = fixture.worktree(&repo, "changed");
     fs::write(changed.join("README.md"), "changed\n").expect("change file");
     age_worktree(&changed);
@@ -576,6 +584,43 @@ fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
         line_for(review, &untracked).contains("has changes"),
         "{listing}"
     );
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+}
+
+#[test]
+fn reviews_a_landed_worktree_with_a_dirty_submodule_despite_ignore_config() {
+    let fixture = Fixture::new();
+    let vendor = fixture.root.join("upstream/vendor");
+    init_repo(&vendor);
+    let repo = fixture.repo("app");
+    run(git(
+        &repo,
+        &["-c", "protocol.file.allow=always", "submodule", "add", "-q"],
+    )
+    .arg(&vendor)
+    .arg("vendor"));
+    run(&mut git(&repo, &["commit", "-q", "-m", "add vendor"]));
+    run(&mut git(&repo, &["config", "diff.ignoreSubmodules", "all"]));
+    let worktree = fixture.worktree(&repo, "feature");
+    run(&mut git(
+        &worktree,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    ));
+    fs::write(worktree.join("vendor/README.md"), "changed\n").expect("change submodule");
+    age_worktree(&worktree);
+    age(&worktree.join("vendor"));
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("has changes"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
 }
 
@@ -657,6 +702,30 @@ fn fetches_the_default_branch_before_the_check() {
 }
 
 #[test]
+fn fetches_the_default_branch_when_the_fetch_refspec_tracks_another_branch() {
+    let fixture = Fixture::new();
+    let (upstream, repo) = fixture.cloned_repo("app", "main");
+    run(&mut git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/other:refs/remotes/origin/other",
+        ],
+    ));
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    run(&mut git(
+        &upstream,
+        &["commit", "-q", "--amend", "-m", "rewritten"],
+    ));
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("not in the default branch"), "{listing}");
+}
+
+#[test]
 fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
     let fixture = Fixture::new();
     let (upstream, repo) = fixture.cloned_repo("app", "main");
@@ -670,6 +739,24 @@ fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
     let listing = fixture.listing();
 
     line_for(section(&listing, "Review"), &worktree);
+}
+
+#[test]
+fn reviews_a_worktree_without_commits() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.root.join("worktrees/orphan");
+    run(git(
+        &repo,
+        &["worktree", "add", "-q", "--orphan", "-b", "orphan"],
+    )
+    .arg(&worktree));
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("no commits"), "{listing}");
 }
 
 #[test]
@@ -975,4 +1062,170 @@ fn keeps_the_fetch_failure_beside_an_open_pull_request() {
     let line = line_for(section(&listing, "Review"), &worktree);
     assert!(line.contains("fetch failed"), "{listing}");
     assert!(line.contains("pull request open"), "{listing}");
+}
+
+#[test]
+fn leaves_out_a_worktree_with_a_deleted_tracked_file() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fs::remove_file(worktree.join("README.md")).expect("delete tracked file");
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn leaves_out_a_worktree_with_a_renamed_tracked_file() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fs::rename(worktree.join("README.md"), worktree.join("OLD.md")).expect("rename");
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktree(&repo, "feature");
+    fs::create_dir(worktree.join("dir")).expect("dir");
+    fs::write(worktree.join("dir/file"), "a\n").expect("tracked file");
+    run(&mut git(&worktree, &["add", "dir"]));
+    run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
+    age_worktree(&worktree);
+    fs::remove_dir_all(worktree.join("dir")).expect("remove dir");
+    fs::write(worktree.join("dir"), "now a file\n").expect("file in its place");
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn reports_a_broken_checkout_lists_the_others_and_exits_1() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    let broken = fixture.projects().join("broken");
+    fs::create_dir(&broken).expect("broken dir");
+    fs::write(
+        broken.join(".git"),
+        "gitdir: /nowhere/.git/worktrees/broken\n",
+    )
+    .expect(".git file");
+
+    let output = fixture.dry_run();
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains(&worktree.display().to_string()), "{stdout}");
+    let failed = stdout
+        .split("Failed")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no failed section in:\n{stdout}"));
+    assert!(failed.contains(&broken.display().to_string()), "{stdout}");
+}
+
+#[test]
+fn ignores_a_root_that_is_itself_a_checkout() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fixture.write_config(&format!("roots = [{repo:?}]\n"));
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn reports_missing_git_as_a_skipped_check() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "feature");
+    let empty_path = fixture.root.join("empty-path");
+    fs::create_dir(&empty_path).expect("empty PATH dir");
+
+    let output = fixture
+        .dry_run_command()
+        .env("PATH", &empty_path)
+        .output()
+        .expect("balai runs");
+
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    let skipped = stdout
+        .split("Skipped checks")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no skipped checks section in:\n{stdout}"));
+    assert!(skipped.contains("git"), "{stdout}");
+}
+
+#[test]
+fn leaves_out_a_worktree_whose_tracked_folder_was_deleted() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktree(&repo, "feature");
+    fs::create_dir_all(worktree.join("dir/sub")).expect("dirs");
+    fs::write(worktree.join("dir/sub/file"), "a\n").expect("tracked file");
+    run(&mut git(&worktree, &["add", "dir"]));
+    run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
+    age_worktree(&worktree);
+    fs::remove_dir_all(worktree.join("dir/sub")).expect("remove sub");
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktree(&repo, "feature");
+    fs::remove_file(worktree.join("README.md")).expect("delete tracked file");
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    assert!(
+        listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn ignores_a_root_that_is_a_checkout_with_an_upper_case_git_folder() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fs::rename(repo.join(".git"), repo.join(".GIT")).expect("rename .git");
+    fixture.write_config(&format!("roots = [{repo:?}]\n"));
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
 }
