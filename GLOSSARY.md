@@ -49,6 +49,10 @@ A worktree is idle when neither its files nor its git state changed within its
 idle period.
 _Avoid_: inactive, stale
 
+**Stale record**:
+A repository's record of a worktree whose folder is gone. `git worktree prune`
+removes every stale record of a repository at once, and keeps the locked ones.
+
 ### Runs
 
 **Interactive run**:
