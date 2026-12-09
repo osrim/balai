@@ -1028,7 +1028,6 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
         );
     }
 
-    /// Two landed worktrees and three reviews.
     fn landed_and_three_reviews(fixture: &Fixture) -> Plan {
         fixture.worktree("landed-one");
         fixture.worktree("landed-two");
