@@ -881,6 +881,20 @@ fn checks_the_gh_login_once_per_run_and_reports_it() {
 }
 
 #[test]
+fn reports_a_gh_too_old_for_the_active_account_check() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    idle_worktree_ahead(&fixture, &repo, "feature");
+    fixture.write_script("gh", "echo 'unknown flag: --active' >&2\nexit 1\n");
+
+    let listing = fixture.listing();
+
+    let checks = section(&listing, "Skipped checks");
+    assert!(checks.contains("gh is older than 2.57"), "{listing}");
+    assert!(!checks.contains("logged in"), "{listing}");
+}
+
+#[test]
 fn reports_a_remote_that_is_not_github_as_a_skipped_check() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
