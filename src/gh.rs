@@ -7,7 +7,7 @@ pub const HOST: &str = "github.com";
 const PULL_REQUEST_LIMIT: &str = "1000";
 const PULL_REQUEST_FIELDS: &str = ".[] | [.state, .headRefOid, .url] | @tsv";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Closed,
     Open,

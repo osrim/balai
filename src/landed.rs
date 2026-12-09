@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::gh::{self, PullRequest};
+use crate::gh::{self, PullRequest, State};
 use crate::git;
 
 const REMOTE: &str = "origin";
@@ -55,7 +55,6 @@ pub struct PullRequestRule {
 }
 
 impl PullRequestRule {
-    /// The pull request whose head commit is the worktree's HEAD, preferring merged, then open.
     pub fn pull_request(
         &mut self,
         worktree: &Path,
@@ -79,7 +78,7 @@ impl PullRequestRule {
         Ok(gh::pull_requests(repository, &branch)?
             .into_iter()
             .filter(|pull_request| pull_request.head == head)
-            .max_by_key(|pull_request| pull_request.state))
+            .max_by_key(|pull_request| precedence(pull_request.state)))
     }
 
     pub fn skipped_checks(&self) -> impl Iterator<Item = String> {
@@ -92,6 +91,14 @@ impl PullRequestRule {
     fn skip(&mut self, reason: &'static str) -> Option<PullRequest> {
         *self.skipped.entry(reason).or_default() += 1;
         None
+    }
+}
+
+fn precedence(state: State) -> u8 {
+    match state {
+        State::Merged => 2,
+        State::Open => 1,
+        State::Closed => 0,
     }
 }
 
