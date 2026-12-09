@@ -28,25 +28,22 @@ impl fmt::Display for Hinted {
 
 impl std::error::Error for Hinted {}
 
-/// An error as balai prints it on stderr: `error:`, its causes, then any `hint:`.
+/// An error as balai prints it on stderr: `error:` and the message, its causes, then any `hint:`.
 pub struct Report<'a>(pub &'a anyhow::Error);
 
 impl Render for Report<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let fail = decision.style(style::FAIL);
-        writeln!(f, "{fail}error:{fail:#} {}", self.0)?;
+        let message = self.0.to_string();
+        let (first, rest) = message.split_once('\n').unwrap_or((&message, ""));
+        writeln!(f, "{fail}error:{fail:#} {first}")?;
+        write_indented(f, rest)?;
         let mut causes = self.0.chain().skip(1).peekable();
         if causes.peek().is_some() {
             writeln!(f, "Caused by:")?;
         }
         for cause in causes {
-            for line in cause.to_string().lines() {
-                if line.is_empty() {
-                    writeln!(f)?;
-                } else {
-                    writeln!(f, "  {line}")?;
-                }
-            }
+            write_indented(f, &cause.to_string())?;
         }
         if let Some(hinted) = self
             .0
@@ -58,6 +55,17 @@ impl Render for Report<'_> {
         }
         Ok(())
     }
+}
+
+fn write_indented(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    for line in text.lines() {
+        if line.is_empty() {
+            writeln!(f)?;
+        } else {
+            writeln!(f, "  {line}")?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -81,20 +89,39 @@ mod tests {
 
     #[test]
     fn causes_follow_under_caused_by_indented_two() {
-        let error = anyhow!("TOML parse error at line 1\n  |\n1 | x\n\nunknown field\n")
-            .context("can't parse")
-            .context("invalid config at ~/.config/balai/config.toml");
+        let error = anyhow!("first\n  nested\n\nlast\n")
+            .context("can't open the lock file ~/.local/state/balai/lock")
+            .context("can't start");
 
         assert_eq!(
             plain(&error),
-            "error: invalid config at ~/.config/balai/config.toml\n\
+            "error: can't start\n\
              Caused by:\n  \
-             can't parse\n  \
+             can't open the lock file ~/.local/state/balai/lock\n  \
+             first\n    \
+             nested\n\
+             \n  \
+             last\n"
+        );
+    }
+
+    #[test]
+    fn the_message_continues_indented_two_under_the_error_label() {
+        let error = anyhow!(Hinted::new(
+            "invalid config at ~/.config/balai/config.toml\n\
+             TOML parse error at line 1\n  |\n1 | x\n\nunknown field\n",
+            "fix the line shown",
+        ));
+
+        assert_eq!(
+            plain(&error),
+            "error: invalid config at ~/.config/balai/config.toml\n  \
              TOML parse error at line 1\n    \
              |\n  \
              1 | x\n\
              \n  \
-             unknown field\n"
+             unknown field\n\
+             hint: fix the line shown\n"
         );
     }
 
