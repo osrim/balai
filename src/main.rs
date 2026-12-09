@@ -13,6 +13,7 @@ mod plan;
 mod pool;
 mod progress;
 mod prompt;
+mod question;
 mod removal;
 mod review;
 mod safety;
@@ -30,7 +31,6 @@ mod test_support;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
-use std::iter;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
@@ -38,12 +38,12 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, bail};
 use cli::{CleanArgs, Command};
 use config::Config;
+use console::{Key, Term};
 use error::{Hinted, Report};
-use inquire::InquireError;
-use inquire::ui::{Attributes, Color, ErrorMessageRenderConfig, RenderConfig, StyleSheet, Styled};
 use plan::{DryRunFooter, Listing, Plan};
 use progress::{Phase, Progress};
 use prompt::{Choice, Interrupted, Launch, Prompt};
+use question::{Field, List, Pressed, YesNo};
 use removal::Summary;
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
@@ -215,8 +215,6 @@ fn exit_code(succeeded: bool) -> ExitCode {
     }
 }
 
-const LIST_KEYS: &str = "up/down to move, enter to choose, esc to keep, ctrl-c to stop";
-
 struct Terminal<'a> {
     screen: &'a mut Screen,
     env: &'a term::Env,
@@ -250,43 +248,41 @@ impl Prompt for Terminal<'_> {
     }
 
     fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
-        let decision = self.open_frame(&[
-            format!("? {question} (y/N) "),
-            format!("x {}", inquire::Confirm::DEFAULT_ERROR_MESSAGE),
-        ])?;
-        let answer = inquire::Confirm::new(question)
-            .with_default(false)
-            .with_formatter(&|yes| if yes { "yes" } else { "no" }.to_owned())
-            .with_render_config(render_config(decision, "no"))
-            .prompt_skippable();
-        Ok(self.close_frame(question, answer)?.unwrap_or(false))
+        self.ask(question, YesNo::default())
     }
 
     fn choose(&mut self, question: &str, choices: &[Choice]) -> anyhow::Result<Choice> {
-        let lines: Vec<String> = iter::once(format!("? {question} "))
-            .chain(choices.iter().map(|choice| format!("> {choice}")))
-            .chain(iter::once(format!("[{LIST_KEYS}]")))
-            .collect();
-        let decision = self.open_frame(&lines)?;
-        let keep = choices
-            .iter()
-            .position(|choice| *choice == Choice::Keep)
-            .unwrap_or_default();
-        let muted = decision.style(style::MUTED);
-        let keys = format!("{muted}{LIST_KEYS}{muted:#}");
-        let answer = inquire::Select::new(question, choices.to_vec())
-            .without_filtering()
-            .with_starting_cursor(keep)
-            .with_help_message(&keys)
-            .with_render_config(render_config(decision, "Keep it"))
-            .prompt_skippable();
-        Ok(self.close_frame(question, answer)?.unwrap_or(Choice::Keep))
+        self.ask(question, List::new(choices))
     }
 }
 
 impl Terminal<'_> {
+    /// Redraws the question after each key until one answers it, then leaves the answered line.
+    fn ask<F: Field>(&mut self, question: &str, mut field: F) -> anyhow::Result<F::Answer> {
+        let decision = self.screen.decisions().1;
+        self.open_frame(&field.lines(question, self.width(), Decision::PLAIN))?;
+        let answer = loop {
+            self.draw(&field.lines(question, self.width(), decision))?;
+            match field.press(&read_key()?) {
+                Pressed::Waiting => {}
+                Pressed::Answered(answer) => break Some(answer),
+                Pressed::Stopped => break None,
+            }
+        };
+        let label = answer
+            .as_ref()
+            .map_or_else(|| "stopped".to_owned(), F::label);
+        let lines = question::answered(question, &label, self.width(), decision);
+        let err = self.screen.err()?;
+        write!(err, "{RESTORE_CURSOR}{ERASE_BELOW}")?;
+        for line in lines {
+            writeln!(err, "{line}")?;
+        }
+        answer.ok_or_else(|| Interrupted.into())
+    }
+
     // Reserve room below the prompt so a redraw can grow without moving the saved cursor.
-    fn open_frame(&mut self, lines: &[String]) -> anyhow::Result<Decision> {
+    fn open_frame(&mut self, lines: &[String]) -> anyhow::Result<()> {
         termios::tcflush(io::stdin(), QueueSelector::IFlush)
             .context("can't discard the keys typed before the question")?;
         let columns = termios::tcgetwinsize(io::stderr()).map_or(0, |size| size.ws_col);
@@ -297,32 +293,23 @@ impl Terminal<'_> {
         }
         write!(err, "{SAVE_CURSOR}")?;
         err.flush()?;
-        let decision = self.screen.decisions().1;
-        console::set_colors_enabled(decision.colour);
-        Ok(decision)
+        Ok(())
     }
 
-    /// After Ctrl-C, replaces what the prompt left on screen with its question and `stopped`.
-    fn close_frame<T>(
-        &mut self,
-        question: &str,
-        answer: Result<T, InquireError>,
-    ) -> anyhow::Result<T> {
-        match answer {
-            Err(InquireError::OperationInterrupted) => {
-                let strong = self.screen.decisions().1.style(style::STRONG);
-                let stopped = format!("? {question} {strong}stopped{strong:#}");
-                let lines = display::wrap_hanging(&stopped, self.width(), 2);
-                let err = self.screen.err()?;
-                write!(err, "{RESTORE_CURSOR}{ERASE_BELOW}")?;
-                for line in lines {
-                    writeln!(err, "{line}")?;
-                }
-                Err(Interrupted.into())
-            }
-            answer => Ok(answer?),
-        }
+    fn draw(&mut self, lines: &[String]) -> anyhow::Result<()> {
+        let err = self.screen.err()?;
+        write!(err, "{RESTORE_CURSOR}{ERASE_BELOW}{}", lines.join("\n"))?;
+        err.flush()?;
+        Ok(())
     }
+}
+
+fn read_key() -> anyhow::Result<Key> {
+    let term = Term::stderr();
+    if !term.is_term() {
+        bail!("can't read a key: stderr is not a terminal");
+    }
+    term.read_key_raw().context("can't read a key")
 }
 
 const SAVE_CURSOR: &str = "\x1b7";
@@ -341,30 +328,10 @@ fn frame_rows(lines: &[String], columns: u16) -> usize {
         .sum()
 }
 
-fn render_config(decision: Decision, escaped: &'static str) -> RenderConfig<'static> {
-    let fail_mark = decision.glyph(style::FAIL_MARK);
-    let plain = RenderConfig::empty()
-        .with_canceled_prompt_indicator(Styled::new(escaped))
-        .with_error_message(ErrorMessageRenderConfig::empty().with_prefix(Styled::new(fail_mark)));
-    if !decision.colour {
-        return plain;
-    }
-    let bold = StyleSheet::new().with_attr(Attributes::BOLD);
-    plain
-        .with_answer(bold)
-        .with_canceled_prompt_indicator(Styled::new(escaped).with_style_sheet(bold))
-        .with_highlighted_option_prefix(Styled::new(">").with_style_sheet(bold))
-        .with_selected_option(Some(bold))
-        .with_error_message(
-            ErrorMessageRenderConfig::empty()
-                .with_prefix(Styled::new(fail_mark).with_fg(Color::DarkRed)),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{STYLED, assert_error_screen};
+    use crate::test_support::assert_error_screen;
 
     fn lines(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|&text| text.to_owned()).collect()
@@ -419,9 +386,7 @@ mod tests {
 
     #[test]
     fn a_frame_counts_the_rows_of_a_wrapped_line() {
-        let help = format!("[{LIST_KEYS}]");
-
-        assert_eq!(frame_rows(&lines(&[&help]), 60), 2);
+        assert_eq!(frame_rows(&lines(&[question::LIST_KEYS]), 60), 2);
         assert_eq!(frame_rows(&lines(&[&"x".repeat(120)]), 60), 2);
         assert_eq!(frame_rows(&lines(&[&"x".repeat(121)]), 60), 3);
     }
@@ -429,36 +394,5 @@ mod tests {
     #[test]
     fn a_frame_assumes_80_columns_when_the_width_is_unknown() {
         assert_eq!(frame_rows(&lines(&[&"x".repeat(81)]), 0), 2);
-    }
-
-    #[test]
-    fn colour_off_gives_prompts_no_style() {
-        let config = render_config(Decision::PLAIN, "no");
-
-        assert_eq!(config.answer, StyleSheet::empty());
-        assert_eq!(config.canceled_prompt_indicator, Styled::new("no"));
-    }
-
-    #[test]
-    fn colour_on_makes_answers_bold() {
-        let bold = StyleSheet::new().with_attr(Attributes::BOLD);
-        let config = render_config(STYLED, "Keep it");
-
-        assert_eq!(config.answer, bold);
-        assert_eq!(
-            config.canceled_prompt_indicator,
-            Styled::new("Keep it").with_style_sheet(bold)
-        );
-        assert_eq!(config.prompt_prefix, Styled::new("?"));
-        assert_eq!(config.answered_prompt_prefix, Styled::new("?"));
-    }
-
-    #[test]
-    fn the_error_mark_follows_the_glyph_decision() {
-        let ascii = render_config(Decision::PLAIN, "no").error_message.prefix;
-        let unicode = render_config(STYLED, "no").error_message.prefix;
-
-        assert_eq!(ascii.content, "x");
-        assert_eq!(unicode.content, "✗");
     }
 }

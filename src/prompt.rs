@@ -79,6 +79,20 @@ impl Launch for System {
     }
 }
 
+impl Choice {
+    /// The key that moves a list to this choice: lowercase, as a split arrow key arrives as `[` and `A` to `D`.
+    pub fn letter(self) -> char {
+        match self {
+            Choice::Keep => 'k',
+            Choice::KeepWithNext(_) => 'a',
+            Choice::OpenPullRequest => 'p',
+            Choice::OpenBranch => 'b',
+            Choice::OpenFolder => 'f',
+            Choice::Delete => 'd',
+        }
+    }
+}
+
 impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
