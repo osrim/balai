@@ -1754,6 +1754,39 @@ fn reads_git_state_from_the_git_dir_the_environment_sets() {
     assert!(!stdout.contains(&fixture.shown(&worktree)), "{stdout}");
 }
 
+#[test]
+fn plans_the_branch_a_worktree_head_names_when_the_environment_sets_git_dir() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    run(&mut git(&repo, &["branch", "target"]));
+    run(&mut git(
+        &repo,
+        &["symbolic-ref", "refs/heads/feature", "refs/heads/target"],
+    ));
+    let worktree = fixture.worktrees().join("feature");
+    run(git(&repo, &["worktree", "add", "-q"])
+        .arg(&worktree)
+        .arg("feature"));
+    age_worktree(&worktree);
+    age_worktree(&repo);
+
+    let output = fixture
+        .dry_run_command()
+        .env("GIT_DIR", repo.join(".git"))
+        .output()
+        .expect("balai runs");
+
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let shown = fixture.shown(&worktree);
+    let path_line = lines
+        .iter()
+        .position(|line| line.ends_with(&shown))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(lines[path_line - 1].contains("app  feature"), "{stdout}");
+}
+
 fn touch(path: &Path) {
     File::open(path)
         .expect("open to touch")

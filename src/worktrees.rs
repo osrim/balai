@@ -26,13 +26,6 @@ use crate::size::{self, Size};
 use crate::worktree_removal::Refusal;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
-const DISCOVERY_OVERRIDES: [&str; 5] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_CEILING_DIRECTORIES",
-    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-];
 const GITFILE_PREFIX: &[u8] = b"gitdir: ";
 
 /// Plans the repositories `repos` names among those found under the roots, or every one found
@@ -819,7 +812,7 @@ pub fn git_dir(worktree: &Path) -> Result<PathBuf> {
 
 /// The git folder a `.git` file names, read as git reads it, or `None` when git could resolve it differently.
 fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
-    if DISCOVERY_OVERRIDES
+    if git::DISCOVERY_OVERRIDES
         .iter()
         .any(|name| env::var_os(name).is_some())
     {
