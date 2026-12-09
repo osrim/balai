@@ -336,7 +336,7 @@ fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
     Ok(true)
 }
 
-fn path_from_line(output: &[u8]) -> PathBuf {
+pub fn path_from_line(output: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(output.trim_ascii_end()))
 }
 
