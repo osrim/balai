@@ -127,7 +127,7 @@ impl Target for Cleanup<'_> {
             activity: DRY_RUN,
             items: vec![self.name.clone()],
         });
-        match execute(dry_run, self.deadlines.dry_run) {
+        match execute(dry_run, self.deadlines.dry_run).map(Written::joined) {
             Ok(output) if display::lines(&output).next().is_none() => {}
             Ok(output) => self.plan = Planned::Run(output),
             Err(error) => self.plan_failures.push(self.failure(error)),
@@ -172,7 +172,8 @@ impl Target for Cleanup<'_> {
             items: vec![self.name.clone()],
         });
         prompt.progress().started(0);
-        self.ran = match execute(&self.target.command, self.deadlines.command) {
+        self.ran = match execute(&self.target.command, self.deadlines.command).map(Written::joined)
+        {
             Ok(output) => Ran::Succeeded(output),
             Err(error) => Ran::Failed(vec![self.failure(error)]),
         };
@@ -212,9 +213,22 @@ fn shown(arguments: &[String]) -> String {
     display::escaped(&words.join(" "))
 }
 
+/// What a program wrote.
+pub struct Written {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Written {
+    /// Stdout, then stderr.
+    fn joined(self) -> String {
+        self.stdout + &self.stderr
+    }
+}
+
 /// Runs a program and its arguments without a shell, within `deadline`, and returns what it
-/// wrote to stdout, then to stderr.
-fn execute(arguments: &[String], deadline: Duration) -> Result<String> {
+/// wrote; a non-zero exit fails with `Failed`, which holds stdout, then stderr.
+pub fn execute(arguments: &[String], deadline: Duration) -> Result<Written> {
     let shown = shown(arguments);
     let (program, rest) = arguments
         .split_first()
@@ -227,13 +241,15 @@ fn execute(arguments: &[String], deadline: Duration) -> Result<String> {
                 detached::seconds(deadline)
             )
         })?;
-    let mut written = String::from_utf8_lossy(&output.stdout).into_owned();
-    written.push_str(&String::from_utf8_lossy(&output.stderr));
+    let written = Written {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
     if !output.status.success() {
         return Err(Failed {
             command: shown,
             status: output.status,
-            output: written,
+            output: written.joined(),
         }
         .into());
     }

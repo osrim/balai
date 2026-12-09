@@ -2388,7 +2388,7 @@ fn a_limited_run_with_nothing_to_clean_names_its_repositories() {
         assert_eq!(
             text(&output.stdout),
             format!(
-                "{TITLE}\n{expected}\nLeft out by --repo: codex-tmp, t3-logs, brew-autoremove and mise-prune.\n"
+                "{TITLE}\n{expected}\nLeft out by --repo: codex-tmp, t3-logs, brew-autoremove, mise-prune and containers.\n"
             ),
             "{args:?}"
         );
@@ -2605,7 +2605,7 @@ fn repo_leaves_out_the_path_targets_and_names_them() {
     assert!(!stdout.contains("git-old"), "{stdout}");
     assert!(
         stdout.ends_with(
-            "\nLeft out by --repo: codex-tmp, t3-logs, brew-autoremove and mise-prune.\n"
+            "\nLeft out by --repo: codex-tmp, t3-logs, brew-autoremove, mise-prune and containers.\n"
         ),
         "{stdout}"
     );
@@ -2682,6 +2682,80 @@ fn a_command_target_whose_program_is_not_installed_is_a_skipped_check() {
         ),
         "{stdout}"
     );
+}
+
+#[test]
+fn the_container_target_lists_what_each_runtime_would_prune() {
+    let fixture = Fixture::new();
+    fixture.write_script(
+        "docker",
+        "case \"$*\" in\n\
+         'container ls --all'*) printf 'c1\\t2020-01-01 10:00:00 +0100 CET\\told-web-1\\n' ;;\n\
+         'image ls'*) printf 'sha256:aaa\\t2020-01-01 10:00:00 +0100 CET\\tredis:7.0\\n' ;;\n\
+         esac\n",
+    );
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with(
+            "\n+ Prune Docker  size unknown\n  container  old-web-1\n  image      redis:7.0\n"
+        ),
+        "{stdout}"
+    );
+    let stderr = text(&output.stderr).replace('\n', " ");
+    assert!(
+        stderr.contains("Run balai clean to prune Docker."),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_container_target_is_a_skipped_check_when_no_runtime_runs() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.root.join("bin/docker")).expect("no docker");
+    fixture.write_script("podman", "exit 125\n");
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with(
+            "\nSkipped checks\n  containers: no Docker daemon or Podman machine is running\n    \
+             hint: start Docker or a Podman machine, or set enabled = false in \
+             [targets.containers]\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn enabled_false_turns_the_container_target_off() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.root.join("bin/docker")).expect("no docker");
+    fs::remove_file(fixture.root.join("bin/podman")).expect("no podman");
+    fixture.write_config(&format!(
+        "roots = [{:?}]\n\n[targets.containers]\nenabled = false\n",
+        fixture.projects()
+    ));
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(!stdout.contains("containers"), "{stdout}");
 }
 
 #[test]

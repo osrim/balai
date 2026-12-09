@@ -10,9 +10,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tempfile::TempDir;
 
-/// The programs of the built-in command targets, on the test PATH with dry runs that find
-/// nothing to do.
-pub const BUILT_IN_COMMAND_PROGRAMS: [&str; 2] = ["brew", "mise"];
+/// The programs the built-in command and container targets run, on the test PATH as stubs
+/// that find nothing to do.
+pub const BUILT_IN_PROGRAMS: [&str; 4] = ["brew", "mise", "docker", "podman"];
 
 pub const TEN_DAYS: Duration = Duration::from_secs(10 * 24 * 60 * 60);
 
@@ -38,7 +38,7 @@ impl Fixture {
                 fixture.root.display()
             ),
         );
-        for program in BUILT_IN_COMMAND_PROGRAMS {
+        for program in BUILT_IN_PROGRAMS {
             fixture.write_script(program, "");
         }
         fixture.write_config(&format!(
