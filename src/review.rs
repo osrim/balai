@@ -1,16 +1,25 @@
-use std::fmt::Write;
+use std::fmt;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
+use crate::display::{self, count};
+use crate::gh::PullRequest;
 use crate::git;
 use crate::plan::{Candidate, Failure, Plan, Review};
 use crate::prompt::{Choice, Launch, Prompt};
-use crate::removal::{self, Summary, count};
+use crate::removal::{self, Summary};
 use crate::safety;
+use crate::screen::Render;
+use crate::size::Size;
+use crate::style;
+use crate::term::Decision;
+use crate::worktrees;
 
 const QUESTION: &str = "What should balai do with this worktree?";
+const DELETE_QUESTION: &str = "Delete it?";
+const SHOWN_FILES: usize = 5;
 
 pub fn ask_each(
     plan: &Plan,
@@ -19,10 +28,17 @@ pub fn ask_each(
     launch: &mut dyn Launch,
     summary: &mut Summary,
 ) -> Result<()> {
-    for review in &plan.reviews {
+    let repositories = plan.repositories();
+    for (index, review) in plan.reviews.iter().enumerate() {
         summary.asked = true;
-        match details(review) {
-            Ok(details) => prompt.show(&details),
+        let heading = Heading {
+            number: index + 1,
+            total: plan.reviews.len(),
+            repository: display::repository(&review.candidate.repo, &repositories, home),
+            branch: display::branch(review.candidate.branch.as_deref()).to_owned(),
+        };
+        let card = match card(review, heading, home) {
+            Ok(card) => card,
             Err(error) => {
                 summary.failures.push(Failure {
                     path: review.candidate.path.clone(),
@@ -30,14 +46,16 @@ pub fn ask_each(
                 });
                 continue;
             }
-        }
-        ask(review, home, prompt, launch, summary)?;
+        };
+        prompt.show(&card);
+        ask(review, &card, home, prompt, launch, summary)?;
     }
     Ok(())
 }
 
 fn ask(
     review: &Review,
+    card: &Card,
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
@@ -48,15 +66,18 @@ fn ask(
         match prompt.choose(QUESTION, &choices)? {
             Choice::Keep => return Ok(()),
             Choice::Delete => {
-                let candidate = &review.candidate;
-                summary.record_removal(candidate, remove_with_changes(candidate, home));
-                return Ok(());
+                if delete(review, card, home, prompt, summary)? {
+                    return Ok(());
+                }
             }
             choice => {
-                if let Some(command) = opener(review, choice)
-                    && let Err(error) = launch.launch(command)
-                {
-                    prompt.show(&format!("{error:#}\n"));
+                if let Some(command) = opener(review, choice) {
+                    match launch.launch(command) {
+                        Ok(()) => {
+                            prompt.show(&format!("  Opened {}\n", target(review, choice, home)))
+                        }
+                        Err(error) => prompt.show(&format!("{error:#}\n")),
+                    }
                 }
             }
         }
@@ -65,11 +86,11 @@ fn ask(
 
 fn choices(review: &Review) -> Vec<Choice> {
     [
-        Choice::Delete,
         Choice::Keep,
         Choice::OpenPullRequest,
         Choice::OpenBranch,
         Choice::OpenFolder,
+        Choice::Delete,
     ]
     .into_iter()
     .filter(|choice| {
@@ -101,59 +122,354 @@ fn opener(review: &Review, choice: Choice) -> Option<Command> {
     }
 }
 
+/// What an open showed: gh computes the branch page's address, so it is named, not quoted.
+fn target(review: &Review, choice: Choice, home: &Path) -> String {
+    let candidate = &review.candidate;
+    match (choice, &review.pull_request) {
+        (Choice::OpenPullRequest, Some(pull_request)) => pull_request.url.clone(),
+        (Choice::OpenBranch, _) => {
+            format!("{} on GitHub", display::branch(candidate.branch.as_deref()))
+        }
+        _ => display::folder(&candidate.path, home),
+    }
+}
+
 fn open(target: &std::ffi::OsStr) -> Command {
     let mut command = Command::new("open");
     command.arg(target);
     command
 }
 
-fn remove_with_changes(candidate: &Candidate, home: &Path) -> Result<()> {
+/// Asks again, naming what is lost, and removes only after `y`. Returns whether the review is done.
+fn delete(
+    review: &Review,
+    card: &Card,
+    home: &Path,
+    prompt: &mut dyn Prompt,
+    summary: &mut Summary,
+) -> Result<bool> {
+    let candidate = &review.candidate;
+    let losses = match Losses::read(&candidate.path) {
+        Ok(losses) => losses,
+        Err(error) => {
+            summary.failures.push(Failure {
+                path: candidate.path.clone(),
+                error: error
+                    .context("can't read what deleting would discard, so balai kept this worktree"),
+            });
+            return Ok(true);
+        }
+    };
+    prompt.show(&Deleting {
+        folder: &card.folder,
+        uncommitted: changes(&losses.status).len(),
+        in_no_branch: card.in_no_branch(),
+        submodules: losses.submodules,
+        branch: candidate.branch.as_deref(),
+    });
+    if !prompt.confirm(DELETE_QUESTION)? {
+        return Ok(false);
+    }
+    if summary.record_removal(candidate, remove(candidate, &losses, home)) {
+        prompt.report(&Deleted {
+            repository: &card.heading.repository,
+            branch: &card.heading.branch,
+            size: candidate.size,
+        });
+    }
+    Ok(true)
+}
+
+/// What a removal would discard, read when the person chooses Delete.
+struct Losses {
+    status: Vec<u8>,
+    submodules: bool,
+}
+
+impl Losses {
+    fn read(worktree: &Path) -> Result<Self> {
+        let git_dir = worktrees::git_dir(worktree)?;
+        Ok(Self {
+            status: status(worktree)?,
+            submodules: worktrees::has_submodules(worktree, &git_dir)?,
+        })
+    }
+
+    /// git refuses a plain removal of a worktree with uncommitted files or submodules.
+    fn need_force(&self) -> bool {
+        !self.status.is_empty() || self.submodules
+    }
+}
+
+fn remove(candidate: &Candidate, confirmed: &Losses, home: &Path) -> Result<()> {
     let path = safety::removable(&candidate.path, home)?;
     removal::ensure_unchanged_since_plan(&path, candidate)?;
-    git::output(
-        git::at(&candidate.repo)
-            .args(["worktree", "remove", "--force"])
-            .arg(&path),
-    )?;
+    let mut remove = git::at(&candidate.repo);
+    remove.args(["worktree", "remove"]);
+    if confirmed.need_force() {
+        if status(&path)? != confirmed.status {
+            bail!("its uncommitted files changed after you confirmed, so balai kept this worktree");
+        }
+        remove.arg("--force");
+    }
+    git::output(remove.arg(&path))?;
     Ok(())
 }
 
-fn details(review: &Review) -> Result<String> {
-    let candidate = &review.candidate;
-    let worktree = &candidate.path;
-    let mut text = format!("\n{}\n", worktree.display());
-    let branch = candidate.branch.as_deref();
-    writeln!(
-        text,
-        "  Branch: {}",
-        branch.unwrap_or("none (detached HEAD)")
-    )?;
-    writeln!(text, "  Reason: {}", review.reasons.join(", "))?;
-    let unborn = candidate.is_unborn();
-    if unborn {
-        writeln!(text, "  Last commit: no commits")?;
-    } else {
-        writeln!(text, "  Last commit: {}", last_commit(worktree)?)?;
-        if let Some(default_branch) = &review.default_branch {
-            let ahead = commits(worktree, &[&format!("{default_branch}..HEAD")])?;
-            writeln!(
-                text,
-                "  Ahead of the default branch: {}",
-                count(ahead, "commit")
-            )?;
+fn status(worktree: &Path) -> Result<Vec<u8>> {
+    git::output(git::at(worktree).args([
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ]))
+}
+
+#[derive(Debug, PartialEq)]
+struct Change {
+    state: &'static str,
+    path: String,
+}
+
+/// Reads `git status --porcelain -z`, where a rename or copy is followed by its original path.
+fn changes(status: &[u8]) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let mut entries = status.split(|byte| *byte == 0);
+    while let Some(entry) = entries.next() {
+        let [x, y, b' ', path @ ..] = entry else {
+            continue;
+        };
+        if [x, y].iter().any(|code| matches!(code, b'R' | b'C')) {
+            entries.next();
+        }
+        let state = match if *x == b' ' { *y } else { *x } {
+            b'?' => "untracked",
+            b'R' => "renamed",
+            b'A' | b'C' => "added",
+            b'D' => "deleted",
+            _ => "modified",
+        };
+        changes.push(Change {
+            state,
+            path: String::from_utf8_lossy(path).into_owned(),
+        });
+    }
+    changes
+}
+
+struct Heading {
+    number: usize,
+    total: usize,
+    repository: String,
+    branch: String,
+}
+
+struct Card {
+    heading: Heading,
+    folder: String,
+    reason: String,
+    /// `None` for a branch with no commits.
+    last_commit: Option<String>,
+    ahead: Option<(String, usize)>,
+    pull_request: Option<String>,
+    uncommitted: Vec<Change>,
+    only_here: usize,
+    detached: bool,
+}
+
+impl Card {
+    fn in_no_branch(&self) -> usize {
+        if self.detached { self.only_here } else { 0 }
+    }
+
+    fn warning(&self) -> Option<String> {
+        match (self.only_here, self.detached) {
+            (0, _) => None,
+            (1, false) => Some("1 commit exists only in this worktree's branch".to_owned()),
+            (n, false) => Some(format!("{n} commits exist only in this worktree's branch")),
+            (1, true) => Some("1 commit is in no branch".to_owned()),
+            (n, true) => Some(format!("{n} commits are in no branch")),
         }
     }
-    if let Some(pull_request) = &review.pull_request {
+}
+
+fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
+    let candidate = &review.candidate;
+    let worktree = &candidate.path;
+    let branch = candidate.branch.as_deref();
+    let mut card = Card {
+        heading,
+        folder: display::folder(worktree, home),
+        reason: review.reasons.join(", "),
+        last_commit: None,
+        ahead: None,
+        pull_request: review.pull_request.as_ref().map(pull_request),
+        uncommitted: changes(&status(worktree)?),
+        only_here: 0,
+        detached: branch.is_none(),
+    };
+    if !candidate.is_unborn() {
+        card.last_commit = Some(last_commit(worktree)?);
+        if let Some(default_branch) = &review.default_branch {
+            let ahead = commits(worktree, &[&format!("{default_branch}..HEAD")])?;
+            card.ahead = Some((short_name(default_branch).to_owned(), ahead));
+        }
+        card.only_here = only_here(worktree, branch)?;
+    }
+    Ok(card)
+}
+
+fn short_name(reference: &str) -> &str {
+    reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| {
+            let remote_branch = reference.strip_prefix("refs/remotes/")?;
+            Some(remote_branch.split_once('/')?.1)
+        })
+        .unwrap_or(reference)
+}
+
+fn pull_request(pull_request: &PullRequest) -> String {
+    let PullRequest { state, url, .. } = pull_request;
+    match url.rsplit_once("/pull/") {
+        Some((_, number)) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("#{number} {state}, {url}")
+        }
+        _ => format!("{state}, {url}"),
+    }
+}
+
+impl Render for Card {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let heading = decision.style(style::HEADING);
+        let warn = decision.style(style::WARN);
+        let Heading {
+            number,
+            total,
+            repository,
+            branch,
+        } = &self.heading;
         writeln!(
-            text,
-            "  Pull request: {}, {}",
-            pull_request.state, pull_request.url
+            f,
+            "\n{heading}Review {number} of {total}: {repository} {branch}{heading:#}"
         )?;
+        writeln!(f, "  {}", self.folder)?;
+        let last_commit = self.last_commit.as_deref().unwrap_or("no commits");
+        let mut details = vec![
+            ("Reason".to_owned(), self.reason.clone()),
+            ("Last commit".to_owned(), last_commit.to_owned()),
+        ];
+        if let Some((default_branch, ahead)) = &self.ahead {
+            details.push((
+                format!("Ahead of {default_branch}"),
+                count(*ahead, "commit"),
+            ));
+        }
+        if let Some(pull_request) = &self.pull_request {
+            details.push(("Pull request".to_owned(), pull_request.clone()));
+        }
+        if !self.uncommitted.is_empty() {
+            let files = count(self.uncommitted.len(), "file");
+            details.push((
+                "Uncommitted".to_owned(),
+                format!("{files}, lost if you delete"),
+            ));
+        }
+        let width = details
+            .iter()
+            .map(|(label, _)| label.chars().count() + 2)
+            .max()
+            .unwrap_or_default();
+        for (label, value) in &details {
+            writeln!(f, "  {label:<width$}{value}")?;
+        }
+        let files = " ".repeat(2 + width + 2);
+        for change in self.uncommitted.iter().take(SHOWN_FILES) {
+            writeln!(f, "{files}{:<9}  {}", change.state, change.path)?;
+        }
+        if self.uncommitted.len() > SHOWN_FILES {
+            writeln!(
+                f,
+                "{files}and {} more",
+                self.uncommitted.len() - SHOWN_FILES
+            )?;
+        }
+        if let Some(warning) = self.warning() {
+            writeln!(f, "  {warn}! Warning:{warn:#} {warning}")?;
+        }
+        Ok(())
     }
-    if !unborn && let Some(warning) = only_here_warning(worktree, branch)? {
-        writeln!(text, "  Warning: {warning}")?;
+}
+
+/// The two lines before `Delete it?`: the folder, then what is lost and whether the branch stays.
+struct Deleting<'a> {
+    folder: &'a str,
+    uncommitted: usize,
+    in_no_branch: usize,
+    submodules: bool,
+    branch: Option<&'a str>,
+}
+
+impl Render for Deleting<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
+        writeln!(f, "  Deleting removes {}", self.folder)?;
+        let mut removed = Vec::new();
+        match self.in_no_branch {
+            0 => {}
+            1 => removed.push("its 1 commit that is in no branch".to_owned()),
+            n => removed.push(format!("its {n} commits that are in no branch")),
+        }
+        if self.submodules {
+            removed.push("its submodules, with any commits only they hold".to_owned());
+        }
+        let lost = if self.uncommitted > 0 {
+            removed.insert(0, count(self.uncommitted, "uncommitted file"));
+            Some(format!("and permanently discards {}", and_list(&removed)))
+        } else if removed.is_empty() {
+            None
+        } else {
+            Some(format!("and {}", and_list(&removed)))
+        };
+        match (lost, self.branch) {
+            (Some(lost), Some(_)) => writeln!(f, "  {lost}. The branch is kept."),
+            (Some(lost), None) => writeln!(f, "  {lost}."),
+            (None, Some(branch)) => writeln!(f, "  The branch {branch} is kept."),
+            (None, None) => Ok(()),
+        }
     }
-    Ok(text)
+}
+
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [item] => item.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// The outcome line of a finished Delete.
+struct Deleted<'a> {
+    repository: &'a str,
+    branch: &'a str,
+    size: Size,
+}
+
+impl Render for Deleted<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let done = decision.style(style::DONE);
+        let mark = decision.glyph(style::DONE_MARK);
+        let Self {
+            repository,
+            branch,
+            size,
+        } = self;
+        writeln!(
+            f,
+            "  {done}{mark}{done:#} deleted  {repository}  {branch}  {size}"
+        )
+    }
 }
 
 fn last_commit(worktree: &Path) -> Result<String> {
@@ -165,25 +481,19 @@ fn last_commit(worktree: &Path) -> Result<String> {
     Ok(format!("{subject} ({date})"))
 }
 
-fn only_here_warning(worktree: &Path, branch: Option<&str>) -> Result<Option<String>> {
+/// Commits on no remote and in no other local branch, or in no branch for a detached HEAD.
+fn only_here(worktree: &Path, branch: Option<&str>) -> Result<usize> {
     let not_elsewhere = ["HEAD", "--not", "--remotes"];
-    let n = match branch {
+    match branch {
         Some(branch) => {
             let exclude = format!("--exclude={branch}");
             commits(
                 worktree,
                 &[&not_elsewhere[..], &[&exclude, "--branches"]].concat(),
-            )?
+            )
         }
-        None => commits(worktree, &[&not_elsewhere[..], &["--branches"]].concat())?,
-    };
-    Ok(match (n, branch) {
-        (0, _) => None,
-        (1, Some(_)) => Some("1 commit exists only in this worktree's branch".to_owned()),
-        (n, Some(_)) => Some(format!("{n} commits exist only in this worktree's branch")),
-        (1, None) => Some("1 commit is in no branch".to_owned()),
-        (n, None) => Some(format!("{n} commits are in no branch")),
-    })
+        None => commits(worktree, &[&not_elsewhere[..], &["--branches"]].concat()),
+    }
 }
 
 fn commits(worktree: &Path, range: &[&str]) -> Result<usize> {
@@ -198,12 +508,353 @@ mod tests {
     use super::*;
     use std::fs;
 
-    use crate::gh::{PullRequest, State};
+    use crate::gh::State;
+    use crate::screen::Styled;
     use crate::test_support::{
-        Fixture, Launched, Reply, Script, commit, git, init_submodules, text,
+        Fixture, Launched, Reply, STYLED, Script, assert_snapshot, commit, git, init_submodules,
+        strip, text,
     };
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
+
+    mod screens {
+        use super::*;
+
+        const UNICODE_PLAIN: Decision = Decision {
+            colour: false,
+            unicode: true,
+        };
+
+        fn heading(number: usize, repository: &str, branch: &str) -> Heading {
+            Heading {
+                number,
+                total: 5,
+                repository: repository.to_owned(),
+                branch: branch.to_owned(),
+            }
+        }
+
+        fn change(state: &'static str, path: &str) -> Change {
+            Change {
+                state,
+                path: path.to_owned(),
+            }
+        }
+
+        fn start_balai_cli() -> Card {
+            Card {
+                heading: heading(1, "balai", "feat/start-balai-cli"),
+                folder: "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35".to_owned(),
+                reason: "landed, uncommitted changes".to_owned(),
+                last_commit: Some("Wire the clean command (2026-12-06)".to_owned()),
+                ahead: Some(("main".to_owned(), 0)),
+                pull_request: None,
+                uncommitted: vec![
+                    change("modified", "src/main.rs"),
+                    change("modified", "src/plan.rs"),
+                    change("untracked", "notes/todo.md"),
+                ],
+                only_here: 0,
+                detached: false,
+            }
+        }
+
+        fn size_lower_bound() -> Card {
+            Card {
+                heading: heading(2, "balai", "fix/size-lower-bound"),
+                folder: "~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54".to_owned(),
+                reason: "pull request #67 open".to_owned(),
+                last_commit: Some("Bound the size walk (2026-12-08)".to_owned()),
+                ahead: Some(("main".to_owned(), 2)),
+                pull_request: Some(pull_request(&PullRequest {
+                    state: State::Open,
+                    head: String::new(),
+                    url: "https://github.com/acme/balai/pull/67".to_owned(),
+                })),
+                uncommitted: Vec::new(),
+                only_here: 2,
+                detached: false,
+            }
+        }
+
+        fn detached_webapp() -> Card {
+            Card {
+                heading: heading(4, "webapp", "(detached HEAD)"),
+                folder: "~/.codex/worktrees/8c1e/webapp".to_owned(),
+                reason: "not in the default branch".to_owned(),
+                last_commit: Some("Try the new checkout flow (2026-12-04)".to_owned()),
+                ahead: Some(("main".to_owned(), 1)),
+                pull_request: None,
+                uncommitted: Vec::new(),
+                only_here: 1,
+                detached: true,
+            }
+        }
+
+        fn deleting(card: &Card) -> Deleting<'_> {
+            Deleting {
+                folder: &card.folder,
+                uncommitted: card.uncommitted.len(),
+                in_no_branch: card.in_no_branch(),
+                submodules: false,
+                branch: (!card.detached).then_some(card.heading.branch.as_str()),
+            }
+        }
+
+        /// A prompt line as inquire leaves it once answered.
+        fn answered(question: &str, answer: impl fmt::Display) -> Box<dyn Render> {
+            Box::new(format!("? {question} {answer}\n"))
+        }
+
+        fn list(choices: &[Choice]) -> Box<dyn Render> {
+            let mut lines = format!("? {QUESTION}\n");
+            for (index, choice) in choices.iter().enumerate() {
+                let cursor = if index == 0 { ">" } else { " " };
+                lines.push_str(&format!("{cursor} {choice}\n"));
+            }
+            lines.push_str(&format!("{}\n", crate::LIST_KEYS));
+            Box::new(lines)
+        }
+
+        const KEEP_OPEN_DELETE: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];
+
+        fn render(parts: &[Box<dyn Render + '_>], decision: Decision) -> String {
+            parts
+                .iter()
+                .map(|part| Styled::new(part.as_ref(), decision).to_string())
+                .collect()
+        }
+
+        /// The ASCII render equals the golden file, and styles never change a word.
+        fn assert_screen(name: &str, parts: &[Box<dyn Render + '_>]) -> String {
+            let ascii = render(parts, Decision::PLAIN);
+            let unicode = render(parts, UNICODE_PLAIN);
+            assert_snapshot(&format!("{name}.ascii.txt"), &ascii);
+            assert_eq!(strip(&render(parts, STYLED)), unicode);
+            unicode
+        }
+
+        #[test]
+        fn screen_13_shows_the_card_of_a_review_with_uncommitted_files() {
+            let parts = [Box::new(start_balai_cli()) as _, list(&KEEP_OPEN_DELETE)];
+
+            let unicode = assert_screen("review-13-card", &parts);
+
+            assert_eq!(unicode, render(&parts, Decision::PLAIN));
+        }
+
+        #[test]
+        fn screen_14_asks_again_naming_the_folder_and_the_files_lost() {
+            let card = start_balai_cli();
+            let parts = [
+                Box::new(start_balai_cli()) as _,
+                answered(QUESTION, Choice::Delete),
+                Box::new(deleting(&card)),
+                Box::new(format!("? {DELETE_QUESTION} (y/N)\n")),
+            ];
+
+            let unicode = assert_screen("review-14-delete-confirm", &parts);
+
+            assert_eq!(unicode, render(&parts, Decision::PLAIN));
+        }
+
+        #[test]
+        fn screen_15_shows_the_list_again_after_no() {
+            let card = start_balai_cli();
+            let parts = [
+                Box::new(start_balai_cli()) as _,
+                answered(QUESTION, Choice::Delete),
+                Box::new(deleting(&card)),
+                answered(DELETE_QUESTION, "no"),
+                list(&KEEP_OPEN_DELETE),
+            ];
+
+            let unicode = assert_screen("review-15-delete-back", &parts);
+
+            assert_eq!(unicode, render(&parts, Decision::PLAIN));
+        }
+
+        #[test]
+        fn screen_16_says_what_it_opened_and_counts_the_next_review() {
+            let parts = [
+                Box::new(size_lower_bound()) as _,
+                answered(QUESTION, Choice::OpenPullRequest),
+                Box::new("  Opened https://github.com/acme/balai/pull/67\n".to_owned()),
+                answered(QUESTION, Choice::Keep),
+                Box::new(detached_webapp()),
+                list(&KEEP_OPEN_DELETE),
+            ];
+
+            let unicode = assert_screen("review-16-pr", &parts);
+
+            assert_eq!(unicode, render(&parts, Decision::PLAIN));
+        }
+
+        #[test]
+        fn screen_17_names_the_lost_commit_and_ends_with_the_deleted_line() {
+            let card = detached_webapp();
+            let parts = [
+                Box::new(detached_webapp()) as _,
+                answered(QUESTION, Choice::Delete),
+                Box::new(deleting(&card)),
+                answered(DELETE_QUESTION, "yes"),
+                Box::new(Deleted {
+                    repository: "webapp",
+                    branch: "(detached HEAD)",
+                    size: Size {
+                        bytes: 40_000_000,
+                        is_lower_bound: false,
+                    },
+                }),
+            ];
+
+            let unicode = assert_screen("review-17-delete-clean", &parts);
+
+            assert_snapshot("review-17-delete-clean.txt", &unicode);
+        }
+
+        #[test]
+        fn the_heading_is_bold_the_warning_label_yellow_and_the_deleted_mark_green() {
+            let card = styled_render(&size_lower_bound());
+            let deleted = styled_render(&Deleted {
+                repository: "app",
+                branch: "feature",
+                size: Size::default(),
+            });
+
+            let heading = "\x1b[1mReview 2 of 5: balai fix/size-lower-bound\x1b[0m\n";
+            assert!(card.contains(heading), "{card:?}");
+            assert!(
+                card.contains("  \x1b[33m! Warning:\x1b[0m 2 commits"),
+                "{card:?}"
+            );
+            assert_eq!(deleted, "  \x1b[32m✓\x1b[0m deleted  app  feature  0 B\n");
+        }
+
+        fn styled_render(value: &dyn Render) -> String {
+            Styled::new(value, STYLED).to_string()
+        }
+
+        #[test]
+        fn lists_five_uncommitted_files_then_the_count_of_the_rest() {
+            let mut card = start_balai_cli();
+            card.uncommitted = (1..=7)
+                .map(|n| change("added", &format!("file{n}.txt")))
+                .collect();
+
+            let shown = Styled::new(&card, Decision::PLAIN).to_string();
+
+            assert!(
+                shown.contains("  Uncommitted    7 files, lost if you delete\n"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains("                   added      file5.txt\n"),
+                "{shown}"
+            );
+            assert!(!shown.contains("file6.txt"), "{shown}");
+            assert!(
+                shown.contains("\n                   and 2 more\n"),
+                "{shown}"
+            );
+        }
+
+        fn deleting_lines(deleting: &Deleting) -> String {
+            Styled::new(deleting, Decision::PLAIN).to_string()
+        }
+
+        #[test]
+        fn the_second_question_names_every_loss_in_one_sentence() {
+            let mut every = Deleting {
+                folder: "~/worktrees/app",
+                uncommitted: 2,
+                in_no_branch: 3,
+                submodules: true,
+                branch: None,
+            };
+            let all = "  Deleting removes ~/worktrees/app\n  and permanently discards 2 uncommitted \
+files, its 3 commits that are in no branch and its submodules, with any commits only they hold.\n";
+            assert_eq!(deleting_lines(&every), all);
+
+            every.uncommitted = 0;
+            every.in_no_branch = 0;
+            every.branch = Some("feature");
+            assert_eq!(
+                deleting_lines(&every),
+                "  Deleting removes ~/worktrees/app\n  and its submodules, with any commits only \
+they hold. The branch is kept.\n"
+            );
+        }
+
+        #[test]
+        fn the_second_question_of_a_clean_review_names_the_kept_branch() {
+            let clean = Deleting {
+                folder: "~/worktrees/app",
+                uncommitted: 0,
+                in_no_branch: 0,
+                submodules: false,
+                branch: Some("feature"),
+            };
+
+            assert_eq!(
+                deleting_lines(&clean),
+                "  Deleting removes ~/worktrees/app\n  The branch feature is kept.\n"
+            );
+        }
+
+        #[test]
+        fn the_second_question_of_a_clean_detached_review_names_only_the_folder() {
+            let clean = Deleting {
+                folder: "~/worktrees/app",
+                uncommitted: 0,
+                in_no_branch: 0,
+                submodules: false,
+                branch: None,
+            };
+
+            assert_eq!(
+                deleting_lines(&clean),
+                "  Deleting removes ~/worktrees/app\n"
+            );
+        }
+
+        #[test]
+        fn reads_the_state_of_each_uncommitted_file() {
+            let status =
+                b" M src/main.rs\0A  new.rs\0 D gone.rs\0R  to.rs\0from.rs\0?? notes/todo.md\0";
+
+            assert_eq!(
+                changes(status),
+                [
+                    change("modified", "src/main.rs"),
+                    change("added", "new.rs"),
+                    change("deleted", "gone.rs"),
+                    change("renamed", "to.rs"),
+                    change("untracked", "notes/todo.md"),
+                ]
+            );
+        }
+
+        #[test]
+        fn names_the_pull_request_by_its_number() {
+            let closed = PullRequest {
+                state: State::Closed,
+                head: String::new(),
+                url: "https://github.com/acme/infra/pull/74".to_owned(),
+            };
+
+            assert_eq!(
+                pull_request(&closed),
+                "#74 closed, https://github.com/acme/infra/pull/74"
+            );
+        }
+
+        #[test]
+        fn names_the_default_branch_by_its_short_name() {
+            assert_eq!(short_name("refs/heads/main"), "main");
+            assert_eq!(short_name("refs/remotes/origin/release/2"), "release/2");
+        }
+    }
 
     fn feature_with_two_commits(fixture: &Fixture) -> std::path::PathBuf {
         let worktree = fixture.worktree("feature");
@@ -220,7 +871,11 @@ mod tests {
         })
     }
 
-    fn run(fixture: &Fixture, plan: &Plan, script: &mut Script) -> (Summary, Launched) {
+    fn run(fixture: &Fixture, plan: &Plan, prompt: &mut dyn Prompt) -> Summary {
+        crate::remove_then_review(plan, &fixture.home, prompt, &mut Launched::default()).unwrap()
+    }
+
+    fn run_script(fixture: &Fixture, plan: &Plan, script: &mut Script) -> (Summary, Launched) {
         let mut launched = Launched::default();
         let summary =
             crate::remove_then_review(plan, &fixture.home, script, &mut launched).unwrap();
@@ -228,66 +883,89 @@ mod tests {
         (summary, launched)
     }
 
+    fn failure(summary: &Summary) -> String {
+        format!("{:#}", summary.failures[0].error)
+    }
+
     #[test]
-    fn shows_the_path_branch_reason_last_commit_and_commits_ahead() {
+    fn shows_the_heading_folder_reason_last_commit_and_commits_ahead() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         let plan = fixture.plan();
         let date = git(&worktree, &["log", "-1", "--format=%cs"]);
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
-        run(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
-        let shown = &script.shown;
-        assert!(shown.contains(&text(&worktree)), "{shown}");
-        assert!(shown.contains("Branch: feature"), "{shown}");
-        assert!(
-            shown.contains("Reason: not in the default branch"),
-            "{shown}"
+        let expected = format!(
+            "\nReview 1 of 1: app feature\n  ~/worktrees/feature\n  Reason         not in the \
+default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\n  ! Warning: \
+2 commits exist only in this worktree's branch\n",
+            date.trim()
         );
-        assert!(
-            shown.contains(&format!("Last commit: second change ({})", date.trim())),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("Ahead of the default branch: 2 commits"),
-            "{shown}"
-        );
-        assert!(!shown.contains("Pull request"), "{shown}");
+        assert_eq!(script.shown, expected);
     }
 
     #[test]
-    fn shows_the_pull_request_state_and_url() {
+    fn counts_reviews_in_plan_order() {
+        let fixture = Fixture::new();
+        for name in ["first", "second"] {
+            let worktree = fixture.worktree(name);
+            commit(&worktree, &format!("{name}.txt"), name);
+        }
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep), Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        let headings: Vec<&str> = script
+            .shown
+            .lines()
+            .filter(|line| line.starts_with("Review "))
+            .collect();
+        let expected: Vec<String> = plan
+            .reviews
+            .iter()
+            .enumerate()
+            .map(|(index, review)| {
+                let branch = review.candidate.branch.as_deref().unwrap();
+                format!("Review {} of 2: app {branch}", index + 1)
+            })
+            .collect();
+        assert_eq!(headings, expected);
+    }
+
+    #[test]
+    fn shows_the_pull_request_number_state_and_url() {
         let fixture = Fixture::new();
         feature_with_two_commits(&fixture);
         let mut plan = fixture.plan();
         plan.reviews[0].pull_request = open_pull_request();
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
-        run(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
-        let expected = format!("Pull request: open, {PULL_REQUEST_URL}");
+        let expected = format!("  Pull request   #7 open, {PULL_REQUEST_URL}\n");
         assert!(script.shown.contains(&expected), "{}", script.shown);
     }
 
     #[test]
-    fn warns_about_commits_that_exist_only_in_this_branch() {
+    fn lists_the_uncommitted_files_with_their_state() {
         let fixture = Fixture::new();
-        feature_with_two_commits(&fixture);
-        let lone = fixture.worktree("lone");
-        commit(&lone, "lone.txt", "lone change");
+        let worktree = feature_with_two_commits(&fixture);
+        fs::write(worktree.join("one.txt"), "edited\n").unwrap();
+        fs::create_dir(worktree.join("notes")).unwrap();
+        fs::write(worktree.join("notes/todo.md"), "todo\n").unwrap();
         let plan = fixture.plan();
-        let mut script = Script::new([Reply::Pick(Choice::Keep), Reply::Pick(Choice::Keep)]);
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
-        run(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
         let shown = &script.shown;
         assert!(
-            shown.contains("Warning: 2 commits exist only in this worktree's branch"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("Warning: 1 commit exists only in this worktree's branch"),
+            shown.contains(
+                "  Uncommitted    2 files, lost if you delete\n                   modified   one.txt\n                   untracked  notes/todo.md\n"
+            ),
             "{shown}"
         );
     }
@@ -306,31 +984,63 @@ mod tests {
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Pick(Choice::Keep), Reply::Pick(Choice::Keep)]);
 
-        run(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
         assert!(!script.shown.contains("Warning"), "{}", script.shown);
         assert!(worktree.exists());
     }
 
-    #[test]
-    fn warns_about_commits_in_no_branch_for_a_detached_worktree() {
-        let fixture = Fixture::new();
+    fn detached_with_a_loose_commit(fixture: &Fixture) -> std::path::PathBuf {
         let path = fixture.home.join("worktrees/detached");
         git(
             &fixture.repo,
             &["worktree", "add", "-q", "--detach", &text(&path)],
         );
         commit(&path, "loose.txt", "loose change");
+        path
+    }
+
+    #[test]
+    fn labels_a_detached_review_and_warns_about_commits_in_no_branch() {
+        let fixture = Fixture::new();
+        detached_with_a_loose_commit(&fixture);
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
-        run(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
         let shown = &script.shown;
-        assert!(shown.contains("Branch: none (detached HEAD)"), "{shown}");
         assert!(
-            shown.contains("Warning: 1 commit is in no branch"),
+            shown.contains("Review 1 of 1: app (detached HEAD)\n"),
             "{shown}"
+        );
+        assert!(
+            shown.contains("  ! Warning: 1 commit is in no branch\n"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn delete_names_the_commit_in_no_branch_of_a_detached_review() {
+        let fixture = Fixture::new();
+        let worktree = detached_with_a_loose_commit(&fixture);
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(
+            shown.ends_with("  Deleting removes ~/worktrees/detached\n  and its 1 commit that is in no branch.\n"),
+            "{shown}"
+        );
+        assert!(!worktree.exists(), "{summary}");
+        assert!(
+            script
+                .reported
+                .starts_with("  + deleted  app  (detached HEAD)  "),
+            "{}",
+            script.reported
         );
     }
 
@@ -341,23 +1051,29 @@ mod tests {
     }
 
     #[test]
-    fn asks_about_an_unborn_worktree_and_keep_leaves_it() {
+    fn asks_about_an_unborn_worktree_with_every_choice_and_keep_leaves_it() {
         let fixture = Fixture::new();
         let worktree = unborn_worktree(&fixture);
-        let plan = fixture.plan();
+        let mut plan = fixture.plan();
+        plan.reviews[0].github_repository = Some("acme/app".to_owned());
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
-        let (summary, _) = run(&fixture, &plan, &mut script);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         let shown = &script.shown;
         assert_eq!(script.questions, [QUESTION], "{summary}");
         assert_eq!(
             script.offered[0],
-            [Choice::Delete, Choice::Keep, Choice::OpenFolder]
+            [
+                Choice::Keep,
+                Choice::OpenBranch,
+                Choice::OpenFolder,
+                Choice::Delete
+            ]
         );
-        assert!(shown.contains("Branch: empty"), "{shown}");
-        assert!(shown.contains("Reason: no commits\n"), "{shown}");
-        assert!(shown.contains("Last commit: no commits"), "{shown}");
+        assert!(shown.contains("Review 1 of 1: app empty\n"), "{shown}");
+        assert!(shown.contains("  Reason       no commits\n"), "{shown}");
+        assert!(shown.contains("  Last commit  no commits\n"), "{shown}");
         assert!(!shown.contains("Ahead of"), "{shown}");
         assert!(!shown.contains("Warning"), "{shown}");
         assert!(summary.failures.is_empty(), "{summary}");
@@ -370,13 +1086,15 @@ mod tests {
         let worktree = unborn_worktree(&fixture);
         fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
         let plan = fixture.plan();
-        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
 
-        let (summary, _) = run(&fixture, &plan, &mut script);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         let shown = &script.shown;
-        assert!(shown.contains("Reason: no commits, has changes"), "{shown}");
-        assert!(shown.contains("Last commit: no commits"), "{shown}");
+        assert!(
+            shown.contains("  Reason       no commits, has changes\n"),
+            "{shown}"
+        );
         assert!(summary.failures.is_empty(), "{summary}");
         assert_eq!(summary.removed, 1, "{summary}");
         assert!(!worktree.exists());
@@ -388,8 +1106,11 @@ mod tests {
         let fixture = Fixture::new();
         let worktree = unborn_worktree(&fixture);
         let plan = fixture.plan();
-        let mut script =
-            Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::Yes,
+        ]);
         let mut first_commit = OnLaunch(|| commit(&worktree, "first.txt", "first commit"));
 
         let summary =
@@ -399,8 +1120,7 @@ mod tests {
         assert!(worktree.exists());
         assert!(fixture.has_branch("empty"));
         assert_eq!(summary.removed, 0);
-        let failure = format!("{:#}", summary.failures[0].error);
-        assert!(failure.contains("HEAD moved"), "{failure}");
+        assert!(failure(&summary).contains("HEAD moved"), "{summary}");
     }
 
     #[test]
@@ -409,14 +1129,13 @@ mod tests {
         let worktree = unborn_worktree(&fixture);
         let plan = fixture.plan();
         git(&worktree, &["switch", "-q", "--orphan", "other"]);
-        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
 
-        let (summary, _) = run(&fixture, &plan, &mut script);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        let failure = format!("{:#}", summary.failures[0].error);
-        assert!(failure.contains("branch changed"), "{failure}");
+        assert!(failure(&summary).contains("branch changed"), "{summary}");
     }
 
     #[test]
@@ -426,7 +1145,7 @@ mod tests {
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
-        let (summary, launched) = run(&fixture, &plan, &mut script);
+        let (summary, launched) = run_script(&fixture, &plan, &mut script);
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -435,37 +1154,223 @@ mod tests {
     }
 
     #[test]
-    fn delete_removes_a_worktree_with_changes_and_keeps_its_branch() {
+    fn no_at_the_second_question_keeps_the_worktree_and_asks_again() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
         let plan = fixture.plan();
-        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([
+            Reply::Pick(Choice::Delete),
+            Reply::No,
+            Reply::Pick(Choice::Keep),
+        ]);
 
-        let (summary, _) = run(&fixture, &plan, &mut script);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
 
+        assert_eq!(script.questions, [QUESTION, DELETE_QUESTION, QUESTION]);
+        assert!(worktree.join("draft.txt").exists());
+        assert_eq!(summary.removed, 0);
+        assert!(summary.failures.is_empty(), "{summary}");
+    }
+
+    #[test]
+    fn yes_removes_a_worktree_with_changes_and_keeps_its_branch() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert!(
+            script.shown.ends_with(
+                "  Deleting removes ~/worktrees/feature\n  and permanently discards 1 \
+uncommitted file. The branch is kept.\n"
+            ),
+            "{}",
+            script.shown
+        );
+        assert_eq!(script.questions, [QUESTION, DELETE_QUESTION]);
         assert!(!worktree.exists());
         assert!(fixture.has_branch("feature"));
         assert_eq!(summary.removed, 1, "{summary}");
         assert!(summary.freed.bytes > 0);
         assert!(summary.failures.is_empty(), "{summary}");
+        let size = plan.reviews[0].candidate.size;
+        assert_eq!(
+            script.reported,
+            format!("  + deleted  app  feature  {size}\n")
+        );
     }
 
     #[test]
-    fn delete_removes_a_landed_worktree_with_submodules_and_keeps_its_branch() {
+    fn yes_removes_a_clean_review_and_names_its_kept_branch() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert!(
+            script.shown.ends_with("  The branch feature is kept.\n"),
+            "{}",
+            script.shown
+        );
+        assert!(!worktree.exists(), "{summary}");
+        assert!(fixture.has_branch("feature"));
+    }
+
+    /// Runs `action` while the next yes-or-no question waits.
+    struct WhileConfirming<F: FnMut()> {
+        script: Script,
+        action: F,
+    }
+
+    impl<F: FnMut()> Prompt for WhileConfirming<F> {
+        fn show(&mut self, value: &dyn Render) {
+            self.script.show(value);
+        }
+
+        fn report(&mut self, value: &dyn Render) {
+            self.script.report(value);
+        }
+
+        fn confirm(&mut self, question: &str) -> Result<bool> {
+            (self.action)();
+            self.script.confirm(question)
+        }
+
+        fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice> {
+            self.script.choose(question, choices)
+        }
+    }
+
+    #[test]
+    fn a_clean_review_is_removed_without_force() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || fs::write(worktree.join("late.txt"), "late\n").unwrap(),
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert!(worktree.join("late.txt").exists(), "{summary}");
+        assert_eq!(summary.removed, 0);
+        assert!(failure(&summary).contains("git failed"), "{summary}");
+    }
+
+    #[test]
+    fn keeps_a_dirty_review_whose_files_changed_after_yes_was_asked() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || fs::write(worktree.join("late.txt"), "late\n").unwrap(),
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert!(worktree.join("late.txt").exists(), "{summary}");
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn names_a_file_added_to_a_clean_review_after_the_card_appeared() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::No,
+            Reply::Pick(Choice::Keep),
+        ]);
+        let mut add_file = OnLaunch(|| fs::write(worktree.join("late.txt"), "late\n").unwrap());
+
+        let summary =
+            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
+
+        assert!(!script.shown.contains("Uncommitted"), "{}", script.shown);
+        assert!(
+            script
+                .shown
+                .contains("  and permanently discards 1 uncommitted file. The branch is kept.\n"),
+            "{}",
+            script.shown
+        );
+        assert!(worktree.join("late.txt").exists(), "{summary}");
+    }
+
+    #[test]
+    fn a_failed_status_read_keeps_the_worktree_under_failed_without_asking() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let mut script =
+            Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
+        let index = git(&worktree, &["rev-parse", "--git-path", "index"]);
+        let index = worktree.join(index.trim());
+        let mut break_index = OnLaunch(|| fs::write(&index, "not an index").unwrap());
+
+        let summary =
+            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut break_index).unwrap();
+
+        assert!(script.is_done());
+        assert_eq!(script.questions, [QUESTION, QUESTION]);
+        assert!(worktree.exists());
+        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.failures[0].path, worktree);
+        assert!(
+            failure(&summary).contains("so balai kept this worktree"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_at_the_second_question_stops_and_keeps_the_worktree() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Interrupt]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert!(summary.interrupted);
+        assert!(worktree.exists());
+    }
+
+    #[test]
+    fn delete_names_and_removes_a_landed_worktree_with_submodules_and_keeps_its_branch() {
         let fixture = Fixture::new();
         fixture.commit_submodule();
         let worktree = fixture.worktree("feature");
         init_submodules(&worktree);
         let plan = fixture.plan();
-        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
 
-        let (summary, _) = run(&fixture, &plan, &mut script);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
 
+        let shown = &script.shown;
         assert!(
-            script.shown.contains("Reason: has submodules"),
-            "{}",
-            script.shown
+            shown.contains("  Reason         has submodules\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.ends_with(
+                "  and its submodules, with any commits only they hold. The branch is kept.\n"
+            ),
+            "{shown}"
         );
         assert!(!worktree.exists(), "{summary}");
         assert!(fixture.has_branch("feature"));
@@ -487,8 +1392,11 @@ mod tests {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         let plan = fixture.plan();
-        let mut script =
-            Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::Yes,
+        ]);
         let mut commit_detached = OnLaunch(|| {
             git(&worktree, &["switch", "-q", "--detach"]);
             commit(&worktree, "late.txt", "late change");
@@ -500,8 +1408,7 @@ mod tests {
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        let failure = format!("{:#}", summary.failures[0].error);
-        assert!(failure.contains("HEAD moved"), "{failure}");
+        assert!(failure(&summary).contains("HEAD moved"), "{summary}");
     }
 
     #[test]
@@ -510,14 +1417,13 @@ mod tests {
         let worktree = feature_with_two_commits(&fixture);
         let plan = fixture.plan();
         git(&worktree, &["switch", "-q", "-c", "other"]);
-        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
 
-        let (summary, _) = run(&fixture, &plan, &mut script);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        let failure = format!("{:#}", summary.failures[0].error);
-        assert!(failure.contains("branch changed"), "{failure}");
+        assert!(failure(&summary).contains("branch changed"), "{summary}");
     }
 
     #[test]
@@ -526,7 +1432,7 @@ mod tests {
         let worktree = feature_with_two_commits(&fixture);
         let plan = fixture.plan();
         let elsewhere = tempfile::tempdir().unwrap();
-        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
         let mut launched = Launched::default();
 
         let summary =
@@ -534,12 +1440,14 @@ mod tests {
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        let failure = format!("{:#}", summary.failures[0].error);
-        assert!(failure.contains("outside your home folder"), "{failure}");
+        assert!(
+            failure(&summary).contains("outside your home folder"),
+            "{summary}"
+        );
     }
 
     #[test]
-    fn opens_the_pull_request_then_asks_about_the_same_review_again() {
+    fn opens_the_pull_request_says_so_then_asks_about_the_same_review_again() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         let mut plan = fixture.plan();
@@ -549,10 +1457,26 @@ mod tests {
             Reply::Pick(Choice::Keep),
         ]);
 
-        let (_, launched) = run(&fixture, &plan, &mut script);
+        let (_, launched) = run_script(&fixture, &plan, &mut script);
 
         assert_eq!(launched.commands, [["open", PULL_REQUEST_URL]]);
+        assert!(
+            script
+                .shown
+                .ends_with(&format!("  Opened {PULL_REQUEST_URL}\n")),
+            "{}",
+            script.shown
+        );
         assert_eq!(script.questions.len(), 2);
+        assert_eq!(
+            script.offered[0],
+            [
+                Choice::Keep,
+                Choice::OpenPullRequest,
+                Choice::OpenFolder,
+                Choice::Delete
+            ]
+        );
         assert!(worktree.exists());
     }
 
@@ -564,11 +1488,16 @@ mod tests {
         plan.reviews[0].github_repository = Some("acme/app".to_owned());
         let mut script = Script::new([Reply::Pick(Choice::OpenBranch), Reply::Pick(Choice::Keep)]);
 
-        let (_, launched) = run(&fixture, &plan, &mut script);
+        let (_, launched) = run_script(&fixture, &plan, &mut script);
 
         assert_eq!(
             launched.commands,
             [["gh", "browse", "--repo", "acme/app", "--branch", "feature"]]
+        );
+        assert!(
+            script.shown.ends_with("  Opened feature on GitHub\n"),
+            "{}",
+            script.shown
         );
         assert!(!script.offered[0].contains(&Choice::OpenPullRequest));
     }
@@ -580,11 +1509,11 @@ mod tests {
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
-        run(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
         assert_eq!(
             script.offered[0],
-            [Choice::Delete, Choice::Keep, Choice::OpenFolder]
+            [Choice::Keep, Choice::OpenFolder, Choice::Delete]
         );
     }
 
@@ -593,12 +1522,20 @@ mod tests {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         let plan = fixture.plan();
-        let mut script =
-            Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::Yes,
+        ]);
 
-        let (summary, launched) = run(&fixture, &plan, &mut script);
+        let (summary, launched) = run_script(&fixture, &plan, &mut script);
 
         assert_eq!(launched.commands, [["open".to_owned(), text(&worktree)]]);
+        assert!(
+            script.shown.contains("  Opened ~/worktrees/feature\n"),
+            "{}",
+            script.shown
+        );
         assert_eq!(summary.removed, 1, "{summary}");
     }
 
@@ -611,7 +1548,7 @@ mod tests {
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Interrupt]);
 
-        let (summary, _) = run(&fixture, &plan, &mut script);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         assert!(summary.interrupted);
         assert_eq!(script.questions.len(), 1);
@@ -628,7 +1565,7 @@ mod tests {
         let plan = fixture.plan();
         let mut script = Script::new([Reply::No, Reply::Pick(Choice::Keep)]);
 
-        run(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
         assert!(script.questions[0].starts_with("Remove 1 landed worktree"));
         assert_eq!(script.questions[1], QUESTION);
@@ -643,7 +1580,7 @@ mod tests {
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Interrupt]);
 
-        let (summary, _) = run(&fixture, &plan, &mut script);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         assert!(summary.interrupted);
         assert!(landed.exists());

@@ -401,7 +401,7 @@ fn is_clean(worktree: &Path) -> Result<bool> {
 }
 
 /// Mirrors the check behind git refusing `worktree remove` without `--force`.
-fn has_submodules(worktree: &Path, git_dir: &Path) -> Result<bool> {
+pub fn has_submodules(worktree: &Path, git_dir: &Path) -> Result<bool> {
     match fs::metadata(git_dir.join("modules")) {
         Ok(metadata) if metadata.is_dir() => return Ok(true),
         Ok(_) => {}
@@ -435,7 +435,7 @@ fn lock_reason(reason: &str) -> String {
     }
 }
 
-fn git_dir(worktree: &Path) -> Result<PathBuf> {
+pub fn git_dir(worktree: &Path) -> Result<PathBuf> {
     Ok(path_from_line(&git::output(
         git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
     )?))

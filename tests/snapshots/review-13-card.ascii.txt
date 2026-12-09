@@ -1,0 +1,15 @@
+
+Review 1 of 5: balai feat/start-balai-cli
+  ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35
+  Reason         landed, uncommitted changes
+  Last commit    Wire the clean command (2026-12-06)
+  Ahead of main  0 commits
+  Uncommitted    3 files, lost if you delete
+                   modified   src/main.rs
+                   modified   src/plan.rs
+                   untracked  notes/todo.md
+? What should balai do with this worktree?
+> Keep it
+  Open the folder
+  Delete the worktree...
+up/down to move, enter to choose, esc to keep, ctrl-c to stop

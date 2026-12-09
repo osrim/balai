@@ -8,12 +8,25 @@ use anyhow::Result;
 
 use crate::plan::Plan;
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
+use crate::screen::{Render, Styled};
+use crate::term::Decision;
 use crate::worktrees;
 
 #[path = "../tests/sgr/mod.rs"]
 mod sgr;
 pub use sgr::sgr_codes;
 use sgr::sgr_length;
+
+/// Colour on and Unicode glyphs, as on a UTF-8 terminal.
+pub const STYLED: Decision = Decision {
+    colour: true,
+    unicode: true,
+};
+
+/// `value` rendered with colour on and Unicode glyphs.
+pub fn styled(value: &(impl Render + ?Sized)) -> String {
+    Styled::new(value, STYLED).to_string()
+}
 
 #[derive(Debug)]
 pub enum Reply {
@@ -30,6 +43,7 @@ pub struct Script {
     pub questions: Vec<String>,
     pub offered: Vec<Vec<Choice>>,
     pub shown: String,
+    pub reported: String,
 }
 
 impl Script {
@@ -46,8 +60,14 @@ impl Script {
 }
 
 impl Prompt for Script {
-    fn show(&mut self, text: &str) {
-        self.shown.push_str(text);
+    fn show(&mut self, value: &dyn Render) {
+        self.shown
+            .push_str(&Styled::new(value, Decision::PLAIN).to_string());
+    }
+
+    fn report(&mut self, value: &dyn Render) {
+        self.reported
+            .push_str(&Styled::new(value, Decision::PLAIN).to_string());
     }
 
     fn confirm(&mut self, question: &str) -> Result<bool> {

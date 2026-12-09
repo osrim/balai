@@ -1,6 +1,7 @@
 mod fixture;
 mod pty;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,6 +14,7 @@ const REVIEW_QUESTION: &str = "? What should balai do with this worktree?";
 const CTRL_C: &str = "\x03";
 const ESCAPE: &str = "\x1b";
 const DOWN: &str = "\x1b[B";
+const UP: &str = "\x1b[A";
 
 struct Worktrees {
     fixture: Fixture,
@@ -310,6 +312,40 @@ fn a_resize_during_the_review_list_leaves_no_stray_lines() {
         );
     }
     assert!(worktrees.review().exists());
+}
+
+#[test]
+fn up_then_enter_then_enter_on_a_dirty_review_keeps_it_and_asks_again() {
+    let worktrees = Worktrees::new(false, true);
+    let draft = worktrees.review().join("draft.txt");
+    fs::write(&draft, "unsaved\n").expect("draft");
+    age_worktree(worktrees.review());
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.press(UP);
+    session.send("\r");
+    session.wait_for_question("? Delete it? (y/N)");
+    session.send("\r");
+    session.wait_for_question_again(REVIEW_QUESTION, 2);
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert_eq!(
+        lines_after(&ended, "  Deleting removes "),
+        [
+            "  and permanently discards 1 uncommitted file. The branch is kept.",
+            "? Delete it? no",
+            &format!("{REVIEW_QUESTION} Keep it"),
+            "Nothing removed.",
+        ],
+        "{screen}"
+    );
+    assert!(draft.exists(), "{screen}");
 }
 
 #[test]
