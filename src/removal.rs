@@ -100,15 +100,15 @@ fn question(plan: &Plan) -> Option<String> {
 }
 
 fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
-    safety::removable(&candidate.path, home)?;
-    let head = git::output(git::at(&candidate.path).args(["rev-parse", "HEAD"]))?;
+    let path = safety::removable(&candidate.path, home)?;
+    let head = git::output(git::at(&path).args(["rev-parse", "HEAD"]))?;
     if head.trim_ascii_end() != candidate.head.as_bytes() {
         bail!("HEAD moved since the plan, so balai kept this worktree");
     }
     git::output(
         git::at(&candidate.repo)
             .args(["worktree", "remove"])
-            .arg(&candidate.path),
+            .arg(&path),
     )?;
     Ok(())
 }
