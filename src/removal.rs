@@ -105,6 +105,15 @@ fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
     if head.trim_ascii_end() != candidate.head.as_bytes() {
         bail!("HEAD moved since the plan, so balai kept this worktree");
     }
+    let checked_out = git::query(git::at(&path).args(["symbolic-ref", "-q", "HEAD"]))?;
+    let planned = candidate
+        .branch
+        .as_ref()
+        .map(|branch| format!("refs/heads/{branch}"));
+    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != planned.as_ref().map(String::as_bytes)
+    {
+        bail!("the checked-out branch changed since the plan, so balai kept this worktree");
+    }
     git::output(
         git::at(&candidate.repo)
             .args(["worktree", "remove"])
@@ -504,6 +513,22 @@ mod tests {
 
         assert!(result.is_err());
         assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn does_not_remove_a_worktree_whose_branch_changed_since_the_plan() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let plan = fixture.plan();
+        git(&worktree, &["switch", "-q", "-c", "other"]);
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("feature"));
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("branch changed"), "{failure}");
     }
 
     #[test]
