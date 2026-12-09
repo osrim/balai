@@ -152,7 +152,7 @@ dry_run = ["brew", "autoremove", "--dry-run"]
 [targets.mise-prune]
 command = ["mise", "prune", "--yes"]
 requires = "mise"
-dry_run = ["mise", "prune", "--dry-run"]
+dry_run = ["mise", "ls", "--prunable"]
 ```
 
 - `roots` (required): the folders that hold your projects. balai looks for

@@ -116,8 +116,10 @@ attached, so an unattended run never waits for input.
   has 30 seconds and a command 5 minutes.
 - Two command targets are built in and on by default: `brew-autoremove` runs
   `brew autoremove`, with `brew autoremove --dry-run` as its dry run, and
-  `mise-prune` runs `mise prune --yes`, with `mise prune --dry-run`. A run
-  plans command targets after path targets, in the order of their names.
+  `mise-prune` runs `mise prune --yes`, with `mise ls --prunable`, which
+  lists the versions it would delete even when `MISE_QUIET` hides the output
+  of `mise prune --dry-run`. A run plans command targets after path targets,
+  in the order of their names.
 - Worktrees are built into the code, because their rules need git.
 - The Worktrunk trash target is built in and on by default. In each
   repository, it removes the entries that
