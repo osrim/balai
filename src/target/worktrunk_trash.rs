@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
@@ -130,10 +131,10 @@ impl Target for WorktrunkTrash<'_> {
     fn plan(&mut self, progress: &dyn Progress) {
         let cutoff = SystemTime::now()
             .checked_sub(MINIMUM_AGE)
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+            .unwrap_or(UNIX_EPOCH);
         for repo in &self.repositories {
             let trash = repo.common_dir.join(TRASH);
-            match entries_changed_before(&trash, cutoff) {
+            match entries_staged_before(&trash, cutoff) {
                 Ok(paths) => self.entries.extend(paths.into_iter().map(|path| Entry {
                     repo: repo.main.clone(),
                     path,
@@ -211,8 +212,9 @@ impl Target for WorktrunkTrash<'_> {
     }
 }
 
-/// The entries in `trash` last changed before `cutoff`, sorted; none when there is no trash.
-fn entries_changed_before(trash: &Path, cutoff: SystemTime) -> Result<Vec<PathBuf>> {
+/// The entries Worktrunk staged in `trash` before `cutoff` and that haven't changed since,
+/// sorted; none when there is no trash.
+fn entries_staged_before(trash: &Path, cutoff: SystemTime) -> Result<Vec<PathBuf>> {
     let read = || -> std::io::Result<Vec<PathBuf>> {
         let listed = match fs::read_dir(trash) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -221,6 +223,9 @@ fn entries_changed_before(trash: &Path, cutoff: SystemTime) -> Result<Vec<PathBu
         let mut old = Vec::new();
         for entry in listed {
             let entry = entry?;
+            if staging_time(&entry.file_name()).is_none_or(|staged| staged >= cutoff) {
+                continue;
+            }
             let modified = match entry.metadata() {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 metadata => metadata?.modified()?,
@@ -233,6 +238,13 @@ fn entries_changed_before(trash: &Path, cutoff: SystemTime) -> Result<Vec<PathBu
         Ok(old)
     };
     read().context("can't read the Worktrunk trash")
+}
+
+/// When Worktrunk staged an entry, from its `<name>-<unix time>` name; none for an entry it
+/// didn't stage.
+fn staging_time(name: &OsStr) -> Option<SystemTime> {
+    let (_, seconds) = name.to_str()?.rsplit_once('-')?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(seconds.parse().ok()?))
 }
 
 /// Removes the entry itself, never what a symlink entry points at.
@@ -455,6 +467,33 @@ mod tests {
         assert_eq!(names(&trash), ["old-1733000000"]);
         assert!(trash.entries[0].size.bytes >= 10_000, "{:?}", trash.entries);
         assert_eq!(trash.dry_run_work(), ["remove 1 Worktrunk trash entry"]);
+    }
+
+    #[test]
+    fn an_old_folder_staged_within_24_hours_waits() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let staged_now = format!("idle-{}", now.as_secs());
+        entry(&repo, &staged_now, 10_000, OLD);
+        let mut trash = home.trash(&repo);
+
+        trash.plan(&Silent);
+
+        assert!(trash.entries.is_empty(), "{:?}", trash.entries);
+    }
+
+    #[test]
+    fn leaves_entries_worktrunk_did_not_stage_alone() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        entry(&repo, "manual-backup", 10_000, OLD);
+        entry(&repo, "1733000000", 10_000, OLD);
+        let mut trash = home.trash(&repo);
+
+        trash.plan(&Silent);
+
+        assert!(trash.entries.is_empty(), "{:?}", trash.entries);
     }
 
     #[test]

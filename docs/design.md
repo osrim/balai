@@ -97,10 +97,11 @@ attached, so an unattended run never waits for input.
   installed.
 - Worktrees are built into the code, because their rules need git.
 - The Worktrunk trash target is built in and on by default. In each
-  repository, it removes the entries in
-  [Worktrunk](https://github.com/max-sixty/worktrunk)'s trash folder,
-  `.git/wt/trash/`, that haven't changed for 24 hours. Worktrunk stages a
-  removed worktree there.
+  repository, it removes the entries that
+  [Worktrunk](https://github.com/max-sixty/worktrunk) staged in its trash
+  folder, `.git/wt/trash/`, more than 24 hours ago and that haven't changed
+  since. Worktrunk stages a removed worktree there as `<name>-<unix time>`,
+  and balai leaves every other entry alone.
 
 ### Runs
 
