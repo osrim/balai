@@ -1,4 +1,5 @@
 mod cli;
+mod config;
 
 use anyhow::bail;
 use clap::Parser;
@@ -12,6 +13,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn clean(args: &CleanArgs) -> anyhow::Result<()> {
+    config::load()?;
     if !args.dry_run {
         bail!("balai can't remove anything yet. Run `balai clean --dry-run` instead.");
     }
