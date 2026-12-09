@@ -4,8 +4,9 @@ balai cleans up what software development and AI coding agents leave on your
 Mac.
 
 > [!NOTE]
-> balai is in early development and has no release yet. Today it cleans one
-> target: git worktrees. See [Planned](#planned) for the rest.
+> balai is in early development and has no release yet. Today it cleans two
+> targets: git worktrees and Worktrunk trash. See [Planned](#planned) for the
+> rest.
 
 ## Features
 
@@ -17,6 +18,8 @@ Mac.
   browser, its branch on GitHub, or its folder in Finder, or delete only the
   worktree after a second question.
 - Prunes the records of worktrees whose folders are gone.
+- Removes the worktrees that [Worktrunk](https://github.com/max-sixty/worktrunk)
+  staged in its trash more than 24 hours ago.
 - Shows the plan, with sizes, before it removes anything. It sorts the
   worktrees to review by what deleting them would lose, uncommitted changes
   first. A dry run stops there.
@@ -88,7 +91,9 @@ Before the first run, [create the config](#config).
    ```
 
    balai prints the plan, and asks once before it removes the landed
-   worktrees. Then it asks about each remaining idle worktree.
+   worktrees. Then it asks about each remaining idle worktree, and asks once
+   before it removes the [Worktrunk](https://github.com/max-sixty/worktrunk)
+   trash older than 24 hours.
 
    `balai clean` needs a terminal, because it asks before it removes. Without
    one, only the dry run works.
@@ -101,7 +106,8 @@ balai clean --repo webapp --repo ~/projects/infra
 ```
 
 A folder name selects every repository with that name, under all your
-roots. To select only one of them, give its path.
+roots. To select only one of them, give its path. `--repo` limits the
+worktrees and the Worktrunk trash to the repositories you name.
 
 For the rules and the exit codes, run `balai clean --help`.
 
@@ -122,6 +128,9 @@ roots = ["~/projects"]
 
 [worktrees]
 idle_days = 3
+
+[targets.worktrunk-trash]
+enabled = true
 ```
 
 - `roots` (required): the folders that hold your projects. balai looks for
@@ -129,6 +138,8 @@ idle_days = 3
   `~/`.
 - `worktrees.idle_days` (default `3`): balai looks only at worktrees whose
   files and git state haven't changed for this many days.
+- `targets.worktrunk-trash.enabled` (default `true`): set it to `false` to
+  leave the Worktrunk trash in place.
 
 balai stops with an error when the config has a key it doesn't know.
 

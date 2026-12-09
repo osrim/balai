@@ -1,5 +1,5 @@
-use std::ffi::OsString;
 use std::fmt;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -9,14 +9,14 @@ use super::{Target, View};
 use crate::config::Config;
 use crate::detached;
 use crate::gh;
-use crate::plan::{DryRunFooter, Listing, Plan};
+use crate::plan::{Listing, Plan};
 use crate::progress::Progress;
 use crate::prompt::{Interrupted, Launch, Prompt};
 use crate::removal::{self, Summary};
 use crate::review;
-use crate::scope::NoMatch;
 use crate::screen::Render;
 use crate::term::Decision;
+use crate::worktrees::Discovery;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -26,9 +26,9 @@ pub struct Worktrees<'a> {
     idle_days: u32,
     /// The config file balai read, which a root hint names.
     config_path: &'a Path,
-    /// The `--repo` values.
-    repos: &'a [OsString],
     home: &'a Path,
+    /// Taken by the plan.
+    discovery: Discovery,
     plan: Plan,
     summary: Summary,
 }
@@ -37,15 +37,15 @@ impl<'a> Worktrees<'a> {
     pub fn new(
         config: &'a Config,
         config_path: &'a Path,
-        repos: &'a [OsString],
         home: &'a Path,
+        discovery: Discovery,
     ) -> Self {
         Self {
             roots: &config.roots,
             idle_days: config.worktrees.idle_days,
             config_path,
-            repos,
             home,
+            discovery,
             plan: Plan::default(),
             summary: Summary::default(),
         }
@@ -53,21 +53,28 @@ impl<'a> Worktrees<'a> {
 }
 
 impl Target for Worktrees<'_> {
-    fn plan(&mut self, progress: &dyn Progress) -> Result<(), NoMatch> {
+    fn name(&self) -> &'static str {
+        "worktrees"
+    }
+
+    fn in_repositories(&self) -> bool {
+        true
+    }
+
+    fn plan(&mut self, progress: &dyn Progress) {
         let cutoff = SystemTime::now()
             .checked_sub(DAY * self.idle_days)
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let deadline = detached::deadline();
         self.plan = crate::worktrees::plan(
+            mem::take(&mut self.discovery),
             self.roots,
-            self.repos,
             cutoff,
             self.home,
             deadline,
             &mut gh::Cli { deadline },
             progress,
-        )?;
-        Ok(())
+        );
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -83,13 +90,8 @@ impl Target for Worktrees<'_> {
         })
     }
 
-    fn dry_run_note(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(DryRunFooter {
-            plan: &self.plan,
-            repos: self.repos,
-            verbose: view.verbose,
-            width: view.width,
-        })
+    fn dry_run_work(&self) -> Vec<String> {
+        self.plan.dry_run_work()
     }
 
     fn apply(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {

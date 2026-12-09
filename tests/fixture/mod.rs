@@ -440,3 +440,15 @@ pub fn assert_all_ended(pids: &[String]) {
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
+
+/// Stages a Worktrunk trash entry `name` in `repo`, last changed `age` ago.
+pub fn trash_entry(repo: &Path, name: &str, age: Duration) -> PathBuf {
+    let path = repo.join(".git/wt/trash").join(name);
+    fs::create_dir_all(&path).expect("trash entry");
+    fs::write(path.join("README.md"), "staged\n").expect("trash file");
+    File::open(&path)
+        .expect("open to age")
+        .set_modified(SystemTime::now() - age)
+        .expect("set modified");
+    path
+}

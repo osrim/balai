@@ -20,6 +20,7 @@ const CREATE_HINT: &str = r#"create it with the folders that hold your projects,
 pub struct Config {
     pub roots: Vec<PathBuf>,
     pub worktrees: Worktrees,
+    pub targets: Targets,
 }
 
 /// The file as written, where a missing `roots` is an error balai words itself.
@@ -29,6 +30,8 @@ struct File {
     roots: Option<Vec<PathBuf>>,
     #[serde(default)]
     worktrees: Worktrees,
+    #[serde(default)]
+    targets: Targets,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -40,6 +43,27 @@ pub struct Worktrees {
 impl Default for Worktrees {
     fn default() -> Self {
         Self { idle_days: 3 }
+    }
+}
+
+/// The `[targets.<name>]` tables, one per target.
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Targets {
+    #[serde(rename = "worktrunk-trash")]
+    pub worktrunk_trash: Switch,
+}
+
+/// A built-in target's table, where `enabled = false` turns the target off.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Switch {
+    pub enabled: bool,
+}
+
+impl Default for Switch {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 
@@ -96,6 +120,7 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     Ok(Config {
         roots,
         worktrees: file.worktrees,
+        targets: file.targets,
     })
 }
 
@@ -281,6 +306,53 @@ mod tests {
         let (_dir, path) = write_config("roots = []\n\n[worktrees]\nidle_days = 7\n");
 
         assert_eq!(read(&path, Path::new(HOME)).unwrap().worktrees.idle_days, 7);
+    }
+
+    #[test]
+    fn the_worktrunk_trash_target_is_on_by_default() {
+        let (_dir, path) = write_config("roots = []\n");
+
+        assert!(
+            read(&path, Path::new(HOME))
+                .unwrap()
+                .targets
+                .worktrunk_trash
+                .enabled
+        );
+    }
+
+    #[test]
+    fn enabled_false_turns_the_worktrunk_trash_target_off() {
+        let (_dir, path) =
+            write_config("roots = []\n\n[targets.worktrunk-trash]\nenabled = false\n");
+
+        assert!(
+            !read(&path, Path::new(HOME))
+                .unwrap()
+                .targets
+                .worktrunk_trash
+                .enabled
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_in_a_target_table_is_an_error_that_names_it() {
+        let (_dir, path) =
+            write_config("roots = []\n\n[targets.worktrunk-trash]\nenable = false\n");
+
+        let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
+
+        assert!(error.contains("line 4"), "{error}");
+        assert!(error.contains("unknown field `enable`"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_target_is_an_error_that_names_it() {
+        let (_dir, path) = write_config("roots = []\n\n[targets.trash]\nenabled = false\n");
+
+        let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
+
+        assert!(error.contains("unknown field `trash`"), "{error}");
     }
 
     #[test]

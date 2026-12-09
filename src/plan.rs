@@ -168,6 +168,8 @@ pub enum Step {
     /// The fetch of a repository's default branch from `origin`.
     Fetch(PathBuf),
     Worktree(Identity),
+    /// A file or folder a target removes outside the worktree rules, such as a trash entry.
+    Path(PathBuf),
 }
 
 impl Failure {
@@ -199,7 +201,9 @@ impl Failure {
 impl Step {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Root(path) | Self::Repository(path) | Self::Fetch(path) => path,
+            Self::Root(path) | Self::Repository(path) | Self::Fetch(path) | Self::Path(path) => {
+                path
+            }
             Self::Worktree(identity) => &identity.path,
         }
     }
@@ -377,7 +381,7 @@ impl Plan {
                 self.failures
                     .iter()
                     .filter_map(|failure| match &failure.step {
-                        Step::Root(_) => None,
+                        Step::Root(_) | Step::Path(_) => None,
                         Step::Repository(repo) | Step::Fetch(repo) => Some(repo),
                         Step::Worktree(identity) => Some(&identity.repo),
                     }),
@@ -502,8 +506,8 @@ impl Plan {
         }
     }
 
-    /// What `balai clean` would do with this plan, or `None` when it would do nothing.
-    fn dry_run_work(&self) -> Option<String> {
+    /// What `balai clean` would do with this plan, as clauses; empty when it would do nothing.
+    pub fn dry_run_work(&self) -> Vec<String> {
         let mut parts = Vec::new();
         if !self.to_remove.is_empty() {
             parts.push(format!(
@@ -519,10 +523,7 @@ impl Plan {
             }
             n => parts.push(format!("review {n}")),
         }
-        if parts.is_empty() {
-            return None;
-        }
-        Some(join_and(&parts))
+        parts
     }
 }
 
@@ -550,7 +551,8 @@ pub struct Listing<'a> {
 
 /// The note after a dry run's plan, for stderr; empty when `balai clean` would do nothing.
 pub struct DryRunFooter<'a> {
-    pub plan: &'a Plan,
+    /// What each target would do, as clauses.
+    pub work: &'a [String],
     /// The `--repo` values, which the command it suggests repeats.
     pub repos: &'a [OsString],
     pub verbose: bool,
@@ -684,7 +686,7 @@ impl Render for Listing<'_> {
 
 /// A section's first line: its mark, its bold heading, and faint details after it.
 /// Details that don't fit after the heading go on the lines under it.
-fn write_heading(
+pub fn write_heading(
     f: &mut fmt::Formatter<'_>,
     decision: Decision,
     width: usize,
@@ -750,7 +752,7 @@ impl Render for Failed<'_> {
             )?;
             let folder = match &failure.step {
                 Step::Worktree(identity) => Some(display::folder(&identity.path, self.home)),
-                Step::Root(_) | Step::Repository(_) | Step::Fetch(_) => None,
+                Step::Root(_) | Step::Repository(_) | Step::Fetch(_) | Step::Path(_) => None,
             };
             for line in message.map(str::to_owned).chain(folder).chain(
                 output
@@ -869,7 +871,7 @@ impl Failure {
             Step::Fetch(_) => {
                 Some("check the URL of origin and your network, then run balai again")
             }
-            Step::Root(_) | Step::Repository(_) | Step::Worktree(_) => None,
+            Step::Root(_) | Step::Repository(_) | Step::Worktree(_) | Step::Path(_) => None,
         }
     }
 }
@@ -879,7 +881,7 @@ impl Failed<'_> {
         let repository =
             |repo| display::escaped(&display::repository(repo, self.repositories, self.home));
         match step {
-            Step::Root(path) => display::folder(path, self.home),
+            Step::Root(path) | Step::Path(path) => display::folder(path, self.home),
             Step::Repository(repo) | Step::Fetch(repo) => repository(repo),
             Step::Worktree(identity) => format!(
                 "{} {}",
@@ -1238,9 +1240,9 @@ impl Listing<'_> {
 
 impl Render for DryRunFooter<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let Some(work) = self.plan.dry_run_work() else {
+        if self.work.is_empty() {
             return Ok(());
-        };
+        }
         let command_style = decision.style(style::COMMAND);
         let muted = decision.style(style::MUTED);
         let mut command = String::from("balai clean");
@@ -1249,7 +1251,7 @@ impl Render for DryRunFooter<'_> {
             command.push_str(&format!(" --repo {}", display::escaped(&value)));
         }
         let command = format!("{command_style}{command}{command_style:#}");
-        let work = format!("to {work}.");
+        let work = format!("to {}.", join_and(self.work));
         let units = "Dry run, nothing removed. Run"
             .split(' ')
             .chain([command.as_str()])
@@ -1528,7 +1530,7 @@ correct access rights\nand the repository exists."
 
     fn footer(plan: &Plan) -> String {
         let footer = DryRunFooter {
-            plan,
+            work: &plan.dry_run_work(),
             repos: &[],
             verbose: false,
             width: 80,
@@ -2675,7 +2677,7 @@ none idle for 1 day.\n"
         let repos = [OsString::from("my app"), OsString::from("infra")];
         let footer = |width| {
             let footer = DryRunFooter {
-                plan: &plan,
+                work: &plan.dry_run_work(),
                 repos: &repos,
                 verbose: false,
                 width,

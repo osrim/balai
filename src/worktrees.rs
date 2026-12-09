@@ -27,32 +27,62 @@ use crate::worktree_removal::Refusal;
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
 const GITFILE_PREFIX: &[u8] = b"gitdir: ";
 
-/// Plans the repositories `repos` names among those found under the roots, or every one found
-/// when it names none; a worktree untouched since `cutoff` is idle.
+/// The repositories one run cleans, and what finding them added to the plan.
+#[derive(Debug, Default)]
+pub struct Discovery {
+    /// The skipped checks, failures and `--repo` scope of the search.
+    pub found: Plan,
+    /// In discovery order, limited to the repositories `--repo` names.
+    pub repositories: Vec<Found>,
+}
+
+/// A repository under the roots: its main worktree, and the git folder its worktrees share.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub main: PathBuf,
+    pub common_dir: PathBuf,
+}
+
+/// Finds the repositories `repos` names among those under the roots, or every one found when it
+/// names none.
+pub fn discover(roots: &[PathBuf], repos: &[OsString]) -> Result<Discovery, NoMatch> {
+    let mut found = Plan::default();
+    let mut repositories = find_repositories(roots, &mut found);
+    let git_not_found = found.skipped_checks.contains(&SkippedCheck::GitNotFound);
+    if !repos.is_empty() && !git_not_found {
+        let mains: Vec<PathBuf> = repositories.iter().map(|repo| repo.main.clone()).collect();
+        let scope = scope::select(&mains, repos)?;
+        repositories.retain(|repo| scope.selected.contains(&repo.main));
+        found.scope = Some(scope);
+    }
+    Ok(Discovery {
+        found,
+        repositories,
+    })
+}
+
+/// Plans the worktrees of the repositories discovery found; a worktree untouched since `cutoff`
+/// is idle.
 pub fn plan(
+    discovery: Discovery,
     roots: &[PathBuf],
-    repos: &[OsString],
     cutoff: SystemTime,
     home: &Path,
     deadline: Duration,
     pull_requests: &mut dyn PullRequests,
     progress: &dyn Progress,
-) -> Result<Plan, NoMatch> {
-    let mut plan = Plan::default();
-    let mut found = find_repositories(roots, &mut plan);
-    let git_not_found = plan.skipped_checks.contains(&SkippedCheck::GitNotFound);
-    if !repos.is_empty() && !git_not_found {
-        let scope = scope::select(&found, repos)?;
-        found.clone_from(&scope.selected);
-        plan.scope = Some(scope);
-    }
+) -> Plan {
+    let Discovery {
+        found: mut plan,
+        repositories,
+    } = discovery;
     let resolved_roots: Vec<PathBuf> = roots
         .iter()
         .filter_map(|root| root.canonicalize().ok())
         .collect();
-    let listings = pool::each(found, |repo| {
-        let entries = list(&repo);
-        Listing::new(repo, entries, &resolved_roots)
+    let listings = pool::each(repositories, |repo| {
+        let entries = list(&repo.main);
+        Listing::new(repo.main, entries, &resolved_roots)
     });
     plan_listings(
         listings,
@@ -65,7 +95,7 @@ pub fn plan(
     );
     measure_sizes(&mut plan, progress);
     plan.sort_reviews();
-    Ok(plan)
+    plan
 }
 
 /// Plans the listed repositories in their order, whatever order their checks finish in.
@@ -501,7 +531,7 @@ fn judge(Idle { identity, git_dir }: Idle, verdict: Result<Verdict>, home: &Path
 
 /// Resolves the folders under the roots on the pool, and records the outcomes in root and folder
 /// order.
-fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
+fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
     let walks: Vec<(&PathBuf, io::Result<Vec<PathBuf>>)> = roots
         .iter()
         .map(|root| (root, repository_folders(root)))
@@ -542,9 +572,11 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
         for (folder, common_dir) in folders.into_iter().zip(resolved.by_ref()) {
             match common_dir {
                 Ok(common_dir) => {
-                    let main = main_worktree(&common_dir);
-                    if common_dirs.insert(common_dir) {
-                        repositories.push(main);
+                    if common_dirs.insert(common_dir.clone()) {
+                        repositories.push(Found {
+                            main: main_worktree(&common_dir),
+                            common_dir,
+                        });
                     }
                 }
                 Err(error) if git::is_not_installed(&error) => {
@@ -917,16 +949,16 @@ mod tests {
     }
 
     fn plan_under(root: &Path, home: &Path) -> Plan {
+        let roots = [root.to_owned()];
         plan(
-            &[root.to_owned()],
-            &[],
+            discover(&roots, &[]).expect("no --repo value to miss"),
+            &roots,
             SystemTime::now() + Duration::from_secs(60),
             home,
             DEADLINE,
             &mut GitHub::default(),
             &Silent,
         )
-        .expect("no --repo value to miss")
     }
 
     fn remove_all(plan: &Plan, home: &Path) -> Summary {
@@ -1196,16 +1228,16 @@ mod tests {
         commit(&work, "work.txt", "work");
         let timeline = Timeline::default();
 
+        let roots = [fixture.home.join("projects")];
         plan(
-            &[fixture.home.join("projects")],
-            &[],
+            discover(&roots, &[]).expect("no --repo value to miss"),
+            &roots,
             SystemTime::now() + Duration::from_secs(60),
             &fixture.home,
             DEADLINE,
             &mut &timeline,
             &timeline,
-        )
-        .expect("no --repo value to miss");
+        );
 
         assert_eq!(
             timeline.events(),

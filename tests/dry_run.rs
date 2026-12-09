@@ -2393,3 +2393,107 @@ fn a_limited_run_with_nothing_to_clean_names_its_repositories() {
         assert_eq!(text(&output.stderr), "", "{args:?}");
     }
 }
+
+const A_DAY_AND_AN_HOUR: Duration = Duration::from_secs(25 * 60 * 60);
+const AN_HOUR: Duration = Duration::from_secs(60 * 60);
+
+#[test]
+fn lists_worktrunk_trash_older_than_a_day_in_its_own_section() {
+    let fixture = Fixture::new();
+    let app = fixture.repo("app");
+    trash_entry(&app, "feature-1733000000", A_DAY_AND_AN_HOUR);
+    trash_entry(&app, "fresh-1733090000", AN_HOUR);
+    let infra = fixture.repo("infra");
+    trash_entry(&infra, "spike-1732000000", A_DAY_AND_AN_HOUR);
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        without_sizes(section(&stdout, "Remove")),
+        "  app    feature-1733000000  <size>\n  infra  spike-1732000000  <size>\n",
+        "{stdout}"
+    );
+    assert!(!stdout.contains("fresh"), "{stdout}");
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("Run balai clean to remove 2 Worktrunk trash entries."),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn without_trash_the_dry_run_has_no_trash_section() {
+    let fixture = Fixture::new();
+    fixture.repo("app");
+
+    let stdout = fixture.listing();
+
+    assert!(!stdout.contains("Worktrunk"), "{stdout}");
+}
+
+#[test]
+fn enabled_false_turns_the_worktrunk_trash_target_off() {
+    let fixture = Fixture::new();
+    let app = fixture.repo("app");
+    trash_entry(&app, "feature-1733000000", A_DAY_AND_AN_HOUR);
+    fixture.write_config(&format!(
+        "roots = [{:?}]\n\n[targets.worktrunk-trash]\nenabled = false\n",
+        fixture.projects()
+    ));
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        !text(&output.stdout).contains("Worktrunk"),
+        "{}",
+        text(&output.stdout)
+    );
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
+fn an_unknown_key_in_a_target_table_stops_with_an_error_that_names_it() {
+    let fixture = Fixture::new();
+    fixture.write_config(&format!(
+        "roots = [{:?}]\n\n[targets.worktrunk-trash]\nenable = false\n",
+        fixture.projects()
+    ));
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("unknown field `enable`"), "{stderr}");
+}
+
+#[test]
+fn repo_limits_the_worktrunk_trash_to_the_repositories_it_names() {
+    let fixture = Fixture::new();
+    for name in ["app", "infra"] {
+        let repo = fixture.repo(name);
+        trash_entry(&repo, &format!("{name}-1733000000"), A_DAY_AND_AN_HOUR);
+    }
+
+    let output = dry_run_with(&fixture, &["--repo", "app"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        without_sizes(section(&stdout, "Remove")),
+        "  app  app-1733000000  <size>\n",
+        "{stdout}"
+    );
+    assert!(!stdout.contains("infra-1733000000"), "{stdout}");
+}

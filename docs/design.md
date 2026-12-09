@@ -25,11 +25,11 @@ balai leaves these out:
 
 ## Product decisions
 
-Built so far: the worktree target and `balai clean`, with `--dry-run` (or
-`-n`), `--verbose` (or `-v`) and `--repo`. The other decisions on this page
-are settled and come later: unattended runs, `balai setup`, the schedule, the
-log and the notification, the Homebrew tap, and every target other than
-worktrees.
+Built so far: the worktree and Worktrunk trash targets, and `balai clean`,
+with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
+decisions on this page are settled and come later: unattended runs,
+`balai setup`, the schedule, the log and the notification, the Homebrew tap,
+and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
 - **Platform:** macOS. Linux support comes later.
@@ -49,7 +49,10 @@ worktrees.
 - `balai clean --repo <REPO>` limits a run to the repositories it names, by
   the folder name of a main checkout or a path to it, among those found under
   the roots. Repeat it to name more. balai still finds every repository, but
-  lists, fetches, reviews and prunes only the named ones.
+  lists, fetches, reviews and prunes only the named ones. `--repo` limits the
+  run to the repository targets, worktrees and Worktrunk trash. The targets
+  that belong to no repository, such as path, command and container targets,
+  sit out, and the plan names them.
 - `balai clean --unattended` starts an unattended run. The schedule uses it.
 - `balai setup` configures the schedule, the targets, and other settings.
 
@@ -75,6 +78,12 @@ attached, so an unattended run never waits for input.
   worktrees into scope. Otherwise balai considers only linked worktrees under
   a root, reports unresolvable paths and in-root stale records under Skipped,
   and skips pruning for that repository.
+- Each target has its own table, `[targets.<name>]`. `enabled = false` turns
+  the target off. A built-in target's table uses the target's name, such as
+  `[targets.worktrunk-trash]`. Path targets add `paths` and `older_than`, and
+  command targets add `command`, `requires` and `dry_run`. balai stops with a
+  config error that names an unknown target or an unknown key in a target's
+  table.
 - Each root starts with `/` or `~/`, or is `~` alone. When a root has any
   other form, such as `projects` or `~other/projects`, balai stops with an
   error that names the root and the config file, and exits with code 1. It
@@ -87,6 +96,11 @@ attached, so an unattended run never waits for input.
   an age. A command target runs a tool's cleanup command when the tool is
   installed.
 - Worktrees are built into the code, because their rules need git.
+- The Worktrunk trash target is built in and on by default. In each
+  repository, it removes the entries in
+  [Worktrunk](https://github.com/max-sixty/worktrunk)'s trash folder,
+  `.git/wt/trash/`, that haven't changed for 24 hours. Worktrunk stages a
+  removed worktree there.
 
 ### Runs
 
@@ -95,6 +109,10 @@ attached, so an unattended run never waits for input.
   unattended.
 - An interactive run lists the landed worktrees and asks once to remove all of
   them. Then it asks about each review.
+- After the worktree questions, an interactive run asks once for each other
+  target with candidates, such as "Remove 3 Worktrunk trash entries (1.2 GB)?".
+  No keeps that target's candidates and leaves the other targets as they are.
+  A target with no candidates adds nothing to the plan and asks nothing.
 - The same question gives the number of branches balai deletes and of
   repositories whose stale records it prunes. balai prunes only after you
   answer yes. It runs `git worktree prune` in each of those repositories, so
