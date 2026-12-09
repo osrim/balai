@@ -31,6 +31,8 @@ pub trait Launch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Keep,
+    /// Keeps this worktree and the given number of reviews after it, which are not shown.
+    KeepWithNext(usize),
     OpenPullRequest,
     OpenBranch,
     OpenFolder,
@@ -58,13 +60,14 @@ impl Launch for System {
 
 impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Choice::Keep => "Keep it",
-            Choice::OpenPullRequest => "Open the pull request",
-            Choice::OpenBranch => "Open the branch",
-            Choice::OpenFolder => "Open the folder",
-            Choice::Delete => "Delete the worktree...",
-        })
+        match self {
+            Choice::Keep => f.write_str("Keep it"),
+            Choice::KeepWithNext(after) => write!(f, "Keep it and the {after} after it"),
+            Choice::OpenPullRequest => f.write_str("Open the pull request"),
+            Choice::OpenBranch => f.write_str("Open the branch"),
+            Choice::OpenFolder => f.write_str("Open the folder"),
+            Choice::Delete => f.write_str("Delete the worktree..."),
+        }
     }
 }
 
@@ -75,3 +78,20 @@ impl fmt::Display for Interrupted {
 }
 
 impl std::error::Error for Interrupted {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeping_the_rest_names_how_many_follow() {
+        assert_eq!(
+            Choice::KeepWithNext(28).to_string(),
+            "Keep it and the 28 after it"
+        );
+        assert_eq!(
+            Choice::KeepWithNext(1).to_string(),
+            "Keep it and the 1 after it"
+        );
+    }
+}

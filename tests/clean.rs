@@ -591,6 +591,42 @@ fn a_resize_during_the_review_list_leaves_no_stray_lines() {
 }
 
 #[test]
+fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
+    let worktrees = Worktrees::new(false, true);
+    let later = worktrees
+        .fixture
+        .worktree(&worktrees.fixture.projects().join("app"), "zlater");
+    commit(&later, "later.txt");
+    age_worktree(&later);
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.press(DOWN);
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(!screen.contains("Review 2 of 2"), "{screen}");
+    assert_eq!(
+        lines_after(&ended, "Review 1 of 2: app work")
+            .into_iter()
+            .skip_while(|line| !line.starts_with(REVIEW_QUESTION))
+            .collect::<Vec<_>>(),
+        [
+            &format!("{REVIEW_QUESTION} Keep it and the 1 after it"),
+            "Nothing removed.",
+            "Kept 1 reviewed worktree and 1 not shown.",
+        ],
+        "{screen}"
+    );
+    assert!(worktrees.review().exists());
+    assert!(later.exists());
+}
+
+#[test]
 fn up_then_enter_then_enter_on_a_dirty_review_keeps_it_and_asks_again() {
     let worktrees = Worktrees::new(false, true);
     let draft = worktrees.review().join("draft.txt");

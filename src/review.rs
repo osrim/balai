@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 
@@ -30,11 +31,12 @@ pub fn ask_each(
     summary: &mut Summary,
 ) -> Result<()> {
     let repositories = plan.repositories();
+    let total = plan.reviews.len();
     for (index, review) in plan.reviews.iter().enumerate() {
         summary.asked = true;
         let heading = Heading {
             number: index + 1,
-            total: plan.reviews.len(),
+            total,
             repository: display::repository(&review.candidate.identity.repo, &repositories, home),
             branch: display::branch(review.candidate.identity.lossy_branch().as_deref()).to_owned(),
         };
@@ -49,29 +51,39 @@ pub fn ask_each(
             }
         };
         prompt.show(&card);
-        ask(review, &card, home, prompt, launch, summary)?;
+        let after = total - index - 1;
+        if ask(review, &card, after, home, prompt, launch, summary)?.is_break() {
+            break;
+        }
     }
     Ok(())
 }
 
+/// Asks about one review until it is answered; breaks when the reviews after it are kept unseen.
 fn ask(
     review: &Review,
     card: &Card,
+    after: usize,
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
     summary: &mut Summary,
-) -> Result<()> {
-    let choices = choices(review, card);
+) -> Result<ControlFlow<()>> {
+    let choices = choices(review, card, after);
     loop {
         match prompt.choose(QUESTION, &choices)? {
             Choice::Keep => {
                 summary.kept_reviews += 1;
-                return Ok(());
+                return Ok(ControlFlow::Continue(()));
+            }
+            Choice::KeepWithNext(after) => {
+                summary.kept_reviews += 1;
+                summary.not_shown = after;
+                return Ok(ControlFlow::Break(()));
             }
             Choice::Delete => {
                 if delete(review, card, home, prompt, summary)? {
-                    return Ok(());
+                    return Ok(ControlFlow::Continue(()));
                 }
             }
             choice => {
@@ -88,9 +100,10 @@ fn ask(
     }
 }
 
-fn choices(review: &Review, card: &Card) -> Vec<Choice> {
+fn choices(review: &Review, card: &Card, after: usize) -> Vec<Choice> {
     [
         Choice::Keep,
+        Choice::KeepWithNext(after),
         Choice::OpenPullRequest,
         Choice::OpenBranch,
         Choice::OpenFolder,
@@ -99,6 +112,7 @@ fn choices(review: &Review, card: &Card) -> Vec<Choice> {
     .into_iter()
     .filter(|choice| match choice {
         Choice::Keep => true,
+        Choice::KeepWithNext(after) => *after > 0,
         Choice::Delete => !card.changed,
         _ => opener(review, *choice).is_some(),
     })
@@ -124,7 +138,7 @@ fn opener(review: &Review, choice: Choice) -> Option<Command> {
             Some(command)
         }
         Choice::OpenFolder => Some(open(review.candidate.identity.path.as_ref())),
-        Choice::Delete | Choice::Keep => None,
+        Choice::Delete | Choice::Keep | Choice::KeepWithNext(_) => None,
     }
 }
 
@@ -951,6 +965,65 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             })
             .collect();
         assert_eq!(headings, expected);
+    }
+
+    fn three_reviews(fixture: &Fixture) -> Plan {
+        for name in ["first", "second", "third"] {
+            let worktree = fixture.worktree(name);
+            commit(&worktree, &format!("{name}.txt"), name);
+        }
+        fixture.plan()
+    }
+
+    #[test]
+    fn offers_keeping_the_ones_after_it_second_on_every_card_but_the_last() {
+        let fixture = Fixture::new();
+        let plan = three_reviews(&fixture);
+        let mut script = Script::new([
+            Reply::Pick(Choice::Keep),
+            Reply::Pick(Choice::Keep),
+            Reply::Pick(Choice::Keep),
+        ]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        let second_choices: Vec<Choice> = script.offered.iter().map(|offered| offered[1]).collect();
+        assert_eq!(
+            second_choices,
+            [
+                Choice::KeepWithNext(2),
+                Choice::KeepWithNext(1),
+                Choice::OpenFolder
+            ]
+        );
+    }
+
+    #[test]
+    fn keeping_the_ones_after_it_builds_and_asks_no_later_card() {
+        let fixture = Fixture::new();
+        let plan = three_reviews(&fixture);
+        let last = &plan.reviews[2].candidate.identity.path;
+        let head = git(last, &["rev-parse", "--git-path", "HEAD"]);
+        fs::write(last.join(head.trim()), "not a ref\n").unwrap();
+        let mut script = Script::new([
+            Reply::Pick(Choice::Keep),
+            Reply::Pick(Choice::KeepWithNext(1)),
+        ]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert_eq!(script.questions, [QUESTION, QUESTION]);
+        assert!(!script.shown.contains("Review 3 of 3"), "{}", script.shown);
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(!summary.interrupted);
+        assert_eq!((summary.kept_reviews, summary.not_shown), (2, 1));
+        for review in &plan.reviews {
+            assert!(review.candidate.identity.path.exists());
+        }
+        assert!(
+            report(&summary).ends_with("Kept 2 reviewed worktrees and 1 not shown.\n"),
+            "{summary}"
+        );
     }
 
     #[test]

@@ -18,7 +18,7 @@ in the default branch, or is the exact commit of a merged pull request.
 balai prints the plan, then asks once before it removes the landed worktrees
 without changes or submodules, deletes each of their branches that points at
 the landed commit, and prunes stale records. It skips locked worktrees, then
-asks about each other idle worktree one by one.
+asks about each other idle worktree one by one, until you keep the rest.
 
 Examples:
   balai clean --dry-run    See the plan, remove nothing

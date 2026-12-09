@@ -23,6 +23,8 @@ pub struct Summary {
     pub removed: usize,
     pub removed_reviews: usize,
     pub kept_reviews: usize,
+    /// Reviews kept without a card, after the person kept the rest of the queue.
+    pub not_shown: usize,
     pub deleted_branches: Vec<DeletedBranch>,
     pub freed: Size,
     pub pruned: usize,
@@ -305,11 +307,12 @@ impl Render for Report<'_> {
             writeln!(f, "Pruned {}.", count(summary.pruned, "stale record"))?;
         }
         if summary.kept_reviews > 0 {
-            writeln!(
-                f,
-                "Kept {}.",
-                count(summary.kept_reviews, "reviewed worktree")
-            )?;
+            let kept = count(summary.kept_reviews, "reviewed worktree");
+            if summary.not_shown > 0 {
+                writeln!(f, "Kept {kept} and {} not shown.", summary.not_shown)?;
+            } else {
+                writeln!(f, "Kept {kept}.")?;
+            }
         }
         if !summary.failures.is_empty() {
             writeln!(f)?;
@@ -582,6 +585,26 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
             render(&summary, Decision::PLAIN),
             "\nNothing removed.\nKept 2 reviewed worktrees.\n"
         );
+    }
+
+    #[test]
+    fn keeping_the_rest_of_the_queue_counts_the_reviews_not_shown() {
+        for (kept_reviews, not_shown, line) in [
+            (3, 28, "Kept 3 reviewed worktrees and 28 not shown."),
+            (1, 1, "Kept 1 reviewed worktree and 1 not shown."),
+        ] {
+            let summary = Summary {
+                asked: true,
+                kept_reviews,
+                not_shown,
+                ..Summary::default()
+            };
+
+            assert_eq!(
+                render(&summary, Decision::PLAIN),
+                format!("\nNothing removed.\n{line}\n")
+            );
+        }
     }
 
     #[test]
