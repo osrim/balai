@@ -10,19 +10,20 @@ use anyhow::Result;
 
 use crate::git;
 use crate::landed;
-use crate::plan::{Candidate, Failure, Plan, Review, Skipped};
+use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
+use crate::safety;
 use crate::size;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
 
-pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime) -> Plan {
+pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime, home: &Path) -> Plan {
     let cutoff = now
         .checked_sub(idle_period)
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut plan = Plan::default();
     for repo in find_repositories(roots, &mut plan) {
         match list(&repo) {
-            Ok(entries) => plan_repository(&repo, entries, cutoff, &mut plan),
+            Ok(entries) => plan_repository(&repo, entries, cutoff, home, &mut plan),
             Err(error) => plan.failures.push(Failure { path: repo, error }),
         }
     }
@@ -77,6 +78,8 @@ fn common_dir(dir: &Path, root: &Path) -> Result<PathBuf> {
 #[derive(Debug, PartialEq)]
 struct Entry {
     path: PathBuf,
+    head: String,
+    branch: Option<String>,
     locked: Option<String>,
     prunable: bool,
 }
@@ -96,9 +99,22 @@ fn parse_list(output: &[u8]) -> Vec<Entry> {
         match key {
             b"worktree" => entries.push(Entry {
                 path: PathBuf::from(OsStr::from_bytes(value)),
+                head: String::new(),
+                branch: None,
                 locked: None,
                 prunable: false,
             }),
+            b"HEAD" => {
+                if let Some(entry) = entries.last_mut() {
+                    entry.head = String::from_utf8_lossy(value).into_owned();
+                }
+            }
+            b"branch" => {
+                if let Some(entry) = entries.last_mut() {
+                    let reference = String::from_utf8_lossy(value);
+                    entry.branch = reference.strip_prefix("refs/heads/").map(str::to_owned);
+                }
+            }
             b"locked" => {
                 if let Some(entry) = entries.last_mut() {
                     entry.locked = Some(String::from_utf8_lossy(value).into_owned());
@@ -115,11 +131,17 @@ fn parse_list(output: &[u8]) -> Vec<Entry> {
     entries
 }
 
-fn plan_repository(repo: &Path, entries: Vec<Entry>, cutoff: SystemTime, plan: &mut Plan) {
-    let idle: Vec<PathBuf> = entries
+fn plan_repository(
+    repo: &Path,
+    entries: Vec<Entry>,
+    cutoff: SystemTime,
+    home: &Path,
+    plan: &mut Plan,
+) {
+    let idle: Vec<Entry> = entries
         .into_iter()
         .skip(1)
-        .filter_map(|entry| idle_unlocked(entry, cutoff, plan))
+        .filter_map(|entry| idle_unlocked(repo, entry, cutoff, plan))
         .collect();
     if idle.is_empty() {
         return;
@@ -135,27 +157,46 @@ fn plan_repository(repo: &Path, entries: Vec<Entry>, cutoff: SystemTime, plan: &
             Err("fetch failed")
         }
     };
-    for path in idle {
-        match review_reasons(&path, &default_branch) {
-            Ok(reasons) => {
-                let candidate = Candidate {
-                    size: size::measure(&path),
-                    path,
-                };
-                if reasons.is_empty() {
-                    plan.to_remove.push(candidate);
-                } else {
-                    plan.reviews.push(Review { candidate, reasons });
+    for entry in idle {
+        match review_reasons(&entry.path, &default_branch) {
+            Ok(reasons) if reasons.is_empty() => {
+                if let Err(refusal) = safety::removable(&entry.path, home) {
+                    plan.skipped.push(Skipped {
+                        path: entry.path,
+                        reason: format!("{refusal:#}"),
+                    });
+                    continue;
                 }
+                plan.to_remove.push(candidate(repo, entry));
             }
-            Err(error) => plan.failures.push(Failure { path, error }),
+            Ok(reasons) => plan.reviews.push(Review {
+                candidate: candidate(repo, entry),
+                reasons,
+            }),
+            Err(error) => plan.failures.push(Failure {
+                path: entry.path,
+                error,
+            }),
         }
     }
 }
 
-fn idle_unlocked(entry: Entry, cutoff: SystemTime, plan: &mut Plan) -> Option<PathBuf> {
+fn candidate(repo: &Path, entry: Entry) -> Candidate {
+    Candidate {
+        size: size::measure(&entry.path),
+        path: entry.path,
+        repo: repo.to_owned(),
+        head: entry.head,
+        branch: entry.branch,
+    }
+}
+
+fn idle_unlocked(repo: &Path, entry: Entry, cutoff: SystemTime, plan: &mut Plan) -> Option<Entry> {
     if entry.prunable {
-        plan.records_to_prune.push(entry.path);
+        plan.records_to_prune.push(StaleRecord {
+            repo: repo.to_owned(),
+            path: entry.path,
+        });
         return None;
     }
     if entry.locked.is_some() && !entry.path.exists() {
@@ -175,7 +216,7 @@ fn idle_unlocked(entry: Entry, cutoff: SystemTime, plan: &mut Plan) -> Option<Pa
                 });
                 None
             }
-            None => Some(entry.path),
+            None => Some(entry),
         },
         Err(error) => {
             plan.failures.push(Failure {
@@ -256,7 +297,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_list_reads_paths_locks_and_prunable_markers() {
+    fn parse_list_reads_paths_heads_branches_locks_and_prunable_markers() {
         let output = b"worktree /repo\0HEAD abc\0branch refs/heads/main\0\0\
 worktree /wt/locked\0HEAD def\0detached\0locked\0\0\
 worktree /wt/usb\0HEAD def\0detached\0locked on a USB drive\0\0\
@@ -267,21 +308,29 @@ worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points
             [
                 Entry {
                     path: PathBuf::from("/repo"),
+                    head: "abc".to_owned(),
+                    branch: Some("main".to_owned()),
                     locked: None,
                     prunable: false,
                 },
                 Entry {
                     path: PathBuf::from("/wt/locked"),
+                    head: "def".to_owned(),
+                    branch: None,
                     locked: Some(String::new()),
                     prunable: false,
                 },
                 Entry {
                     path: PathBuf::from("/wt/usb"),
+                    head: "def".to_owned(),
+                    branch: None,
                     locked: Some("on a USB drive".to_owned()),
                     prunable: false,
                 },
                 Entry {
                     path: PathBuf::from("/wt/gone"),
+                    head: "123".to_owned(),
+                    branch: Some("gone".to_owned()),
                     locked: None,
                     prunable: true,
                 },

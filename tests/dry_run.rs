@@ -19,7 +19,7 @@ impl Fixture {
         let root = dir.path().canonicalize().expect("canonical temp dir");
         fs::create_dir_all(root.join("home/.config/balai")).expect("config dir");
         fs::create_dir_all(root.join("projects")).expect("projects dir");
-        fs::create_dir_all(root.join("worktrees")).expect("worktrees dir");
+        fs::create_dir_all(root.join("home/worktrees")).expect("worktrees dir");
         let fixture = Self { _dir: dir, root };
         fixture.write_config(&format!(
             "roots = [{:?}]\n\n[worktrees]\nidle_days = 3\n",
@@ -34,6 +34,10 @@ impl Fixture {
 
     fn projects(&self) -> PathBuf {
         self.root.join("projects")
+    }
+
+    fn worktrees(&self) -> PathBuf {
+        self.root.join("home/worktrees")
     }
 
     fn repo(&self, name: &str) -> PathBuf {
@@ -53,7 +57,7 @@ impl Fixture {
     }
 
     fn worktree(&self, repo: &Path, name: &str) -> PathBuf {
-        let path = self.root.join("worktrees").join(name);
+        let path = self.worktrees().join(name);
         git(repo, &["worktree", "add", "-q", "-b", name]).arg(&path);
         run(git(repo, &["worktree", "add", "-q", "-b", name]).arg(&path));
         path
@@ -354,7 +358,7 @@ fn lists_each_worktree_once_when_a_root_also_holds_a_linked_worktree() {
     fixture.write_config(&format!(
         "roots = [{:?}, {:?}]\n",
         fixture.projects(),
-        fixture.root.join("worktrees")
+        fixture.worktrees()
     ));
 
     let listing = fixture.listing();
@@ -623,4 +627,32 @@ fn fetches_nothing_for_a_repository_without_idle_worktrees() {
     let output = fixture.dry_run();
 
     assert!(output.status.success(), "{}", text(&output.stdout));
+}
+
+#[test]
+fn skips_a_landed_worktree_outside_home() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let outside = fixture.root.join("elsewhere/feature");
+    run(git(&repo, &["worktree", "add", "-q", "-b", "feature"]).arg(&outside));
+    age_worktree(&outside);
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Skipped"), &outside);
+    assert!(line.contains("outside your home folder"), "{listing}");
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+}
+
+#[test]
+fn works_while_a_removal_run_holds_the_lock() {
+    let fixture = Fixture::new();
+    let lock_dir = fixture.root.join("home/Library/Caches/balai");
+    fs::create_dir_all(&lock_dir).expect("lock dir");
+    let lock = File::create(lock_dir.join("run.lock")).expect("lock file");
+    lock.try_lock().expect("lock");
+
+    let output = fixture.dry_run();
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
 }
