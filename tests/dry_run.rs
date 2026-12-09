@@ -1647,7 +1647,7 @@ fn calls_in<'a>(calls: &'a str, dir: &Path) -> Vec<&'a str> {
 }
 
 #[test]
-fn plans_with_one_remote_probe_and_at_most_four_git_calls_per_idle_worktree() {
+fn plans_with_one_remote_probe_and_at_most_five_git_calls_per_idle_worktree() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
     let worktrees: Vec<PathBuf> = ["one", "two", "three"]
@@ -1673,7 +1673,7 @@ fn plans_with_one_remote_probe_and_at_most_four_git_calls_per_idle_worktree() {
     );
     assert!(repository_calls.len() <= 6, "{calls}");
     for worktree in &worktrees {
-        assert!(calls_in(&calls, worktree).len() <= 4, "{calls}");
+        assert!(calls_in(&calls, worktree).len() <= 5, "{calls}");
     }
 }
 

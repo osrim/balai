@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::display;
 use crate::git;
-use crate::identity::Identity;
+use crate::identity::{self, Identity};
 use crate::landed::{
     self, Commits, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
 };
@@ -773,15 +773,26 @@ fn triage(repo: &Path, entry: Entry, may_prune: bool) -> Linked {
 }
 
 fn settle_idle(identity: Identity, locked: Option<String>, cutoff: SystemTime) -> Settled {
-    match idle_git_dir(&identity.path, cutoff) {
+    let idle = idle_git_dir(&identity.path, cutoff).and_then(|git_dir| {
+        git_dir
+            .map(|git_dir| Ok((git_dir, identity::checked_out(&identity.path)?)))
+            .transpose()
+    });
+    match idle {
         Ok(None) => Settled::Active,
-        Ok(Some(git_dir)) => match locked {
-            Some(reason) => Settled::Skip(Skipped {
-                identity,
-                reason: lock_reason(&reason),
-            }),
-            None => Settled::Idle(Idle { identity, git_dir }),
-        },
+        Ok(Some((git_dir, reference))) => {
+            let identity = Identity {
+                reference,
+                ..identity
+            };
+            match locked {
+                Some(reason) => Settled::Skip(Skipped {
+                    identity,
+                    reason: lock_reason(&reason),
+                }),
+                None => Settled::Idle(Idle { identity, git_dir }),
+            }
+        }
         Err(error) => Settled::Fail(Failure {
             step: Step::Worktree(identity),
             error,

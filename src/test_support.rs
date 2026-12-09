@@ -392,12 +392,12 @@ impl Fixture {
         );
     }
 
-    /// The worktree as `git worktree list` would show it.
+    /// The worktree as balai plans it.
     pub fn identity(&self, worktree: &Path) -> Identity {
         let head = git_command(worktree, &["rev-parse", "--verify", "-q", "HEAD"])
             .output()
             .unwrap();
-        let reference = git_command(worktree, &["symbolic-ref", "-q", "HEAD"])
+        let reference = git_command(worktree, &["symbolic-ref", "--no-recurse", "-q", "HEAD"])
             .output()
             .unwrap();
         Identity {
