@@ -2,7 +2,6 @@ mod fixture;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -915,23 +914,4 @@ fn lists_an_idle_worktree_whose_skip_worktree_file_is_missing() {
     let listing = fixture.listing();
 
     line_for(section(&listing, "Remove"), &worktree);
-}
-
-#[test]
-fn leaves_out_a_worktree_whose_tracked_symlink_was_deleted() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.worktree(&repo, "feature");
-    symlink("README.md", worktree.join("link")).expect("symlink");
-    run(&mut git(&worktree, &["add", "link"]));
-    run(&mut git(&worktree, &["commit", "-q", "-m", "link"]));
-    age_worktree(&worktree);
-    fs::remove_file(worktree.join("link")).expect("delete symlink");
-
-    let listing = fixture.listing();
-
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
 }

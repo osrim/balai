@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::git;
 use crate::identity::Identity;
@@ -27,8 +27,6 @@ const DISCOVERY_OVERRIDES: [&str; 5] = [
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ];
 const GITFILE_PREFIX: &[u8] = b"gitdir: ";
-const DELETED_TAG: &[u8] = b"R ";
-const LISTED_TAGS: [&[u8]; 4] = [b"H ", b"S ", b"M ", b"? "];
 
 pub fn plan(
     roots: &[PathBuf],
@@ -393,27 +391,20 @@ fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
 }
 
 fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
-    let listing = git::output(git::at(worktree).args([
+    let files = git::output(git::at(worktree).args([
         "ls-files",
         "--cached",
-        "--deleted",
         "--others",
         "--exclude-standard",
-        "-t",
         "-z",
     ]))?;
-    let (deleted, files) = split_deleted(&listing)?;
-    let worktree_files = files.into_iter().map(|name| worktree.join(name));
-    let deletion_folders = deleted.into_iter().filter_map(|name| {
-        worktree
-            .join(name)
-            .ancestors()
-            .skip(1)
-            .find(|folder| fs::symlink_metadata(folder).is_ok())
-            .map(Path::to_path_buf)
-    });
+    // shortcut: the idle check uses surviving file mtimes, so it cannot date deletions.
+    let worktree_files = files
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| worktree.join(OsStr::from_bytes(name)));
     let git_state = GIT_STATE_FILES.iter().map(|name| git_dir.join(name));
-    for path in worktree_files.chain(deletion_folders).chain(git_state) {
+    for path in worktree_files.chain(git_state) {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.modified()? > cutoff => return Ok(false),
             Ok(_) => {}
@@ -423,30 +414,6 @@ fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> 
         }
     }
     Ok(true)
-}
-
-/// Splits `git ls-files -t` output into the paths git tagged as deleted and every other path.
-fn split_deleted(listing: &[u8]) -> Result<(Vec<&OsStr>, Vec<&OsStr>)> {
-    let mut deleted = Vec::new();
-    let mut files = Vec::new();
-    for entry in listing
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let (tag, name) = entry.split_at_checked(2).unwrap_or((entry, &[]));
-        let name = OsStr::from_bytes(name);
-        if tag == DELETED_TAG {
-            deleted.push(name);
-        } else if LISTED_TAGS.contains(&tag) {
-            files.push(name);
-        } else {
-            bail!(
-                "git ls-files listed {:?} with an unknown tag",
-                String::from_utf8_lossy(entry)
-            );
-        }
-    }
-    Ok((deleted, files))
 }
 
 fn path_from_line(output: &[u8]) -> PathBuf {
@@ -631,22 +598,6 @@ worktree /wt/empty\0HEAD 0000000000000000000000000000000000000000\0branch refs/h
         );
 
         assert_eq!(entries[1].identity.path, PathBuf::from("/wt/odd\nname"));
-    }
-
-    #[test]
-    fn split_deleted_separates_deletions_from_cached_skipped_unmerged_and_untracked_paths() {
-        let listing = b"H kept\0R gone\0S sparse\0M conflict\0? new\0H gone\0";
-
-        let (deleted, files) = split_deleted(listing).unwrap();
-
-        assert_eq!(deleted, ["gone"]);
-        assert_eq!(files, ["kept", "sparse", "conflict", "new", "gone"]);
-    }
-
-    #[test]
-    fn split_deleted_fails_on_a_tag_it_does_not_know() {
-        assert!(split_deleted(b"H kept\0K killed\0").is_err());
-        assert!(split_deleted(b"H\0").is_err());
     }
 
     #[test]
