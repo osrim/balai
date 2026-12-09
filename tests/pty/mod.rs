@@ -4,7 +4,8 @@ mod screen;
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, ioctl_fionread};
+use rustix::process::{ioctl_tiocsctty, setsid};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Termios, Winsize, tcgetattr, tcsetwinsize};
 
@@ -67,7 +69,18 @@ impl Pty {
         (ended.status, ended.output)
     }
 
+    /// Starts `command` in a new session with the pty as its controlling terminal, as a shell
+    /// would, so Ctrl-C outside raw mode is SIGINT and `/dev/tty` is the pty.
     pub fn spawn(self, mut command: Command) -> Session {
+        let terminal = self.terminal.as_raw_fd();
+        // SAFETY: setsid and the ioctl are async-signal-safe; `terminal` stays open until exec.
+        unsafe {
+            command.pre_exec(move || {
+                setsid()?;
+                ioctl_tiocsctty(BorrowedFd::borrow_raw(terminal))?;
+                Ok(())
+            });
+        }
         let child = command.spawn().expect("command starts");
         drop(command);
         let controller = File::from(self.controller);
@@ -108,6 +121,11 @@ pub struct Ended {
 }
 
 impl Session {
+    /// Waits until the command has written `text`.
+    pub fn wait_for(&self, text: &str) {
+        self.wait_until(&format!("{text:?}"), || self.output().contains(text));
+    }
+
     /// Waits until the command has written `text` and waits for a key.
     pub fn wait_for_question(&self, text: &str) {
         self.wait_for_question_again(text, 1);
@@ -150,7 +168,7 @@ impl Session {
             }
             thread::sleep(Duration::from_millis(10));
         };
-        let modes = tcgetattr(&self.terminal).expect("read the terminal modes");
+        let modes = tcgetattr(&self.controller).expect("read the terminal modes");
         drop(self.terminal);
         self.reader.join().expect("pty reader");
         let output = String::from_utf8(self.output.lock().expect("pty output").clone())

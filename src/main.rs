@@ -1,5 +1,6 @@
 mod cli;
 mod config;
+mod detached;
 mod display;
 mod fetch;
 mod gh;
@@ -54,12 +55,13 @@ fn main() -> anyhow::Result<ExitCode> {
 }
 
 fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<ExitCode> {
+    detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
     let config = config::load(&home)?;
     if args.dry_run {
         let plan = build_plan(&config, &home);
         screen.print(&plan)?;
-        return Ok(exit_code(plan.failures.is_empty()));
+        return Ok(exit_code(!plan.has_failed_steps()));
     }
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         bail!(
@@ -80,7 +82,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
     }
     Ok(exit_code(
-        plan.failures.is_empty() && summary.failures.is_empty(),
+        !plan.has_failed_steps() && summary.failures.is_empty(),
     ))
 }
 
@@ -102,12 +104,14 @@ fn remove_then_review(
 
 fn build_plan(config: &Config, home: &Path) -> Plan {
     let idle_period = DAY * config.worktrees.idle_days;
+    let deadline = detached::deadline();
     worktrees::plan(
         &config.roots,
         idle_period,
         SystemTime::now(),
         home,
-        &mut gh::Cli,
+        deadline,
+        &mut gh::Cli { deadline },
     )
 }
 

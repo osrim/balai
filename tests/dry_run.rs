@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::SystemTime;
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use fixture::*;
 
@@ -1260,4 +1261,260 @@ fn lists_an_idle_worktree_whose_skip_worktree_file_is_missing() {
     let listing = fixture.listing();
 
     line_for(section(&listing, "Remove"), &worktree);
+}
+
+/// The deadline of every fetch and gh call in these tests, in seconds.
+const TEST_DEADLINE: &str = "1";
+
+impl Fixture {
+    /// A GitHub repository whose origin is on `host` instead.
+    fn repo_on_host(&self, name: &str, host: &str) -> PathBuf {
+        let repo = self.github_repo(name);
+        let url = format!("git@{host}:acme/{name}.git");
+        run(&mut git(&repo, &["remote", "set-url", "origin", &url]));
+        repo
+    }
+
+    /// An ssh that logs `<host> <pid>` to the returned log, then hangs for hosts matching
+    /// `hanging` and fails at once for repositories matching `refused`.
+    fn ssh_hanging_for(&self, hanging: &str, refused: &str) -> PathBuf {
+        let log = self.root.join("ssh.log");
+        self.write_script(
+            "ssh",
+            &format!(
+                "echo \"$1 $$ $GIT_TERMINAL_PROMPT\" >> \"{log}\"\n\
+case $1 in {hanging}) exec /bin/sleep 60 ;; esac\n\
+case $2 in {refused}) echo 'Permission denied (publickey).' >&2; exit 255 ;; esac\n\
+repo=${{2#*/}}\nexec git upload-pack \"{upstream}/${{repo%.git\\'}}\"\n",
+                log = log.display(),
+                upstream = self.root.join("upstream").display(),
+            ),
+        );
+        log
+    }
+
+    /// A logged-in gh that logs `<command> <pid> <GH_PROMPT_DISABLED>`, then hangs on
+    /// `hanging` (`auth`, `api` or none) and finds no pull request.
+    fn gh_hanging_on(&self, hanging: &str) -> PathBuf {
+        let log = self.root.join("gh-calls.log");
+        self.write_script(
+            "gh",
+            &format!(
+                "echo \"$1 $$ $GH_PROMPT_DISABLED\" >> \"{log}\"\n\
+[ \"$1\" = '{hanging}' ] && exec /bin/sleep 60\n\
+[ \"$1\" = auth ] && exit 0\n\
+{answer}\n",
+                log = log.display(),
+                answer = self.gh_answer(),
+            ),
+        );
+        log
+    }
+
+    fn spawn_with_test_deadline(&self) -> Child {
+        self.dry_run_command()
+            .env("BALAI_TEST_DEADLINE", TEST_DEADLINE)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("balai starts")
+    }
+
+    fn dry_run_with_test_deadline(&self) -> (Output, Duration) {
+        let started = Instant::now();
+        let output = self
+            .spawn_with_test_deadline()
+            .wait_with_output()
+            .expect("balai runs");
+        (output, started.elapsed())
+    }
+}
+
+/// The pids of the logged calls, each line `<what> <pid> ...`.
+fn logged_pids(log: &Path) -> Vec<String> {
+    events(log)
+        .iter()
+        .filter_map(|line| line.split(' ').nth(1).map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn bounds_fetches_and_gh_calls_that_never_answer() {
+    let fixture = Fixture::new();
+    let first = fixture.github_repo("app");
+    let first_worktree = idle_worktree_ahead(&fixture, &first, "feature");
+    let second = fixture.repo_on_host("lib", "gitlab.example");
+    let second_worktree = idle_worktree_ahead(&fixture, &second, "feature-lib");
+    let fetches = fixture.ssh_hanging_for("*", "none");
+    let gh_calls = fixture.gh_hanging_on("auth");
+    let started = Instant::now();
+
+    let child = fixture.spawn_with_test_deadline();
+    while events(&fetches).len() < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the second repository's fetch didn't start: {:?}",
+            events(&fetches)
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().expect("balai runs");
+
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    for worktree in [&first_worktree, &second_worktree] {
+        let line = line_for(section(&listing, "Review"), worktree);
+        assert!(line.ends_with("  fetch failed"), "{listing}");
+    }
+    assert_eq!(
+        section(&listing, "Failed").trim_end(),
+        "  github.com: git fetch got no answer within 1 s\n    1 repository not fetched: app\n  \
+gitlab.example: git fetch got no answer within 1 s\n    1 repository not fetched: lib"
+    );
+    assert_eq!(
+        section(&listing, "Skipped checks"),
+        "  pull request check: gh auth status got no answer within 1 s (1 worktree)\n  \
+pull request check: remote isn't GitHub (1 worktree)"
+    );
+    let mut pids = logged_pids(&fetches);
+    pids.extend(logged_pids(&gh_calls));
+    assert_eq!(pids.len(), 3, "{pids:?}");
+    assert_all_ended(&pids);
+}
+
+#[test]
+fn skips_the_other_fetches_to_a_host_after_its_first_timeout() {
+    let fixture = Fixture::new();
+    for index in 0..3 {
+        let repo = fixture.github_repo(&format!("app{index}"));
+        idle_worktree_ahead(&fixture, &repo, &format!("feature{index}"));
+    }
+    let fetches = fixture.ssh_hanging_for("*@github.com", "none");
+    fixture.gh(true, &[]);
+
+    let (output, elapsed) = fixture.dry_run_with_test_deadline();
+
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    assert_eq!(events(&fetches).len(), 1, "{:?}", events(&fetches));
+    assert_eq!(
+        section(&listing, "Failed").trim_end(),
+        "  github.com: git fetch got no answer within 1 s\n    \
+3 repositories not fetched: app0, app1 and 1 more"
+    );
+    assert_eq!(
+        section(&listing, "Review").matches("fetch failed").count(),
+        3
+    );
+    assert_all_ended(&logged_pids(&fetches));
+}
+
+#[test]
+fn a_fetch_that_fails_at_once_does_not_skip_its_host() {
+    let fixture = Fixture::new();
+    let refused = fixture.github_repo("app0");
+    idle_worktree_ahead(&fixture, &refused, "feature0");
+    let fetched = fixture.github_repo("app1");
+    let landed = fixture.idle_worktree(&fetched, "landed");
+    let fetches = fixture.ssh_hanging_for("none", "*app0*");
+    fixture.gh(true, &[]);
+
+    let (output, _) = fixture.dry_run_with_test_deadline();
+
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    assert_eq!(events(&fetches).len(), 2, "{:?}", events(&fetches));
+    line_for(section(&listing, "Remove"), &landed);
+    let failure = line_for(section(&listing, "Failed"), &refused);
+    assert!(
+        failure.contains("can't fetch main from origin"),
+        "{listing}"
+    );
+    assert!(
+        failure.contains("Permission denied (publickey)."),
+        "{listing}"
+    );
+}
+
+#[test]
+fn fails_the_repositories_not_looked_up_after_a_pull_request_lookup_timeout() {
+    let fixture = Fixture::new();
+    let mut worktrees = Vec::new();
+    for index in 0..2 {
+        let repo = fixture.github_repo(&format!("app{index}"));
+        worktrees.push(idle_worktree_ahead(
+            &fixture,
+            &repo,
+            &format!("feature{index}"),
+        ));
+    }
+    let gh_calls = fixture.gh_hanging_on("api");
+
+    let (output, elapsed) = fixture.dry_run_with_test_deadline();
+
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    let calls = events(&gh_calls);
+    assert_eq!(
+        calls.iter().filter(|call| call.starts_with("api ")).count(),
+        1,
+        "{calls:?}"
+    );
+    for worktree in &worktrees {
+        let line = line_for(section(&listing, "Review"), worktree);
+        assert!(line.ends_with("  not in the default branch"), "{listing}");
+    }
+    assert_eq!(
+        section(&listing, "Failed").trim_end(),
+        "  pull request lookup: gh got no answer from github.com within 1 s\n    \
+2 repositories not looked up: app0 and app1"
+    );
+    assert_all_ended(&logged_pids(&gh_calls));
+}
+
+#[test]
+fn runs_fetches_and_gh_calls_that_cannot_prompt() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    idle_worktree_ahead(&fixture, &repo, "feature");
+    let fetches = fixture.ssh_hanging_for("none", "none");
+    let gh_calls = fixture.gh_hanging_on("none");
+
+    let output = fixture.dry_run();
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let fetches = events(&fetches);
+    assert!(
+        fetches.iter().all(|line| line.ends_with(" 0")),
+        "{fetches:?}"
+    );
+    let calls = events(&gh_calls);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|line| line.ends_with(" 1")), "{calls:?}");
+}
+
+#[test]
+fn leaves_fetch_head_as_it_was_after_a_fetch_timeout() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    idle_worktree_ahead(&fixture, &repo, "feature");
+    let fetch_head = repo.join(".git/FETCH_HEAD");
+    fs::write(&fetch_head, "earlier fetch\n").expect("FETCH_HEAD");
+    fixture.ssh_hanging_for("*", "none");
+    fixture.gh(true, &[]);
+
+    let (output, _) = fixture.dry_run_with_test_deadline();
+
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stdout));
+    assert_eq!(
+        fs::read_to_string(&fetch_head).expect("FETCH_HEAD"),
+        "earlier fetch\n"
+    );
 }

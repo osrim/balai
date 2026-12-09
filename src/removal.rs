@@ -152,7 +152,9 @@ mod tests {
     use super::*;
 
     use crate::gh::State;
-    use crate::plan::StaleRecord;
+    use std::time::{Duration, Instant};
+
+    use crate::plan::{StaleRecord, Step, Unanswered};
     use crate::test_support::{
         Fixture, GitHub, NON_UTF8_REF, Reply, SUBMODULE, Script, git, git_command, init_submodules,
         sgr_codes, strip, styled, text, worktree_on_non_utf8_branch,
@@ -414,6 +416,51 @@ mod tests {
         assert!(
             failure.contains("can't fetch trunk from origin"),
             "{failure}"
+        );
+    }
+
+    #[test]
+    fn keeps_the_default_branch_of_a_worktree_a_merged_pull_request_landed_after_a_fetch_timeout() {
+        let fixture = Fixture::new();
+        git(
+            &fixture.repo,
+            &["remote", "add", "origin", "git@github.com:acme/app.git"],
+        );
+        git(
+            &fixture.repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        fixture.hang_origin_fetch();
+        let trunk = fixture.worktree("trunk");
+        let head = git(&trunk, &["rev-parse", "HEAD"]);
+        let mut github = GitHub::default().with("trunk", State::Merged, head.trim());
+        let started = Instant::now();
+        let plan = fixture.plan_within(Duration::from_secs(1), &mut github);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!trunk.exists());
+        assert!(fixture.has_branch("trunk"));
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(plan.failures.is_empty(), "{plan}");
+        assert_eq!(
+            plan.unanswered,
+            [Unanswered {
+                step: Step::Fetch,
+                host: "github.com".to_owned(),
+                deadline: Duration::from_secs(1),
+                repositories: vec![fixture.repo.clone()],
+            }]
         );
     }
 

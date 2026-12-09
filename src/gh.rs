@@ -2,9 +2,11 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::detached::{self, NoAnswer};
 use crate::landed::{Lookup, PullRequests};
 
 pub const HOST: &str = "github.com";
@@ -38,17 +40,26 @@ impl fmt::Display for State {
     }
 }
 
-/// Looks up pull requests by running the `gh` found on PATH.
-pub struct Cli;
+/// Looks up pull requests by running the `gh` found on PATH, each call within `deadline`.
+pub struct Cli {
+    pub deadline: Duration,
+}
 
 impl PullRequests for Cli {
-    fn unavailable_reason(&mut self) -> Option<&'static str> {
-        match run(["auth", "status", "--active", "--hostname", HOST]) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Some("gh isn't installed"),
-            Err(_) => Some("gh can't run"),
-            Ok(output) if !output.status.success() => Some("gh isn't logged in"),
-            Ok(_) => None,
-        }
+    fn unavailable_reason(&mut self) -> Option<String> {
+        let reason = match self.run(["auth", "status", "--active", "--hostname", HOST]) {
+            Err(error) if error.kind() == ErrorKind::NotFound => "gh isn't installed",
+            Err(_) => "gh can't run",
+            Ok(None) => {
+                return Some(format!(
+                    "gh auth status got no answer within {}",
+                    detached::seconds(self.deadline)
+                ));
+            }
+            Ok(Some(output)) if !output.status.success() => "gh isn't logged in",
+            Ok(Some(_)) => return None,
+        };
+        Some(reason.to_owned())
     }
 
     fn pull_requests(
@@ -57,7 +68,13 @@ impl PullRequests for Cli {
         lookups: &[Lookup],
     ) -> Vec<Result<Vec<PullRequest>>> {
         look_up(lookups, |requests| {
-            let output = run(graphql_arguments(repository, requests)?).context("can't run gh")?;
+            let output = self
+                .run(graphql_arguments(repository, requests)?)
+                .context("can't run gh")?
+                .ok_or_else(|| NoAnswer {
+                    host: Some(HOST.to_owned()),
+                    deadline: self.deadline,
+                })?;
             if !output.status.success() {
                 bail!(
                     "gh failed: {}",
@@ -69,9 +86,16 @@ impl PullRequests for Cli {
     }
 }
 
-/// Every `gh` process balai starts.
-fn run(arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<Output> {
-    Command::new("gh").args(arguments).output()
+impl Cli {
+    /// Every `gh` process balai starts: `None` when it gave no answer within the deadline.
+    fn run(
+        &self,
+        arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> io::Result<Option<Output>> {
+        let mut command = Command::new("gh");
+        command.args(arguments).env("GH_PROMPT_DISABLED", "1");
+        detached::run(&mut command, self.deadline, || false)
+    }
 }
 
 /// One branch of a call, with the cursor of the page to start after.
@@ -93,6 +117,8 @@ enum Progress {
     Pending(Option<String>),
     Done,
     Failed(String),
+    /// gh gave no answer, so no further call starts.
+    Unanswered(NoAnswer),
 }
 
 struct Branch<'a> {
@@ -153,7 +179,7 @@ fn look_up(
                         branch: branch.lookup.branch,
                         after: match &branch.progress {
                             Progress::Pending(after) => after.as_deref(),
-                            Progress::Done | Progress::Failed(_) => None,
+                            Progress::Done | Progress::Failed(_) | Progress::Unanswered(_) => None,
                         },
                     }
                 })
@@ -166,18 +192,29 @@ fn look_up(
                     branches[index].add(page);
                 }
             }
-            Err(error) => {
-                let message = format!("{error:#}");
-                for index in batch {
-                    branches[index].progress = Progress::Failed(message.clone());
+            Err(error) => match error.downcast::<NoAnswer>() {
+                Ok(no_answer) => {
+                    for branch in &mut branches {
+                        if let Progress::Pending(_) = branch.progress {
+                            branch.progress = Progress::Unanswered(no_answer.clone());
+                        }
+                    }
+                    break;
                 }
-            }
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    for index in batch {
+                        branches[index].progress = Progress::Failed(message.clone());
+                    }
+                }
+            },
         }
     }
     branches
         .into_iter()
         .map(|branch| match branch.progress {
             Progress::Failed(message) => Err(anyhow!(message)),
+            Progress::Unanswered(no_answer) => Err(no_answer.into()),
             Progress::Pending(_) | Progress::Done => Ok(branch.pull_requests),
         })
         .collect()
@@ -598,6 +635,31 @@ states:[OPEN,CLOSED,MERGED],first:100,after:$c0,orderBy:{field:CREATED_AT,direct
             assert_eq!(format!("{error:#}"), "gh failed: HTTP 502");
         }
         assert!(found[1..50].iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn a_call_without_an_answer_starts_no_further_call() {
+        let branches = names(120);
+        let mut calls = 0;
+        let silent = NoAnswer {
+            host: Some(HOST.to_owned()),
+            deadline: Duration::from_secs(30),
+        };
+
+        let found = look_up(&lookups(&branches), |_| {
+            calls += 1;
+            match calls {
+                1 => Ok((0..50).map(last_page).collect()),
+                _ => Err(silent.clone().into()),
+            }
+        });
+
+        assert_eq!(calls, 2);
+        assert!(found[..50].iter().all(Result::is_ok));
+        for result in &found[50..] {
+            let error = result.as_ref().unwrap_err();
+            assert_eq!(error.downcast_ref::<NoAnswer>(), Some(&silent));
+        }
     }
 
     #[test]
