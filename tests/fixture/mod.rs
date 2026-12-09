@@ -157,16 +157,17 @@ done"#
         log
     }
 
-    /// Logs the start and end of each `git fetch`, which waits `delay` seconds before it runs.
-    pub fn trace_git_fetches(&self, delay: &str) -> PathBuf {
-        let log = self.root.join("fetches.log");
+    /// Logs the start and end of each `git` call with `argument`, which waits `delay` seconds
+    /// before it runs.
+    pub fn trace_git(&self, argument: &str, delay: &str) -> PathBuf {
+        let log = self.root.join("git-trace.log");
         let git = self.root.join("bin/git");
         fs::remove_file(&git).expect("remove the git link before writing over it");
         self.write_script(
             "git",
             &format!(
                 "case \" $* \" in\n\
-  *' fetch '*)\n\
+  *' {argument} '*)\n\
     echo start >> \"{log}\"\n\
     \"{sleep}\" {delay} || exit 1\n\
     \"{real}\" \"$@\"\n\
