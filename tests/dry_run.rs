@@ -2691,7 +2691,7 @@ fn the_container_target_lists_what_each_runtime_would_prune() {
         "docker",
         "case \"$*\" in\n\
          'container ls --all'*) printf 'c1\\t2020-01-01 10:00:00 +0100 CET\\told-web-1\\n' ;;\n\
-         'image ls'*) printf 'sha256:aaa\\t2020-01-01 10:00:00 +0100 CET\\tredis:7.0\\n' ;;\n\
+         'image ls'*) printf 'sha256:aaa\\tredis:7.0\\n' ;;\n\
          esac\n",
     );
 

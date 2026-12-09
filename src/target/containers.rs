@@ -112,28 +112,30 @@ impl Runtime {
                 used.insert(image_id(&row[0]).to_owned());
             }
         }
-        let mut images: Vec<(String, u64, Vec<String>)> = Vec::new();
+        let mut images: Vec<(String, Vec<String>)> = Vec::new();
         for row in list(&[
             "image",
             "ls",
             "--no-trunc",
+            "--filter",
+            &until(cutoff),
             "--format",
-            "{{.ID}}\t{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}",
+            "{{.ID}}\t{{.Repository}}:{{.Tag}}",
         ])? {
-            let [id, created, name] = fields(&row)?;
+            let [id, name] = fields(&row)?;
             let id = image_id(id);
             let name = if name == "<none>:<none>" {
                 id.chars().take(12).collect()
             } else {
                 name.to_owned()
             };
-            match images.iter_mut().find(|(seen, _, _)| seen == id) {
-                Some((_, _, names)) => names.push(name),
-                None => images.push((id.to_owned(), created_at(created)?, vec![name])),
+            match images.iter_mut().find(|(seen, _)| seen == id) {
+                Some((_, names)) => names.push(name),
+                None => images.push((id.to_owned(), vec![name])),
             }
         }
-        for (id, created, names) in images {
-            if created < cutoff && !used.contains(&id) {
+        for (id, names) in images {
+            if !used.contains(&id) {
                 candidates.push(Candidate::new("image", &names.join(", ")));
             }
         }
@@ -159,7 +161,7 @@ impl Runtime {
 
     /// The commands that remove what `candidates` lists, never volumes or the build cache.
     fn prune(&self, cutoff: u64) -> Vec<Vec<String>> {
-        let until = format!("until={cutoff}");
+        let until = until(cutoff);
         let objects: &[&[&str]] = match self.kind {
             Kind::Docker => &[&["container"], &["image", "--all"], &["network"]],
             Kind::Podman => &[&["system", "--all"]],
@@ -208,6 +210,11 @@ fn fields<const N: usize>(row: &[String]) -> Result<[&str; N]> {
     fields
         .try_into()
         .map_err(|_| anyhow!("can't read this line of a list: {}", row.join("\t")))
+}
+
+/// The filter that selects what was created before `cutoff`, in Unix seconds.
+fn until(cutoff: u64) -> String {
+    format!("until={cutoff}")
 }
 
 fn image_id(id: &str) -> &str {
@@ -730,12 +737,11 @@ mod tests {
                 (
                     "image ls",
                     &[
-                        format!("sha256:aaa\t{OLD}\tweb:latest"),
-                        format!("sha256:bbb\t{OLD}\tpostgres:16"),
-                        format!("sha256:ccc\t{OLD}\tredis:7.0"),
-                        format!("sha256:ccc\t{OLD}\tredis:7"),
-                        format!("sha256:ddd0123456789abcdef\t{OLD}\t<none>:<none>"),
-                        format!("sha256:eee\t{NEW}\tnode:24"),
+                        "sha256:aaa\tweb:latest".to_owned(),
+                        "sha256:bbb\tpostgres:16".to_owned(),
+                        "sha256:ccc\tredis:7.0".to_owned(),
+                        "sha256:ccc\tredis:7".to_owned(),
+                        "sha256:ddd0123456789abcdef\t<none>:<none>".to_owned(),
                     ],
                 ),
                 (
@@ -788,8 +794,14 @@ mod tests {
         );
         assert_eq!(containers.dry_run_work(), ["prune Docker"]);
         assert_eq!(
-            fakes.calls()[3],
-            "container inspect --format {{.Image}} c3 c4"
+            fakes.calls()[3..5],
+            [
+                "container inspect --format {{.Image}} c3 c4".to_owned(),
+                format!(
+                    "image ls --no-trunc --filter until={CUTOFF} --format {{{{.ID}}}}\t\
+                     {{{{.Repository}}}}:{{{{.Tag}}}}"
+                ),
+            ]
         );
     }
 
