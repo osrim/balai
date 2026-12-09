@@ -86,7 +86,7 @@ impl Summary {
     pub fn record_removal(&mut self, candidate: &Candidate, outcome: Outcome) -> bool {
         let (removed, failure) = match outcome {
             Outcome::Removed => (true, None),
-            Outcome::RemovedKeepingBranch(error) => {
+            Outcome::RemovedWithBranchError(error) => {
                 (true, Some(error.context("removed the worktree")))
             }
             Outcome::Kept(error) => (false, Some(error)),
