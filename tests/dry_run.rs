@@ -764,6 +764,22 @@ fn looks_up_the_exact_branch_name_when_a_tag_shares_it() {
 }
 
 #[test]
+fn shows_the_merged_pull_request_of_a_worktree_with_changes() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
+    fs::write(worktree.join("README.md"), "changed\n").expect("change");
+    age_worktree(&worktree);
+    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("has changes"), "{listing}");
+    assert!(line.contains(PR_URL), "{listing}");
+}
+
+#[test]
 fn ignores_a_merged_pull_request_whose_head_is_another_commit() {
     let fixture = Fixture::new();
     let repo = fixture.github_repo("app");

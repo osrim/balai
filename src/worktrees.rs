@@ -217,7 +217,7 @@ fn review_reasons(
     pull_request_rule: &mut PullRequestRule,
 ) -> Result<(Vec<&'static str>, Option<PullRequest>)> {
     let mut reasons = Vec::new();
-    let mut unmerged_pull_request = None;
+    let mut pull_request = None;
     let in_default_branch = match default_branch {
         Ok(reference) => landed::head_is_in(worktree, reference)?,
         Err(reason) => {
@@ -229,23 +229,20 @@ fn review_reasons(
         match pull_request_rule.pull_request(worktree, origin)? {
             None if default_branch.is_ok() => reasons.push("not in the default branch"),
             None => {}
-            Some(pull_request) => match pull_request.state {
-                State::Merged => reasons.clear(),
-                State::Open => {
-                    reasons.push("pull request open");
-                    unmerged_pull_request = Some(pull_request);
+            Some(found) => {
+                match found.state {
+                    State::Merged => reasons.clear(),
+                    State::Open => reasons.push("pull request open"),
+                    State::Closed => reasons.push("pull request closed without merging"),
                 }
-                State::Closed => {
-                    reasons.push("pull request closed without merging");
-                    unmerged_pull_request = Some(pull_request);
-                }
-            },
+                pull_request = Some(found);
+            }
         }
     }
     if !is_clean(worktree)? {
         reasons.push("has changes");
     }
-    Ok((reasons, unmerged_pull_request))
+    Ok((reasons, pull_request))
 }
 
 fn is_clean(worktree: &Path) -> Result<bool> {
