@@ -17,8 +17,9 @@ Mac.
   browser, its branch on GitHub, or its folder in Finder, or delete only the
   worktree after a second question.
 - Prunes the records of worktrees whose folders are gone.
-- Shows the plan, with the size of each worktree, before it removes anything.
-  A dry run stops there.
+- Shows the plan, with sizes, before it removes anything. It sorts the
+  worktrees to review by what deleting them would lose, uncommitted changes
+  first. A dry run stops there.
 
 ## Safety
 
@@ -71,6 +72,13 @@ Before the first run, [create the config](#config).
 
    ```sh
    balai clean --dry-run
+   ```
+
+   A dry run sums up the landed worktrees in one line. To list every worktree
+   with its folder, add `--verbose` (or `-v`):
+
+   ```sh
+   balai clean --dry-run --verbose
    ```
 
 2. Run the cleanup:

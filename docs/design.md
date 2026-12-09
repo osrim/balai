@@ -25,9 +25,10 @@ balai leaves these out:
 ## Product decisions
 
 Built so far: the worktree target and `balai clean`, with `--dry-run` (or
-`-n`) and `--repo`. The other decisions on this page are settled and come
-later: unattended runs, `balai setup`, the schedule, the log and the
-notification, the Homebrew tap, and every target other than worktrees.
+`-n`), `--verbose` (or `-v`) and `--repo`. The other decisions on this page
+are settled and come later: unattended runs, `balai setup`, the schedule, the
+log and the notification, the Homebrew tap, and every target other than
+worktrees.
 
 - **Language:** Rust, shipped as a single CLI binary.
 - **Platform:** macOS. Linux support comes later.
@@ -41,6 +42,9 @@ notification, the Homebrew tap, and every target other than worktrees.
 
 - `balai clean` starts an interactive run.
 - `balai clean --dry-run` (or `-n`) prints the plan and removes nothing.
+- `balai clean --verbose` (or `-v`) lists every worktree in the plan with its
+  folder. Without it, a dry run sums up the landed worktrees in one line and
+  counts the skipped ones.
 - `balai clean --repo <REPO>` limits a run to the repositories it names, by
   the folder name of a main checkout or a path to it, among those found under
   the roots. Repeat it to name more. balai still finds every repository, but
@@ -96,8 +100,12 @@ attached, so an unattended run never waits for input.
   answer yes. It runs `git worktree prune` in each of those repositories, so
   it also prunes a record that went stale after the plan, and the summary
   counts the records that went.
-- The plan and the final summary show the size of each candidate and the
-  total. When balai can't measure a candidate, the total is a lower bound.
+- The plan lists the reviews by what deleting them would lose: uncommitted
+  changes, submodules, commits not in the default branch, a failed fetch, an
+  open pull request, no commits, then a closed pull request. The review
+  questions follow the same order.
+- The plan and the final summary show the size of each candidate they list
+  and the total. When balai can't measure a candidate, the total is a lower bound.
 - A step that fails is logged, and the run continues.
 - `balai clean` exits with one of these codes, in a dry run too:
   - `0`: the run finished, or found nothing to do. Answering no, keeping a

@@ -85,6 +85,8 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         config: &config_path,
         idle_days: config.worktrees.idle_days,
         width,
+        dry_run: args.dry_run,
+        verbose: args.verbose,
     };
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
         let width = env.width(stderr_columns());
@@ -100,6 +102,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         screen.show(&DryRunFooter {
             plan: &plan,
             repos: &args.repos,
+            verbose: args.verbose,
             width,
         })?;
         return Ok(exit_code(!plan.has_failed_steps()));

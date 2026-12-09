@@ -317,9 +317,9 @@ fn one_blank_line_separates_the_plan_from_the_landed_question_with_colour_and_wi
             .position(|line| line.starts_with(LANDED_QUESTION))
             .unwrap_or_else(|| panic!("no landed question:\n{screen}"));
         assert_eq!(lines[question - 1], "", "NO_COLOR {no_color}:\n{screen}");
-        assert_eq!(
-            lines[question - 2],
-            "      ~/worktrees/landed",
+        let row = &lines[question - 2];
+        assert!(
+            row.starts_with("  app  landed  ") && row.ends_with(" kB"),
             "NO_COLOR {no_color}:\n{screen}"
         );
     }
@@ -497,7 +497,7 @@ fn repo_prunes_and_removes_only_in_the_repositories_it_names() {
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(
-        screen.starts_with("Limited to 1 of 2 repositories: app\n\n"),
+        screen.starts_with("Clean worktrees\nLimited to 1 of 2 repositories: app\n\n"),
         "{screen}"
     );
     assert!(!fixture.worktrees().join("app-landed").exists(), "{screen}");

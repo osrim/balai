@@ -77,6 +77,10 @@ pub struct CleanArgs {
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
+    /// List every worktree in the plan, with its folder.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+
     /// Look only at this repository, by folder name or path.
     #[arg(long = "repo", value_name = "REPO")]
     pub repos: Vec<OsString>,

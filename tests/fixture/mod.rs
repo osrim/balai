@@ -251,7 +251,7 @@ exec \"{real}\" \"$@\"\n",
     }
 
     pub fn dry_run_command(&self) -> Command {
-        self.command(&["clean", "--dry-run"])
+        self.command(&["clean", "--dry-run", "--verbose"])
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
