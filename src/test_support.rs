@@ -96,11 +96,24 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Self {
+        Self::init(&[])
+    }
+
+    /// Returns `None` when this git predates the reftable backend.
+    pub fn reftable() -> Option<Self> {
+        let version = Command::new("git").arg("--version").output().unwrap();
+        has_reftable(&String::from_utf8_lossy(&version.stdout))
+            .then(|| Self::init(&["--ref-format=reftable"]))
+    }
+
+    fn init(options: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap().join("home");
         let repo = home.join("projects/app");
         fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        let mut init = vec!["init", "-q", "-b", "main"];
+        init.extend(options);
+        git(&repo, &init);
         fs::write(repo.join("README.md"), "hello\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "first"]);
@@ -194,6 +207,19 @@ pub fn commit(worktree: &Path, file: &str, message: &str) {
     git(worktree, &["commit", "-q", "-m", message]);
 }
 
+fn has_reftable(version: &str) -> bool {
+    let mut numbers = version
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or_default()
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or_default());
+    (
+        numbers.next().unwrap_or_default(),
+        numbers.next().unwrap_or_default(),
+    ) >= (2, 46)
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let output = git_command(dir, args).output().unwrap();
     assert!(
@@ -221,4 +247,13 @@ pub fn git_command(dir: &Path, args: &[&str]) -> Command {
 
 pub fn text(path: &Path) -> String {
     path.display().to_string()
+}
+
+#[test]
+fn reftable_needs_git_2_46() {
+    assert!(has_reftable("git version 2.46.0"));
+    assert!(has_reftable("git version 2.56.1\n"));
+    assert!(has_reftable("git version 3.0.0"));
+    assert!(!has_reftable("git version 2.45.2"));
+    assert!(!has_reftable("git version 2.39.5 (Apple Git-154)"));
 }

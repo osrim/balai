@@ -488,6 +488,7 @@ mod tests {
         let review = plan.reviews.remove(0);
         assert_eq!(review.reasons, ["fetch failed"]);
         assert_eq!(review.default_branch, None);
+        assert!(!review.candidate.delete_branch);
         // Unit tests have no gh stub, so this stands in for the merged pull request that lands it.
         plan.to_remove.push(review.candidate);
 
@@ -542,6 +543,19 @@ mod tests {
 
         assert!(result.is_err());
         assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_a_non_utf8_branch_checked_out_in_another_worktree() {
+        let Some((fixture, path)) = worktree_on_non_utf8_branch() else {
+            return;
+        };
+        let head = git(&path, &["rev-parse", "HEAD"]);
+
+        let result = delete_branch_at(&fixture.repo, NON_UTF8_REF, head.trim());
+
+        assert!(result.is_err());
+        assert!(has_ref(&fixture.repo, NON_UTF8_REF));
     }
 
     #[test]
@@ -700,14 +714,11 @@ mod tests {
     const NON_UTF8_REF: &[u8] = b"refs/heads/feature-\xff";
 
     /// Returns `None` when this git can't store a non-UTF-8 ref.
-    fn worktree_on_non_utf8_branch(fixture: &Fixture) -> Option<PathBuf> {
-        let migrated = git_command(&fixture.repo, &["refs", "migrate", "--ref-format=reftable"])
-            .output()
-            .unwrap();
-        if !migrated.status.success() {
-            eprintln!("skipped: a non-UTF-8 ref needs the reftable backend (git 2.46 or newer)");
+    fn worktree_on_non_utf8_branch() -> Option<(Fixture, PathBuf)> {
+        let Some(fixture) = Fixture::reftable() else {
+            eprintln!("skipped: a non-UTF-8 ref needs the reftable backend of git 2.46+");
             return None;
-        }
+        };
         let path = fixture.home.join("worktrees/feature");
         let added = git_command(&fixture.repo, &["worktree", "add", "-q", "-b"])
             .arg(OsStr::from_bytes(b"feature-\xff"))
@@ -715,7 +726,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(added.success());
-        Some(path)
+        Some((fixture, path))
     }
 
     fn has_ref(repo: &Path, reference: &[u8]) -> bool {
@@ -739,8 +750,7 @@ mod tests {
 
     #[test]
     fn deletes_a_non_utf8_landed_branch_and_its_config_without_a_failure() {
-        let fixture = Fixture::new();
-        let Some(path) = worktree_on_non_utf8_branch(&fixture) else {
+        let Some((fixture, path)) = worktree_on_non_utf8_branch() else {
             return;
         };
         let added = git_command(&fixture.repo, &["config", "--local"])
@@ -767,8 +777,7 @@ mod tests {
 
     #[test]
     fn keeps_a_branch_whose_name_reads_like_the_deleted_non_utf8_branch() {
-        let fixture = Fixture::new();
-        let Some(path) = worktree_on_non_utf8_branch(&fixture) else {
+        let Some((fixture, path)) = worktree_on_non_utf8_branch() else {
             return;
         };
         git(&fixture.repo, &["branch", "feature-\u{fffd}"]);

@@ -212,6 +212,7 @@ fn plan_repository(
         });
         Origin::Missing
     });
+    let candidate_in_repo = |entry| candidate(repo, entry, resolved_default.as_deref());
     for Idle { entry, git_dir } in idle {
         let (mut reasons, pull_request) =
             match review_reasons(&entry.path, &default_branch, &origin, pull_request_rule) {
@@ -234,8 +235,7 @@ fn plan_repository(
             }
             match has_submodules(&entry.path, &git_dir) {
                 Ok(false) => {
-                    plan.to_remove
-                        .push(candidate(repo, entry, resolved_default.as_deref()));
+                    plan.to_remove.push(candidate_in_repo(entry));
                     continue;
                 }
                 Ok(true) => reasons.push("has submodules"),
@@ -249,7 +249,7 @@ fn plan_repository(
             }
         }
         plan.reviews.push(Review {
-            candidate: candidate(repo, entry, resolved_default.as_deref()),
+            candidate: candidate_in_repo(entry),
             reasons,
             pull_request,
             default_branch: default_branch.clone().ok(),
