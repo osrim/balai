@@ -306,7 +306,7 @@ impl Repository {
                 Settled::Skip(skipped) => found.skipped.push(skipped),
                 Settled::Fail(failure) => found.failures.push(failure),
                 Settled::Idle(worktree) => idle.push(worktree),
-                Settled::Active => {}
+                Settled::Active => found.seen.active += 1,
             }
         }
         Self {
@@ -1524,6 +1524,24 @@ worktree /wt/empty\0HEAD 0000000000000000000000000000000000000000\0branch refs/h
 
     fn set_modified(path: &Path, time: SystemTime) {
         fs::File::open(path).unwrap().set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn counts_each_worktree_changed_since_the_cutoff_locked_or_not() {
+        let fixture = Fixture::new();
+        fixture.worktree("idle");
+        let later = SystemTime::now() + Duration::from_secs(60 * 60);
+        for name in ["used", "locked"] {
+            let draft = fixture.worktree(name).join("draft.txt");
+            fs::write(&draft, "draft\n").unwrap();
+            set_modified(&draft, later);
+        }
+        git(&fixture.repo, &["worktree", "lock", "locked"]);
+
+        let plan = fixture.plan();
+
+        assert_eq!(plan.seen.active, 2, "{plan}");
+        assert!(plan.skipped.is_empty(), "{plan}");
     }
 
     #[test]

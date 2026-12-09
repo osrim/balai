@@ -31,4 +31,5 @@ Skipped 1 worktree
     chore/inquire-switch  locked (t3code session)
       ~/worktrees/balai/t3-c0ffee12-88aa7d3e5f19b260
 
-Dry run: nothing removed. Run balai clean to remove 4 worktrees and review 5.
+Dry run: nothing removed. Run balai clean to remove 4 worktrees and review 5
+worktrees.
