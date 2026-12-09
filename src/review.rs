@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use crate::git;
 use crate::plan::{Candidate, Failure, Plan, Review};
 use crate::prompt::{Choice, Launch, Prompt};
-use crate::removal::{Summary, count};
+use crate::removal::{self, Summary, count};
 use crate::safety;
 
 const QUESTION: &str = "What should balai do with this worktree?";
@@ -121,6 +121,7 @@ fn delete(candidate: &Candidate, home: &Path, summary: &mut Summary) {
 
 fn remove_with_changes(candidate: &Candidate, home: &Path) -> Result<()> {
     safety::removable(&candidate.path, home)?;
+    removal::ensure_unchanged_since_plan(&candidate.path, candidate)?;
     git::output(
         git::at(&candidate.repo)
             .args(["worktree", "remove", "--force"])
@@ -205,7 +206,6 @@ mod tests {
     use std::fs;
 
     use crate::gh::{PullRequest, State};
-    use crate::removal;
     use crate::test_support::{Fixture, Launched, Reply, Script, commit, git, text};
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
@@ -368,6 +368,52 @@ mod tests {
         assert_eq!(summary.removed, 1, "{summary}");
         assert!(summary.freed.bytes > 0);
         assert!(summary.failures.is_empty(), "{summary}");
+    }
+
+    struct OnLaunch<F: FnMut()>(F);
+
+    impl<F: FnMut()> Launch for OnLaunch<F> {
+        fn launch(&mut self, _: Command) -> Result<()> {
+            (self.0)();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn delete_keeps_a_worktree_whose_head_moved_while_asked() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let mut script =
+            Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
+        let mut commit_detached = OnLaunch(|| {
+            git(&worktree, &["switch", "-q", "--detach"]);
+            commit(&worktree, "late.txt", "late change");
+        });
+
+        let summary =
+            removal::run(&plan, &fixture.home, &mut script, &mut commit_detached).unwrap();
+
+        assert!(worktree.exists());
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("HEAD moved"), "{failure}");
+    }
+
+    #[test]
+    fn delete_keeps_a_worktree_whose_branch_changed_since_the_plan() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        git(&worktree, &["switch", "-q", "-c", "other"]);
+        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+
+        let (summary, _) = run(&fixture, &plan, &mut script);
+
+        assert!(worktree.exists());
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("branch changed"), "{failure}");
     }
 
     #[test]

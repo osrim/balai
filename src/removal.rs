@@ -116,15 +116,29 @@ fn question(plan: &Plan) -> Option<String> {
 
 fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
     safety::removable(&candidate.path, home)?;
-    let head = git::output(git::at(&candidate.path).args(["rev-parse", "HEAD"]))?;
-    if head.trim_ascii_end() != candidate.head.as_bytes() {
-        bail!("HEAD moved since the plan, so balai kept this worktree");
-    }
+    ensure_unchanged_since_plan(&candidate.path, candidate)?;
     git::output(
         git::at(&candidate.repo)
             .args(["worktree", "remove"])
             .arg(&candidate.path),
     )?;
+    Ok(())
+}
+
+pub fn ensure_unchanged_since_plan(worktree: &Path, candidate: &Candidate) -> Result<()> {
+    let head = git::output(git::at(worktree).args(["rev-parse", "HEAD"]))?;
+    if head.trim_ascii_end() != candidate.head.as_bytes() {
+        bail!("HEAD moved since the plan, so balai kept this worktree");
+    }
+    let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
+    let planned = candidate
+        .branch
+        .as_ref()
+        .map(|branch| format!("refs/heads/{branch}"));
+    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != planned.as_ref().map(String::as_bytes)
+    {
+        bail!("the checked-out branch changed since the plan, so balai kept this worktree");
+    }
     Ok(())
 }
 
