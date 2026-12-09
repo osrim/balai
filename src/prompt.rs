@@ -14,6 +14,8 @@ pub trait Prompt {
     /// Whether the record of the run goes to a terminal, which gets one outcome line per removal
     /// instead of a line before each.
     fn records_to_terminal(&self) -> bool;
+    /// The terminal columns the conversation wraps its prose at.
+    fn width(&self) -> usize;
     /// Names the work under way on the live line, when there is one, until the next question.
     fn start_progress(&mut self, phase: Phase);
     /// Where the work under way reports its items.

@@ -73,6 +73,12 @@ fn peak(events: &[String]) -> usize {
     peak
 }
 
+/// The first heading with its wrapped lines joined, then the rest of the plan as printed.
+fn joined_heading(plan: &str) -> String {
+    let rows = plan.find("\n  ").unwrap_or(plan.len());
+    format!("{}{}", plan[..rows].replace('\n', " "), &plan[rows..])
+}
+
 /// The plan with each size replaced by `<size>`, two spaces before a size in a row.
 fn without_sizes(plan: &str) -> String {
     let is_number =
@@ -976,7 +982,7 @@ fn plans_failed_fetches_and_every_kind_of_worktree_in_repository_order() {
         .split_once("\n\nFailed\n")
         .unwrap_or_else(|| panic!("no failed section in:\n{listing}"));
     assert_eq!(
-        without_sizes(plan),
+        without_sizes(&joined_heading(plan)),
         "\
 Remove 1 landed worktree (<size>), delete 1 branch and prune stale records in 1 repository
   bravo
@@ -1489,7 +1495,8 @@ fn lists_stale_records_by_repository_in_the_remove_section() {
 
     let listing = fixture.listing();
 
-    let heading = listing.lines().next().expect("a heading");
+    let joined = joined_heading(&listing);
+    let heading = joined.lines().next().expect("a heading");
     assert!(
         heading.starts_with("Remove 1 landed worktree (")
             && heading.ends_with("), delete 1 branch and prune stale records in 2 repositories"),

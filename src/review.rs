@@ -190,6 +190,7 @@ fn delete(
         in_no_branch: losses.in_no_branch(),
         submodules: losses.submodules(),
         branch: identity.lossy_branch().as_deref(),
+        width: prompt.width(),
     });
     if !prompt.confirm(DELETE_QUESTION)? {
         return Ok(false);
@@ -391,6 +392,7 @@ struct Deleting<'a> {
     in_no_branch: usize,
     submodules: bool,
     branch: Option<&'a str>,
+    width: usize,
 }
 
 impl Render for Deleting<'_> {
@@ -413,11 +415,17 @@ impl Render for Deleting<'_> {
         } else {
             Some(format!("and {}", and_list(&removed)))
         };
-        match (lost, self.branch) {
-            (Some(lost), Some(_)) => writeln!(f, "  {lost}. The branch is kept.")?,
-            (Some(lost), None) => writeln!(f, "  {lost}.")?,
-            (None, Some(branch)) => writeln!(f, "  The branch {branch} is kept.")?,
-            (None, None) => {}
+        let prose = match (lost, self.branch) {
+            (Some(lost), Some(_)) => Some(format!("{lost}. The branch is kept.")),
+            (Some(lost), None) => Some(format!("{lost}.")),
+            (None, Some(branch)) => Some(format!("The branch {branch} is kept.")),
+            (None, None) => None,
+        };
+        for line in prose
+            .iter()
+            .flat_map(|prose| display::wrap(prose, self.width.saturating_sub(2)))
+        {
+            writeln!(f, "  {line}")?;
         }
         if self.not_on_card.is_empty() {
             return Ok(());
@@ -574,6 +582,7 @@ mod tests {
                 in_no_branch: if card.detached { card.only_here } else { 0 },
                 submodules: false,
                 branch: (!card.detached).then_some(card.heading.branch.as_str()),
+                width: 80,
             }
         }
 
@@ -748,9 +757,10 @@ mod tests {
                 in_no_branch: 3,
                 submodules: true,
                 branch: None,
+                width: 80,
             };
             let all = "  Deleting removes ~/worktrees/app\n  and permanently discards 2 uncommitted \
-files, its 3 commits that are in no branch and its submodules, with any commits only they hold.\n";
+files, its 3 commits that are in no\n  branch and its submodules, with any commits only they hold.\n";
             assert_eq!(deleting_lines(&every), all);
 
             every.uncommitted = 0;
@@ -764,6 +774,34 @@ they hold. The branch is kept.\n"
         }
 
         #[test]
+        fn the_second_question_wraps_its_prose_at_spaces_and_keeps_the_folder_line_whole() {
+            let mut narrow = Deleting {
+                folder: "~/worktrees/alpha-landed-dirty",
+                uncommitted: 1,
+                not_on_card: Vec::new(),
+                in_no_branch: 0,
+                submodules: false,
+                branch: Some("landed-dirty"),
+                width: 48,
+            };
+
+            assert_eq!(
+                deleting_lines(&narrow),
+                "  Deleting removes ~/worktrees/alpha-landed-dirty\n  and permanently discards \
+1 uncommitted file.\n  The branch is kept.\n"
+            );
+
+            narrow.folder = "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35";
+            assert!(
+                deleting_lines(&narrow).starts_with(
+                    "  Deleting removes ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35\n"
+                ),
+                "{}",
+                deleting_lines(&narrow)
+            );
+        }
+
+        #[test]
         fn the_second_question_of_a_clean_review_names_the_kept_branch() {
             let clean = Deleting {
                 folder: "~/worktrees/app",
@@ -772,6 +810,7 @@ they hold. The branch is kept.\n"
                 in_no_branch: 0,
                 submodules: false,
                 branch: Some("feature"),
+                width: 80,
             };
 
             assert_eq!(
@@ -789,6 +828,7 @@ they hold. The branch is kept.\n"
                 in_no_branch: 0,
                 submodules: false,
                 branch: None,
+                width: 80,
             };
 
             assert_eq!(
@@ -1179,6 +1219,27 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
     }
 
     #[test]
+    fn the_second_question_wraps_at_the_prompt_s_width() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+        script.width = 48;
+
+        run_script(&fixture, &plan, &mut script);
+
+        assert!(
+            script.shown.ends_with(
+                "  Deleting removes ~/worktrees/feature\n  and permanently discards 1 \
+uncommitted file.\n  The branch is kept.\n"
+            ),
+            "{}",
+            script.shown
+        );
+    }
+
+    #[test]
     fn yes_removes_a_worktree_with_changes_and_keeps_its_branch() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
@@ -1251,6 +1312,10 @@ uncommitted file. The branch is kept.\n"
 
         fn records_to_terminal(&self) -> bool {
             self.script.records_to_terminal()
+        }
+
+        fn width(&self) -> usize {
+            self.script.width()
         }
 
         fn start_progress(&mut self, phase: Phase) {
