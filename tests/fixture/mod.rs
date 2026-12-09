@@ -4,8 +4,9 @@ use std::env;
 use std::fs::{self, File};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::{Duration, SystemTime};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use tempfile::TempDir;
 
@@ -352,6 +353,30 @@ pub fn age(path: &Path) {
         .expect("open to age")
         .set_modified(SystemTime::now() - TEN_DAYS)
         .expect("set modified");
+}
+
+/// Waits up to 2 s for the processes `pids` to end.
+pub fn assert_all_ended(pids: &[String]) {
+    let started = Instant::now();
+    let running = || {
+        pids.iter()
+            .filter(|pid| {
+                Command::new("kill")
+                    .args(["-0", pid])
+                    .stderr(Stdio::null())
+                    .status()
+                    .expect("kill runs")
+                    .success()
+            })
+            .count()
+    };
+    while running() > 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "fixture processes still running: {pids:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 pub fn text(bytes: &[u8]) -> String {

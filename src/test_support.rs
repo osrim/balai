@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, bail};
 
+use crate::detached::NoAnswer;
 use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
 use crate::landed::{Lookup, PullRequests};
@@ -122,6 +123,8 @@ impl Launch for Launched {
 #[derive(Default)]
 pub struct GitHub {
     unavailable: Option<&'static str>,
+    /// Every lookup ends without an answer.
+    silent: bool,
     table: BTreeMap<(String, String), Vec<PullRequest>>,
     failing: BTreeSet<(String, String)>,
     pub probes: usize,
@@ -133,6 +136,13 @@ impl GitHub {
     pub fn unavailable(reason: &'static str) -> Self {
         Self {
             unavailable: Some(reason),
+            ..Self::default()
+        }
+    }
+
+    pub fn silent() -> Self {
+        Self {
+            silent: true,
             ..Self::default()
         }
     }
@@ -161,9 +171,9 @@ impl GitHub {
 }
 
 impl PullRequests for GitHub {
-    fn unavailable_reason(&mut self) -> Option<&'static str> {
+    fn unavailable_reason(&mut self) -> Option<String> {
         self.probes += 1;
-        self.unavailable
+        self.unavailable.map(str::to_owned)
     }
 
     fn pull_requests(
@@ -177,6 +187,13 @@ impl PullRequests for GitHub {
             .iter()
             .map(|lookup| {
                 let key = (repository.to_owned(), lookup.branch.to_owned());
+                if self.silent {
+                    return Err(NoAnswer {
+                        host: Some(gh::HOST.to_owned()),
+                        deadline: DEADLINE,
+                    }
+                    .into());
+                }
                 if self.failing.contains(&key) {
                     bail!("gh failed: lookup of {} failed", lookup.branch);
                 }
@@ -185,6 +202,9 @@ impl PullRequests for GitHub {
             .collect()
     }
 }
+
+/// The deadline of fetches and gh calls in tests that don't wait for one.
+pub const DEADLINE: Duration = Duration::from_secs(30);
 
 /// The GitHub repository of `Fixture::serve_origin_as_github`.
 pub const REPOSITORY: &str = "acme/app";
@@ -273,6 +293,19 @@ impl Fixture {
         git(&self.repo, &["config", "core.sshCommand", "false"]);
     }
 
+    /// Makes every fetch from origin wait without an answer.
+    pub fn hang_origin_fetch(&self) {
+        git(&self.repo, &["config", "ssh.variant", "simple"]);
+        git(
+            &self.repo,
+            &[
+                "config",
+                "core.sshCommand",
+                "hang() { exec sleep 60; }; hang",
+            ],
+        );
+    }
+
     /// The worktree as `git worktree list` would show it.
     pub fn identity(&self, worktree: &Path) -> Identity {
         let head = git_command(worktree, &["rev-parse", "--verify", "-q", "HEAD"])
@@ -324,11 +357,17 @@ impl Fixture {
     }
 
     pub fn plan_with(&self, github: &mut GitHub) -> Plan {
+        self.plan_within(DEADLINE, github)
+    }
+
+    /// Plans with `deadline` for each fetch and gh call.
+    pub fn plan_within(&self, deadline: Duration, github: &mut GitHub) -> Plan {
         worktrees::plan(
             &[self.home.join("projects")],
             Duration::ZERO,
             SystemTime::now() + Duration::from_secs(60),
             &self.home,
+            deadline,
             github,
         )
     }

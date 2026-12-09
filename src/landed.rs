@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::detached::NoAnswer;
 use crate::fetch;
 use crate::gh::{self, PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
+use crate::plan::{Step, Unanswered};
 
 const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
@@ -14,11 +17,11 @@ const GITHUB_HOSTS: [&str; 2] = [gh::HOST, "ssh.github.com"];
 
 pub trait PullRequests {
     /// Why pull requests can't be looked up in this run, or `None`.
-    fn unavailable_reason(&mut self) -> Option<&'static str>;
+    fn unavailable_reason(&mut self) -> Option<String>;
 
     /// One result per lookup, in order: the pull requests, in any state, whose head branch is
     /// exactly the lookup's branch in `repository`. The list may end at a merged pull request
-    /// whose head is the lookup's head.
+    /// whose head is the lookup's head. A lookup gh gave no answer for fails with `NoAnswer`.
     fn pull_requests(
         &mut self,
         repository: &str,
@@ -34,11 +37,14 @@ pub struct Lookup<'a> {
 }
 
 /// The landed rule for one run: it asks whether pull requests are available at most once,
-/// and counts the worktrees whose pull request check it skipped.
+/// counts the worktrees whose pull request check it skipped, and collects the hosts that gave
+/// no answer. After one lookup without an answer, it starts no further lookup.
 pub struct Rule<'a> {
     pull_requests: &'a mut dyn PullRequests,
-    unavailable: Option<Option<&'static str>>,
-    skipped: BTreeMap<&'static str, usize>,
+    unavailable: Option<Option<String>>,
+    skipped: BTreeMap<String, usize>,
+    unanswered: Vec<Unanswered>,
+    silent_lookups: Option<NoAnswer>,
 }
 
 pub struct RepositoryCheck {
@@ -65,6 +71,8 @@ impl<'a> Rule<'a> {
             pull_requests,
             unavailable: None,
             skipped: BTreeMap::new(),
+            unanswered: Vec::new(),
+            silent_lookups: None,
         }
     }
 
@@ -77,7 +85,7 @@ impl<'a> Rule<'a> {
     ) -> RepositoryCheck {
         let mut failures = Vec::new();
         let Resolution {
-            has_origin,
+            origin_url,
             default_branch,
         } = resolution;
         let (default_branch, fetch) = match default_branch {
@@ -90,15 +98,21 @@ impl<'a> Rule<'a> {
         let compared_with = match fetch {
             Ok(()) => default_branch.clone().ok_or("default branch not found"),
             Err(error) => {
-                failures.push(error);
+                match error.downcast_ref::<NoAnswer>() {
+                    Some(NoAnswer {
+                        host: Some(host),
+                        deadline,
+                    }) => self.record_unanswered(Step::Fetch, host, *deadline, repo),
+                    _ => failures.push(error),
+                }
                 Err("fetch failed")
             }
         };
-        let origin = origin(repo, has_origin).unwrap_or_else(|error| {
+        let origin = origin_url.map(origin).unwrap_or_else(|error| {
             failures.push(error);
             Origin::Missing
         });
-        let verdicts = self.verdicts(worktrees, &compared_with, &origin);
+        let verdicts = self.verdicts(repo, worktrees, &compared_with, &origin);
         RepositoryCheck {
             verdicts,
             default_branch,
@@ -111,6 +125,10 @@ impl<'a> Rule<'a> {
         }
     }
 
+    pub fn unanswered(&self) -> impl Iterator<Item = Unanswered> {
+        self.unanswered.iter().cloned()
+    }
+
     pub fn skipped_checks(&self) -> impl Iterator<Item = String> {
         self.skipped.iter().map(|(reason, count)| {
             let worktrees = if *count == 1 { "worktree" } else { "worktrees" };
@@ -121,6 +139,7 @@ impl<'a> Rule<'a> {
     /// Looks up the pull requests of all `worktrees` that need them in one call.
     fn verdicts<'w>(
         &mut self,
+        repo: &Path,
         worktrees: impl IntoIterator<Item = &'w Identity>,
         compared_with: &Result<String, &'static str>,
         origin: &Origin,
@@ -139,8 +158,12 @@ impl<'a> Rule<'a> {
                 _ => None,
             })
             .collect();
-        let mut answers = match origin {
-            Origin::GitHub(repository) if !lookups.is_empty() => {
+        let mut answers = match (origin, &self.silent_lookups) {
+            (Origin::GitHub(_), Some(no_answer)) => lookups
+                .iter()
+                .map(|_| Err(no_answer.clone().into()))
+                .collect(),
+            (Origin::GitHub(repository), None) if !lookups.is_empty() => {
                 self.pull_requests.pull_requests(repository, &lookups)
             }
             _ => Vec::new(),
@@ -164,8 +187,15 @@ impl<'a> Rule<'a> {
                     PullRequestCheck::Lookup(lookup) => {
                         let answer = answers.next().unwrap_or_else(|| {
                             Err(anyhow!("gh gave no answer for {}", lookup.branch))
-                        })?;
-                        best_for_head(answer, lookup.head)
+                        });
+                        match answer.map_err(|error| error.downcast::<NoAnswer>()) {
+                            Ok(answer) => best_for_head(answer, lookup.head),
+                            Err(Ok(no_answer)) => {
+                                self.stop_lookups(no_answer, repo);
+                                None
+                            }
+                            Err(Err(error)) => return Err(error),
+                        }
                     }
                 };
                 match &found {
@@ -232,18 +262,42 @@ impl<'a> Rule<'a> {
             return self.skip("branch name isn't valid UTF-8");
         };
         let pull_requests = &mut *self.pull_requests;
-        if let Some(reason) = *self
+        if let Some(reason) = self
             .unavailable
             .get_or_insert_with(|| pull_requests.unavailable_reason())
+            .clone()
         {
-            return self.skip(reason);
+            return self.skip(&reason);
         }
         PullRequestCheck::Lookup(Lookup { branch, head })
     }
 
-    fn skip(&mut self, reason: &'static str) -> PullRequestCheck<'static> {
-        *self.skipped.entry(reason).or_default() += 1;
+    fn skip(&mut self, reason: &str) -> PullRequestCheck<'static> {
+        *self.skipped.entry(reason.to_owned()).or_default() += 1;
         PullRequestCheck::Skipped
+    }
+
+    fn stop_lookups(&mut self, no_answer: NoAnswer, repo: &Path) {
+        let host = no_answer.host.as_deref().unwrap_or(gh::HOST);
+        self.record_unanswered(Step::PullRequestLookup, host, no_answer.deadline, repo);
+        self.silent_lookups = Some(no_answer);
+    }
+
+    fn record_unanswered(&mut self, step: Step, host: &str, deadline: Duration, repo: &Path) {
+        let found = self
+            .unanswered
+            .iter_mut()
+            .find(|entry| entry.step == step && entry.host == host);
+        match found {
+            Some(entry) if entry.repositories.iter().any(|known| known == repo) => {}
+            Some(entry) => entry.repositories.push(repo.to_owned()),
+            None => self.unanswered.push(Unanswered {
+                step,
+                host: host.to_owned(),
+                deadline,
+                repositories: vec![repo.to_owned()],
+            }),
+        }
     }
 }
 
@@ -283,6 +337,7 @@ enum Source {
     /// `fetched` stays `None` until `fetch_default_branches` records a result.
     Origin {
         branch: String,
+        url: Option<String>,
         fetched: Option<Result<()>>,
     },
 }
@@ -291,7 +346,9 @@ impl Source {
     fn into_fetch_result(self) -> Result<()> {
         match self {
             Source::Local => Ok(()),
-            Source::Origin { branch, fetched } => fetched
+            Source::Origin {
+                branch, fetched, ..
+            } => fetched
                 .unwrap_or_else(|| Err(anyhow!("the fetch ended without a result")))
                 .with_context(|| format!("can't fetch {branch} from {REMOTE}")),
         }
@@ -300,7 +357,8 @@ impl Source {
 
 /// What planning learns about a repository's `origin` and default branch before the fetch.
 pub struct Resolution {
-    has_origin: bool,
+    /// `None` when the repository has no `origin`.
+    origin_url: Result<Option<String>>,
     default_branch: Result<Option<DefaultBranch>>,
 }
 
@@ -313,18 +371,31 @@ impl Resolution {
 /// Resolves the branch the repository's worktrees are compared with, without fetching it.
 pub fn resolve_default_branch(repo: &Path) -> Resolution {
     match has_remote(repo) {
-        Ok(has_origin) => Resolution {
-            has_origin,
-            default_branch: default_branch(repo, has_origin),
-        },
+        Ok(has_origin) => {
+            let origin_url = if has_origin {
+                origin_url(repo).map(Some)
+            } else {
+                Ok(None)
+            };
+            let host_url = origin_url.as_ref().ok().cloned().flatten();
+            Resolution {
+                default_branch: default_branch(repo, has_origin, host_url),
+                origin_url,
+            }
+        }
         Err(error) => Resolution {
-            has_origin: false,
+            origin_url: Ok(None),
             default_branch: Err(error),
         },
     }
 }
 
-fn default_branch(repo: &Path, has_origin: bool) -> Result<Option<DefaultBranch>> {
+/// `url` is origin's URL when known, so the fetch can tell which host it waits for.
+fn default_branch(
+    repo: &Path,
+    has_origin: bool,
+    url: Option<String>,
+) -> Result<Option<DefaultBranch>> {
     if !has_origin {
         let local = "refs/heads/";
         return Ok(
@@ -340,29 +411,39 @@ fn default_branch(repo: &Path, has_origin: bool) -> Result<Option<DefaultBranch>
         reference: format!("refs/remotes/{REMOTE}/{branch}"),
         source: Source::Origin {
             branch,
+            url,
             fetched: None,
         },
     }))
 }
 
-/// Fetches each default branch from `origin`, the first alone and the rest on the pool.
-pub fn fetch_default_branches<'b>(branches: impl IntoIterator<Item = &'b mut DefaultBranch>) {
+/// Fetches each default branch from `origin`, the first alone and the rest on the pool, each
+/// within `deadline`.
+pub fn fetch_default_branches<'b>(
+    branches: impl IntoIterator<Item = &'b mut DefaultBranch>,
+    deadline: Duration,
+) {
     let (fetches, results): (Vec<fetch::Fetch>, Vec<&mut Option<Result<()>>>) = branches
         .into_iter()
         .filter_map(|DefaultBranch { repo, source, .. }| match source {
             Source::Local => None,
-            Source::Origin { branch, fetched } => {
+            Source::Origin {
+                branch,
+                url,
+                fetched,
+            } => {
                 let refspec = format!("+refs/heads/{branch}:refs/remotes/{REMOTE}/{branch}");
                 let fetch = fetch::Fetch {
                     repo,
                     remote: REMOTE,
+                    url: url.as_deref(),
                     refspec,
                 };
                 Some((fetch, fetched))
             }
         })
         .unzip();
-    for (slot, fetched) in results.into_iter().zip(fetch::run_all(&fetches)) {
+    for (slot, fetched) in results.into_iter().zip(fetch::run_all(&fetches, deadline)) {
         *slot = fetched;
     }
 }
@@ -379,17 +460,17 @@ enum Origin {
     GitHub(String),
 }
 
-fn origin(repo: &Path, has_origin: bool) -> Result<Origin> {
-    if !has_origin {
-        return Ok(Origin::Missing);
-    }
+fn origin_url(repo: &Path) -> Result<String> {
     let url = git::output(git::at(repo).args(["remote", "get-url", REMOTE]))?;
-    Ok(
-        match github_repository(&String::from_utf8_lossy(url.trim_ascii_end())) {
-            Some(repository) => Origin::GitHub(repository),
-            None => Origin::NotGitHub,
-        },
-    )
+    Ok(String::from_utf8_lossy(url.trim_ascii_end()).into_owned())
+}
+
+fn origin(url: Option<String>) -> Origin {
+    match url.as_deref().map(github_repository) {
+        None => Origin::Missing,
+        Some(None) => Origin::NotGitHub,
+        Some(Some(repository)) => Origin::GitHub(repository),
+    }
 }
 
 /// The pull request whose head is `head`: merged over open over closed, the later among equals.
@@ -467,11 +548,11 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::test_support::{Fixture, GitHub, REPOSITORY, commit, git, text};
+    use crate::test_support::{DEADLINE, Fixture, GitHub, REPOSITORY, commit, git, text};
 
     fn fetched(repo: &Path) -> Resolution {
         let mut resolution = resolve_default_branch(repo);
-        fetch_default_branches(resolution.default_branch_to_fetch());
+        fetch_default_branches(resolution.default_branch_to_fetch(), DEADLINE);
         resolution
     }
 
@@ -747,7 +828,7 @@ mod tests {
             })
             .collect();
 
-        fetch_default_branches(&mut branches);
+        fetch_default_branches(&mut branches, DEADLINE);
 
         let outcomes: Vec<(String, Option<String>)> = branches
             .into_iter()
@@ -1021,6 +1102,37 @@ mod tests {
                 &["fetch failed", "pull request open"],
                 Some(pull_request(State::Open, &head(&worktree), 1))
             )
+        );
+    }
+
+    #[test]
+    fn keeps_worktrees_for_review_and_looks_up_nothing_more_after_a_lookup_without_an_answer() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let identities = [fixture.identity(&worktree)];
+        let mut github = GitHub::silent();
+        let mut rule = Rule::new(&mut github);
+
+        let checks = [fetched(&fixture.repo), fetched(&fixture.repo)]
+            .map(|default_branch| rule.check(&fixture.repo, default_branch, &identities));
+
+        let unanswered: Vec<Unanswered> = rule.unanswered().collect();
+        assert_eq!(github.calls.len(), 1);
+        for mut check in checks {
+            assert!(check.failures.is_empty(), "{:?}", check.failures);
+            assert_eq!(
+                check.verdicts.remove(0).unwrap(),
+                not_landed(&["not in the default branch"], None)
+            );
+        }
+        assert_eq!(
+            unanswered,
+            [Unanswered {
+                step: Step::PullRequestLookup,
+                host: gh::HOST.to_owned(),
+                deadline: DEADLINE,
+                repositories: vec![fixture.repo.clone()],
+            }]
         );
     }
 

@@ -11,7 +11,11 @@ pub fn at(dir: &Path) -> Command {
 }
 
 pub fn output(command: &mut Command) -> Result<Vec<u8>> {
-    let output = run(command)?;
+    succeeded(run(command)?)
+}
+
+/// The stdout of a git command that exited with 0, or its stderr as the error.
+pub fn succeeded(output: Output) -> Result<Vec<u8>> {
     if !output.status.success() {
         return Err(failure(&output));
     }
@@ -29,8 +33,10 @@ pub fn query(command: &mut Command) -> Result<Option<Vec<u8>>> {
 }
 
 fn run(command: &mut Command) -> Result<Output> {
-    command.output().context("can't run git. Is it installed?")
+    command.output().context(NOT_RUNNING)
 }
+
+pub const NOT_RUNNING: &str = "can't run git. Is it installed?";
 
 fn failure(output: &Output) -> anyhow::Error {
     anyhow!(
