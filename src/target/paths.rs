@@ -29,6 +29,8 @@ pub struct Paths<'a> {
     /// The target's name as the plan shows it.
     name: String,
     noun: Noun,
+    /// A match is old when nothing in it changed since this time, fixed before the plan.
+    cutoff: SystemTime,
     candidates: Vec<Candidate>,
     skipped: Vec<Skipped>,
     /// Folders on the way to a match that balai couldn't read.
@@ -60,18 +62,14 @@ impl<'a> Paths<'a> {
                 many: format!("{name} paths"),
             },
             name,
+            cutoff: SystemTime::now()
+                .checked_sub(target.older_than)
+                .unwrap_or(UNIX_EPOCH),
             candidates: Vec::new(),
             skipped: Vec::new(),
             failures: Vec::new(),
             removal: Removal::default(),
         }
-    }
-
-    /// A match is old when nothing in it changed since this time.
-    fn cutoff(&self) -> SystemTime {
-        SystemTime::now()
-            .checked_sub(self.target.older_than)
-            .unwrap_or(UNIX_EPOCH)
     }
 
     fn total(&self) -> Size {
@@ -117,7 +115,7 @@ impl Target for Paths<'_> {
     }
 
     fn plan(&mut self, progress: &dyn Progress) {
-        let cutoff = self.cutoff();
+        let cutoff = self.cutoff;
         for path in self.matches() {
             if let Err(refusal) = inside_home(&path, self.home) {
                 self.skipped.push(Skipped {
@@ -169,8 +167,7 @@ impl Target for Paths<'_> {
     }
 
     fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let cutoff = self.cutoff();
-        let home = self.home;
+        let (cutoff, home) = (self.cutoff, self.home);
         let recheck = |path: &Path| -> Result<bool> {
             inside_home(path, home)?;
             Ok(unchanged_since(path, cutoff))
@@ -684,6 +681,23 @@ mod tests {
             render(&*paths.outcome(VIEW))
         );
         assert!(!paths.has_failed_steps());
+    }
+
+    #[test]
+    fn a_path_changed_after_the_plan_is_kept_with_a_zero_age() {
+        let home = Home::new();
+        let changed = home.file("logs/changed.log", 10, OLD);
+        let target = PathTarget {
+            older_than: Duration::ZERO,
+            ..home.target(&["logs/*"])
+        };
+        let mut paths = planned(&target, &home);
+        fs::write(&changed, "new line\n").unwrap();
+
+        let (_, applied) = apply(&mut paths, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert!(changed.exists());
     }
 
     #[test]
