@@ -555,6 +555,76 @@ fn lists_each_worktree_once_when_a_root_also_holds_a_linked_worktree() {
     );
 }
 
+/// The repository headings of a plan section: its lines indented by two spaces.
+fn repository_labels(section: &str) -> Vec<&str> {
+    section
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|label| !label.starts_with(' '))
+        .collect()
+}
+
+#[test]
+fn plans_a_repository_under_its_main_checkout_when_a_linked_worktree_sorts_first() {
+    let fixture = Fixture::new();
+    let code = fixture.code_root();
+    let main = code.join("b-main");
+    init_repo(&main);
+    let feature = idle_worktree_at(&main, &code.join("a-feature"), "a-feature");
+    let log = fixture.log_git_calls();
+
+    let listing = fixture.listing();
+
+    let remove = section(&listing, "Remove");
+    line_for(&fixture, remove, &feature);
+    assert_eq!(repository_labels(remove), ["b-main"], "{listing}");
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert!(
+        calls_in(&calls, &main).contains(&"worktree list --porcelain -z"),
+        "{calls}"
+    );
+    assert!(
+        !calls_in(&calls, &feature).contains(&"worktree list --porcelain -z"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn plans_the_worktrees_of_a_bare_repository_under_its_folder_when_a_linked_worktree_sorts_first() {
+    let fixture = Fixture::new();
+    let code = fixture.code_root();
+    let source = fixture.root.join("source");
+    init_repo(&source);
+    let bare = code.join("app.git");
+    run(&mut git(
+        &code,
+        &["init", "-q", "--bare", "-b", "main", "app.git"],
+    ));
+    run(git(&source, &["push", "-q"]).arg(&bare).arg("main"));
+    let feature = idle_worktree_at(&bare, &code.join("a-feature"), "a-feature");
+
+    let listing = fixture.listing();
+
+    let remove = section(&listing, "Remove");
+    line_for(&fixture, remove, &feature);
+    assert_eq!(repository_labels(remove), ["app.git"], "{listing}");
+}
+
+#[test]
+fn plans_the_worktrees_under_the_roots_of_a_main_checkout_outside_them() {
+    let fixture = Fixture::new();
+    let code = fixture.code_root();
+    let main = fixture.projects().join("app");
+    init_repo(&main);
+    let feature = idle_worktree_at(&main, &code.join("feature"), "feature");
+
+    let listing = fixture.listing();
+
+    let remove = section(&listing, "Remove");
+    line_for(&fixture, remove, &feature);
+    assert_eq!(repository_labels(remove), ["app"], "{listing}");
+}
+
 #[test]
 fn says_what_it_looked_at_when_no_worktree_is_idle() {
     let fixture = Fixture::new();

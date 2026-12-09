@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use fixture::{Fixture, age_worktree, commit};
+use fixture::{Fixture, age_worktree, commit, git, idle_worktree_at, init_repo, run};
 use pty::{Ended, Pty};
 use rustix::termios::LocalModes;
 
@@ -610,4 +610,43 @@ fn clean_refuses_a_dumb_or_unknown_terminal_before_planning() {
         let landed = worktrees.landed().display().to_string();
         assert!(!output.contains(&landed), "TERM={term:?} planned: {output}");
     }
+}
+
+#[test]
+fn removing_a_linked_worktree_that_sorts_before_its_main_checkout_keeps_the_rest_of_the_run() {
+    let fixture = Fixture::new();
+    let code = fixture.code_root();
+    let main = code.join("b-main");
+    init_repo(&main);
+    let first = idle_worktree_at(&main, &code.join("a-feature"), "a-feature");
+    let later = idle_worktree_at(&main, &code.join("z-later"), "z-later");
+    let gone = idle_worktree_at(&main, &fixture.worktrees().join("gone"), "gone");
+    fs::remove_dir_all(&gone).expect("remove worktree folder");
+    let worktrees = Worktrees {
+        fixture,
+        landed: None,
+        review: None,
+    };
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.press("y");
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(!first.exists(), "{screen}");
+    assert!(!later.exists(), "{screen}");
+    assert!(main.join("README.md").exists(), "{screen}");
+    let branches = run(&mut git(&main, &["branch", "--format=%(refname:short)"]));
+    assert_eq!(
+        branches.lines().collect::<Vec<_>>(),
+        ["gone", "main"],
+        "{screen}"
+    );
+    assert!(!main.join(".git/worktrees/gone").exists(), "{screen}");
+    assert!(screen.contains("Pruned 1 stale record."), "{screen}");
 }

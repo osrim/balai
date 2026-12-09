@@ -2,13 +2,13 @@ use std::collections::HashSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::display;
 use crate::git;
@@ -44,6 +44,10 @@ pub fn plan(
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut plan = Plan::default();
     let found = find_repositories(roots, &mut plan);
+    let resolved_roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
     start_phase(
         progress,
         progress::CHECKING,
@@ -55,7 +59,7 @@ pub fn plan(
         .map(|(item, repo)| {
             progress.started(item);
             let entries = list(&repo);
-            let repository = Repository::new(repo, entries, cutoff);
+            let repository = Repository::new(repo, entries, &resolved_roots, cutoff);
             progress.finished(item);
             repository
         })
@@ -140,6 +144,8 @@ fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
 
 /// A repository's idle worktrees, found before its default branch is fetched.
 struct Repository {
+    /// The folder git lists as the main worktree, which no removal touches; every git call for
+    /// the repository runs there.
     path: PathBuf,
     /// The failures, skipped worktrees and stale records found so far, planned in repository order.
     found: Plan,
@@ -149,16 +155,40 @@ struct Repository {
 }
 
 impl Repository {
-    fn new(path: PathBuf, entries: Result<Vec<Entry>>, cutoff: SystemTime) -> Self {
+    /// Prunes only a whole repository, since `git worktree prune` takes every stale record it has.
+    fn new(
+        path: PathBuf,
+        entries: Result<Vec<Entry>>,
+        roots: &[PathBuf],
+        cutoff: SystemTime,
+    ) -> Self {
         let mut found = Plan::default();
-        let idle: Vec<Idle> = match entries {
+        let idle: Vec<Idle> = match entries.and_then(|entries| listed_from(&path, entries)) {
             Ok(entries) => {
+                let whole_repository = roots.iter().any(|root| path.starts_with(root));
                 found.seen.repositories += 1;
-                found.seen.worktrees += entries.len().saturating_sub(1);
-                entries
+                let mut linked = Vec::new();
+                for entry in entries.into_iter().skip(1) {
+                    let in_scope = if whole_repository {
+                        Ok(true)
+                    } else {
+                        is_under_a_root(&entry.identity.path, roots)
+                    };
+                    match in_scope {
+                        Ok(true) => linked.push(entry),
+                        Ok(false) => continue,
+                        Err(_) => found.skipped.push(Skipped {
+                            identity: entry.identity,
+                            reason: "can't resolve the folder".to_owned(),
+                        }),
+                    }
+                    found.seen.worktrees += 1;
+                }
+                linked
                     .into_iter()
-                    .skip(1)
-                    .filter_map(|entry| plan_worktree_entry(&path, entry, cutoff, &mut found))
+                    .filter_map(|entry| {
+                        plan_worktree_entry(&path, entry, whole_repository, cutoff, &mut found)
+                    })
                     .collect()
             }
             Err(error) => {
@@ -224,8 +254,9 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
         for child in children {
             match common_dir_within(&child, root) {
                 Ok(common_dir) => {
+                    let main = main_worktree(&common_dir);
                     if common_dirs.insert(common_dir) {
-                        repositories.push(child);
+                        repositories.push(main);
                     }
                 }
                 Err(error) if git::is_not_installed(&error) => {
@@ -242,6 +273,25 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
     repositories
 }
 
+/// Compares real paths, so a symlink can't bring a folder outside the roots under one.
+fn is_under_a_root(path: &Path, roots: &[PathBuf]) -> io::Result<bool> {
+    let real = real_path(path)?;
+    Ok(roots.iter().any(|root| real.starts_with(root)))
+}
+
+/// A missing folder, such as a stale record's, resolves through its parent.
+fn real_path(path: &Path) -> io::Result<PathBuf> {
+    match path.canonicalize() {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return Err(error);
+            };
+            Ok(parent.canonicalize()?.join(name))
+        }
+        resolved => resolved,
+    }
+}
+
 fn is_git_metadata_name(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
@@ -251,6 +301,15 @@ fn looks_like_repository(dir: &Path) -> bool {
     let is_checkout = fs::symlink_metadata(dir.join(".git")).is_ok();
     let is_bare = dir.join("HEAD").is_file() && dir.join("objects").is_dir();
     is_checkout || is_bare
+}
+
+/// Where git puts the main worktree: the common directory's parent when it is a `.git` folder,
+/// otherwise the common directory itself, as in a bare repository.
+fn main_worktree(common_dir: &Path) -> PathBuf {
+    match common_dir.parent() {
+        Some(parent) if common_dir.file_name() == Some(OsStr::new(".git")) => parent.to_owned(),
+        _ => common_dir.to_owned(),
+    }
 }
 
 fn common_dir_within(dir: &Path, root: &Path) -> Result<PathBuf> {
@@ -303,6 +362,19 @@ struct Entry {
 fn list(repo: &Path) -> Result<Vec<Entry>> {
     let output = git::output(git::at(repo).args(["worktree", "list", "--porcelain", "-z"]))?;
     Ok(parse_list(repo, &output))
+}
+
+/// Keeps a listing only when git lists `repo` as the main worktree, so no planned removal can
+/// take away the folder the repository's git calls run from.
+fn listed_from(repo: &Path, entries: Vec<Entry>) -> Result<Vec<Entry>> {
+    match entries.first() {
+        Some(main) if main.identity.path == repo => Ok(entries),
+        Some(main) => bail!(
+            "can't resolve the main checkout: git lists {}",
+            main.identity.path.display()
+        ),
+        None => bail!("can't resolve the main checkout: git lists no worktree"),
+    }
 }
 
 fn parse_list(repo: &Path, output: &[u8]) -> Vec<Entry> {
@@ -445,6 +517,7 @@ fn candidate(identity: Identity) -> Candidate {
 fn plan_worktree_entry(
     repo: &Path,
     entry: Entry,
+    may_prune: bool,
     cutoff: SystemTime,
     plan: &mut Plan,
 ) -> Option<Idle> {
@@ -454,10 +527,17 @@ fn plan_worktree_entry(
         prunable,
     } = entry;
     if prunable {
-        plan.records_to_prune.push(StaleRecord {
-            repo: repo.to_owned(),
-            path: identity.path,
-        });
+        if may_prune {
+            plan.records_to_prune.push(StaleRecord {
+                repo: repo.to_owned(),
+                path: identity.path,
+            });
+        } else {
+            plan.skipped.push(Skipped {
+                identity,
+                reason: "stale record, main checkout outside the roots".to_owned(),
+            });
+        }
         return None;
     }
     if locked.is_some() && !identity.path.exists() {
@@ -589,6 +669,8 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+
     use crate::gh::State;
     use crate::progress::{self, Silent};
     use crate::removal::{self, Summary};
@@ -599,7 +681,12 @@ mod tests {
     fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
         let mut plan = Plan::default();
         let cutoff = SystemTime::now() + Duration::from_secs(60);
-        let mut repository = Repository::new(fixture.repo.clone(), Ok(entries), cutoff);
+        let mut repository = Repository::new(
+            fixture.repo.clone(),
+            Ok(entries),
+            std::slice::from_ref(&fixture.home),
+            cutoff,
+        );
         landed::fetch_default_branches(repository.default_branch_to_fetch(), DEADLINE, &Silent);
         plan_repository(
             repository,
@@ -608,6 +695,150 @@ mod tests {
             &mut plan,
         );
         plan
+    }
+
+    fn plan_under(root: &Path, home: &Path) -> Plan {
+        plan(
+            &[root.to_owned()],
+            Duration::ZERO,
+            SystemTime::now() + Duration::from_secs(60),
+            home,
+            DEADLINE,
+            &mut GitHub::default(),
+            &Silent,
+        )
+    }
+
+    fn remove_all(plan: &Plan, home: &Path) -> Summary {
+        let mut summary = Summary::default();
+        removal::run(plan, home, &mut Script::new([Reply::Yes]), &mut summary).unwrap();
+        summary
+    }
+
+    #[test]
+    fn removes_the_worktrees_under_the_roots_of_a_main_checkout_outside_them() {
+        let fixture = Fixture::new();
+        let root = fixture.home.join("worktrees");
+        let first = fixture.worktree("a-feature");
+        let later = fixture.worktree("z-later");
+        let outside = fixture.worktree_at(&fixture.home.join("elsewhere/outside"), "outside");
+        fixture.worktree_at(&root.join("nested/moved"), "moved");
+        let moved_parent = fixture.home.join("elsewhere/moved-parent");
+        fs::rename(root.join("nested"), &moved_parent).unwrap();
+        symlink(&moved_parent, root.join("nested")).unwrap();
+        fs::write(fixture.repo.join(".git/info/exclude"), "*.local\n").unwrap();
+        fs::write(outside.join("settings.local"), "kept\n").unwrap();
+        fs::write(moved_parent.join("moved/settings.local"), "kept\n").unwrap();
+
+        let plan = plan_under(&root, &fixture.home);
+        let summary = remove_all(&plan, &fixture.home);
+
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(plan.to_remove.len(), 2, "{plan}");
+        assert_eq!(plan.to_remove[0].identity.repo, fixture.repo, "{plan}");
+        assert!(!first.exists() && !later.exists(), "{summary}");
+        assert!(!fixture.has_branch("a-feature") && !fixture.has_branch("z-later"));
+        assert!(outside.join("settings.local").exists(), "{summary}");
+        assert!(fixture.has_branch("outside"));
+        assert!(
+            moved_parent.join("moved/settings.local").exists(),
+            "{summary}"
+        );
+        assert!(fixture.has_branch("moved"));
+        assert!(fixture.repo.join("README.md").exists());
+        assert!(fixture.has_branch("main"));
+    }
+
+    #[test]
+    fn keeps_and_reports_the_stale_records_under_the_roots_of_a_main_checkout_outside_them() {
+        let fixture = Fixture::new();
+        let root = fixture.home.join("worktrees");
+        fixture.worktree("live");
+        let under = fixture.worktree("stale");
+        let outside = fixture.worktree_at(&fixture.home.join("elsewhere/outside"), "outside");
+        fs::remove_dir_all(&under).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+
+        let plan = plan_under(&root, &fixture.home);
+        let summary = remove_all(&plan, &fixture.home);
+
+        assert!(plan.records_to_prune.is_empty(), "{plan}");
+        assert_eq!(plan.skipped.len(), 1, "{plan}");
+        assert_eq!(plan.skipped[0].identity.path, under, "{plan}");
+        assert!(!plan.to_string().contains("elsewhere"), "{plan}");
+        assert_eq!(summary.pruned, 0, "{summary}");
+        let listing = git(&fixture.repo, &["worktree", "list", "--porcelain"]);
+        assert_eq!(listing.matches("prunable").count(), 2, "{listing}");
+    }
+
+    #[test]
+    fn keeps_and_reports_a_worktree_it_cannot_resolve_for_a_main_checkout_outside_the_roots() {
+        let fixture = Fixture::new();
+        let root = fixture.home.join("worktrees");
+        fixture.worktree("live");
+        let gone = fixture.worktree_at(&fixture.home.join("elsewhere/gone/parent"), "gone");
+        fs::remove_dir_all(fixture.home.join("elsewhere/gone")).unwrap();
+
+        let plan = plan_under(&root, &fixture.home);
+
+        assert!(plan.records_to_prune.is_empty(), "{plan}");
+        assert_eq!(plan.skipped.len(), 1, "{plan}");
+        assert_eq!(plan.skipped[0].identity.path, gone, "{plan}");
+        assert_eq!(plan.skipped[0].reason, "can't resolve the folder", "{plan}");
+    }
+
+    #[test]
+    fn removes_the_worktrees_of_a_bare_repository_and_keeps_its_folder() {
+        let fixture = Fixture::new();
+        let root = fixture.home.join("code");
+        let bare = root.join("app.git");
+        fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        git(
+            &fixture.repo,
+            &["push", "-q", &bare.to_string_lossy(), "main"],
+        );
+        let feature = root.join("a-feature");
+        git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "a-feature",
+                &feature.to_string_lossy(),
+            ],
+        );
+
+        let plan = plan_under(&root, &fixture.home);
+        let summary = remove_all(&plan, &fixture.home);
+
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(plan.to_remove[0].identity.repo, bare, "{plan}");
+        assert!(!feature.exists(), "{summary}");
+        assert_eq!(
+            git(&bare, &["branch", "--format=%(refname:short)"]),
+            "main\n"
+        );
+    }
+
+    #[test]
+    fn plans_nothing_for_a_repository_whose_main_checkout_git_lists_elsewhere() {
+        let fixture = Fixture::new();
+        fixture.worktree("feature");
+        let mut entries = list(&fixture.repo).unwrap();
+        entries[0].identity.path = fixture.home.join("elsewhere");
+
+        let plan = plan_from(&fixture, entries);
+
+        assert!(
+            plan.to_remove.is_empty() && plan.reviews.is_empty(),
+            "{plan}"
+        );
+        assert_eq!(plan.seen.worktrees, 0, "{plan}");
+        let failure = format!("{:#}", plan.failures[0].error);
+        assert!(failure.contains("main checkout"), "{failure}");
     }
 
     #[test]
