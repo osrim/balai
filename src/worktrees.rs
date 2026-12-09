@@ -142,6 +142,8 @@ fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
 
 /// A repository's idle worktrees, found before its default branch is fetched.
 struct Repository {
+    /// The folder git lists as the main worktree, which no removal touches; every git call for
+    /// the repository runs there.
     path: PathBuf,
     /// The failures, skipped worktrees and stale records found so far, planned in repository order.
     found: Plan,
@@ -153,7 +155,7 @@ struct Repository {
 impl Repository {
     fn new(path: PathBuf, entries: Result<Vec<Entry>>, cutoff: SystemTime) -> Self {
         let mut found = Plan::default();
-        let idle: Vec<Idle> = match entries {
+        let idle: Vec<Idle> = match entries.and_then(|entries| listed_from(&path, entries)) {
             Ok(entries) => {
                 found.seen.repositories += 1;
                 found.seen.worktrees += entries.len().saturating_sub(1);
@@ -226,8 +228,9 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
         for child in children {
             match common_dir_within(&child, root) {
                 Ok(common_dir) => {
+                    let main = main_worktree(&common_dir);
                     if common_dirs.insert(common_dir) {
-                        repositories.push(child);
+                        repositories.push(main);
                     }
                 }
                 Err(error) if git::is_not_installed(&error) => {
@@ -253,6 +256,15 @@ fn looks_like_repository(dir: &Path) -> bool {
     let is_checkout = fs::symlink_metadata(dir.join(".git")).is_ok();
     let is_bare = dir.join("HEAD").is_file() && dir.join("objects").is_dir();
     is_checkout || is_bare
+}
+
+/// Where git puts the main worktree: the common directory's parent when it is a `.git` folder,
+/// otherwise the common directory itself, as in a bare repository.
+fn main_worktree(common_dir: &Path) -> PathBuf {
+    match common_dir.parent() {
+        Some(parent) if common_dir.file_name() == Some(OsStr::new(".git")) => parent.to_owned(),
+        _ => common_dir.to_owned(),
+    }
 }
 
 fn common_dir_within(dir: &Path, root: &Path) -> Result<PathBuf> {
@@ -310,6 +322,19 @@ struct Entry {
 fn list(repo: &Path) -> Result<Vec<Entry>> {
     let output = git::output(git::at(repo).args(["worktree", "list", "--porcelain", "-z"]))?;
     Ok(parse_list(repo, &output))
+}
+
+/// Keeps a listing only when git lists `repo` as the main worktree, so no planned removal can
+/// take away the folder the repository's git calls run from.
+fn listed_from(repo: &Path, entries: Vec<Entry>) -> Result<Vec<Entry>> {
+    match entries.first() {
+        Some(main) if main.identity.path == repo => Ok(entries),
+        Some(main) => bail!(
+            "can't resolve the main checkout: git lists {}",
+            main.identity.path.display()
+        ),
+        None => bail!("can't resolve the main checkout: git lists no worktree"),
+    }
 }
 
 fn parse_list(repo: &Path, output: &[u8]) -> Vec<Entry> {
@@ -646,6 +671,96 @@ mod tests {
             &mut plan,
         );
         plan
+    }
+
+    fn plan_under(root: &Path, home: &Path) -> Plan {
+        plan(
+            &[root.to_owned()],
+            Duration::ZERO,
+            SystemTime::now() + Duration::from_secs(60),
+            home,
+            DEADLINE,
+            &mut GitHub::default(),
+            &Silent,
+        )
+    }
+
+    fn remove_all(plan: &Plan, home: &Path) -> Summary {
+        let mut summary = Summary::default();
+        removal::run(plan, home, &mut Script::new([Reply::Yes]), &mut summary).unwrap();
+        summary
+    }
+
+    #[test]
+    fn removes_the_worktrees_under_the_roots_of_a_main_checkout_outside_them() {
+        let fixture = Fixture::new();
+        let root = fixture.home.join("worktrees");
+        let first = fixture.worktree("a-feature");
+        let later = fixture.worktree("z-later");
+
+        let plan = plan_under(&root, &fixture.home);
+        let summary = remove_all(&plan, &fixture.home);
+
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(plan.to_remove[0].identity.repo, fixture.repo, "{plan}");
+        assert!(!first.exists() && !later.exists(), "{summary}");
+        assert!(!fixture.has_branch("a-feature") && !fixture.has_branch("z-later"));
+        assert!(fixture.repo.join("README.md").exists());
+        assert!(fixture.has_branch("main"));
+    }
+
+    #[test]
+    fn removes_the_worktrees_of_a_bare_repository_and_keeps_its_folder() {
+        let fixture = Fixture::new();
+        let root = fixture.home.join("code");
+        let bare = root.join("app.git");
+        fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        git(
+            &fixture.repo,
+            &["push", "-q", &bare.to_string_lossy(), "main"],
+        );
+        let feature = root.join("a-feature");
+        git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "a-feature",
+                &feature.to_string_lossy(),
+            ],
+        );
+
+        let plan = plan_under(&root, &fixture.home);
+        let summary = remove_all(&plan, &fixture.home);
+
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(plan.to_remove[0].identity.repo, bare, "{plan}");
+        assert!(!feature.exists(), "{summary}");
+        assert_eq!(
+            git(&bare, &["branch", "--format=%(refname:short)"]),
+            "main\n"
+        );
+    }
+
+    #[test]
+    fn plans_nothing_for_a_repository_whose_main_checkout_git_lists_elsewhere() {
+        let fixture = Fixture::new();
+        fixture.worktree("feature");
+        let mut entries = list(&fixture.repo).unwrap();
+        entries[0].identity.path = fixture.home.join("elsewhere");
+
+        let plan = plan_from(&fixture, entries);
+
+        assert!(
+            plan.to_remove.is_empty() && plan.reviews.is_empty(),
+            "{plan}"
+        );
+        assert_eq!(plan.seen.worktrees, 0, "{plan}");
+        let failure = format!("{:#}", plan.failures[0].error);
+        assert!(failure.contains("main checkout"), "{failure}");
     }
 
     #[test]
