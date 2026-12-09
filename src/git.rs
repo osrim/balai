@@ -1,3 +1,4 @@
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -36,4 +37,10 @@ fn failure(output: &Output) -> anyhow::Error {
         "git failed: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     )
+}
+
+pub fn is_not_installed(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == ErrorKind::NotFound)
 }
