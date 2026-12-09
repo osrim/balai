@@ -96,19 +96,34 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Self {
+        Self::init(&[]).expect("git init failed")
+    }
+
+    /// Returns `None` when this git has no reftable backend.
+    pub fn reftable() -> Option<Self> {
+        Self::init(&["--ref-format=reftable"])
+    }
+
+    fn init(options: &[&str]) -> Option<Self> {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap().join("home");
         let repo = home.join("projects/app");
         fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        let initialized = git_command(&repo, &["init", "-q", "-b", "main"])
+            .args(options)
+            .output()
+            .unwrap();
+        if !initialized.status.success() {
+            return None;
+        }
         fs::write(repo.join("README.md"), "hello\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "first"]);
-        Self {
+        Some(Self {
             _dir: dir,
             home,
             repo,
-        }
+        })
     }
 
     pub fn worktree(&self, name: &str) -> PathBuf {
