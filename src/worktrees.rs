@@ -119,7 +119,7 @@ fn plan_repository(repo: &Path, entries: Vec<Entry>, cutoff: SystemTime, plan: &
     let idle: Vec<PathBuf> = entries
         .into_iter()
         .skip(1)
-        .filter_map(|entry| idle_unlocked(entry, cutoff, plan))
+        .filter_map(|entry| plan_worktree_entry(entry, cutoff, plan))
         .collect();
     if idle.is_empty() {
         return;
@@ -153,7 +153,7 @@ fn plan_repository(repo: &Path, entries: Vec<Entry>, cutoff: SystemTime, plan: &
     }
 }
 
-fn idle_unlocked(entry: Entry, cutoff: SystemTime, plan: &mut Plan) -> Option<PathBuf> {
+fn plan_worktree_entry(entry: Entry, cutoff: SystemTime, plan: &mut Plan) -> Option<PathBuf> {
     if entry.prunable {
         plan.records_to_prune.push(entry.path);
         return None;
