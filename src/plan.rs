@@ -582,7 +582,6 @@ impl SkippedCheck {
                 let cause = match cause {
                     PullRequestSkip::Gh(Unavailable::NotFound) => "can't find gh",
                     PullRequestSkip::Gh(Unavailable::CantRun) => "gh can't run",
-                    PullRequestSkip::Gh(Unavailable::TooOld) => "gh is older than 2.57",
                     PullRequestSkip::Gh(Unavailable::LoginUnconfirmed) => {
                         "gh can't confirm a login to github.com"
                     }
@@ -616,9 +615,6 @@ impl SkippedCheck {
                 }
                 PullRequestSkip::Gh(Unavailable::CantRun) => {
                     "run gh --version to see why, then run balai again"
-                }
-                PullRequestSkip::Gh(Unavailable::TooOld) => {
-                    "update gh the way you installed it, then run balai again"
                 }
                 PullRequestSkip::Gh(Unavailable::LoginUnconfirmed) => {
                     "run gh auth login, then run balai again"
@@ -1207,11 +1203,6 @@ correct access rights\nand the repository exists."
                 Some("run gh --version to see why, then run balai again"),
             ),
             (
-                PullRequestSkip::Gh(Unavailable::TooOld),
-                "gh is older than 2.57",
-                Some("update gh the way you installed it, then run balai again"),
-            ),
-            (
                 PullRequestSkip::Gh(Unavailable::LoginUnconfirmed),
                 "gh can't confirm a login to github.com",
                 Some("run gh auth login, then run balai again"),
@@ -1309,7 +1300,7 @@ hint: fix roots in /Volumes/dotfiles/balai/config.toml\n"
 
     #[test]
     fn each_unanswered_host_has_a_hint_and_the_fetch_hint_names_the_first_repository() {
-        let infra = PathBuf::from("/Users/dev/projects/infra");
+        let infra = PathBuf::from("/Users/dev/team projects/infra");
         let unanswered = |call, repositories: &[&Path]| Unanswered {
             call,
             host: "github.com".to_owned(),
@@ -1338,28 +1329,11 @@ hint: fix roots in /Volumes/dotfiles/balai/config.toml\n"
             Some(
                 "  x github.com: git fetch got no answer within 30 s\n    \
 2 repositories not fetched: infra and webapp\n    \
-hint: check your network, or run git -C ~/projects/infra fetch origin trunk\n  \
+hint: check your network, or run git -C ~/'team projects/infra' fetch origin trunk\n  \
 x pull request lookup: gh got no answer from github.com within 30 s\n    \
 1 repository not looked up: infra\n    \
 hint: run gh pr list in one of them, then run balai again\n"
             )
-        );
-    }
-
-    #[test]
-    fn the_fetch_hint_quotes_a_folder_with_a_space() {
-        let app = PathBuf::from("/Users/dev/team projects/app");
-        let unanswered = Unanswered {
-            call: Call::Fetch,
-            host: "github.com".to_owned(),
-            deadline: Duration::from_secs(30),
-            repositories: vec![app.clone()],
-        };
-        let default_branches = BTreeMap::from([(app, "refs/remotes/origin/main".to_owned())]);
-
-        assert_eq!(
-            unanswered.hint(Path::new("/Users/dev"), &default_branches),
-            "check your network, or run git -C ~/'team projects/app' fetch origin main"
         );
     }
 
