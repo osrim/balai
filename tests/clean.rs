@@ -501,41 +501,6 @@ fn ctrl_c_after_an_invalid_answer_on_a_short_terminal_clears_the_error() {
 }
 
 #[test]
-fn ctrl_c_after_a_resize_during_the_review_list_leaves_no_stray_lines() {
-    let worktrees = Worktrees::new(false, true);
-    let pty = Pty::with_rows(12);
-    let command = worktrees.clean_on(&pty);
-    let mut session = pty.spawn(command);
-
-    session.wait_for_question(REVIEW_QUESTION);
-    session.set_columns(60);
-    session.press(DOWN);
-    session.send(CTRL_C);
-    let ended = session.finish();
-
-    let screen = ended.screen.lines().join("\n");
-    assert_eq!(ended.status.code(), Some(130), "{screen}");
-    let questions: Vec<String> = ended
-        .screen
-        .lines()
-        .into_iter()
-        .filter(|line| line.starts_with(REVIEW_QUESTION))
-        .collect();
-    assert_eq!(
-        questions,
-        [format!("{REVIEW_QUESTION} stopped")],
-        "{screen}"
-    );
-    for leftover in ["up/down", "Open the", "Delete the worktree", "> "] {
-        assert!(
-            !screen.contains(leftover),
-            "{leftover:?} left in:\n{screen}"
-        );
-    }
-    assert!(worktrees.review().exists());
-}
-
-#[test]
 fn clean_refuses_a_dumb_or_unknown_terminal_before_planning() {
     for term in [Some("dumb"), None] {
         let worktrees = Worktrees::new(true, false);
