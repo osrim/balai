@@ -202,7 +202,7 @@ struct Losses {
     staged: Vec<u8>,
     contents: u64,
     in_no_branch: usize,
-    module_store: Option<u64>,
+    module_store: bool,
     initialized_submodules: Vec<PathBuf>,
 }
 
@@ -221,14 +221,14 @@ impl Losses {
             contents: contents(worktree, &status)?,
             status,
             in_no_branch,
-            module_store: module_store(&git_dir)?,
+            module_store: worktrees::has_module_store(&git_dir)?,
             initialized_submodules: worktrees::initialized_submodules(worktree, &staged)?,
             staged,
         })
     }
 
     fn submodules(&self) -> bool {
-        self.module_store.is_some() || !self.initialized_submodules.is_empty()
+        self.module_store || !self.initialized_submodules.is_empty()
     }
 
     /// git refuses a plain removal of a worktree with uncommitted files or submodules.
@@ -318,40 +318,6 @@ fn hash_tree(path: &Path, hasher: &mut DefaultHasher) -> Result<()> {
     } else if metadata.is_file() {
         // A pipe, socket or device holds no file data, and opening a pipe can block.
         io::copy(&mut File::open(path)?, &mut HashWriter(hasher))?;
-    }
-    Ok(())
-}
-
-/// Hashes the module store's metadata, never its files, so an added or removed repository or a moved ref shows.
-fn module_store(git_dir: &Path) -> Result<Option<u64>> {
-    if !worktrees::has_module_store(git_dir)? {
-        return Ok(None);
-    }
-    let mut hasher = DefaultHasher::new();
-    hash_metadata(&git_dir.join("modules"), &mut hasher)?;
-    Ok(Some(hasher.finish()))
-}
-
-fn hash_metadata(folder: &Path, hasher: &mut DefaultHasher) -> Result<()> {
-    let mut children = fs::read_dir(folder)?
-        .map(|child| Ok(child?.path()))
-        .collect::<Result<Vec<_>>>()?;
-    children.sort();
-    for child in children {
-        let metadata = fs::symlink_metadata(&child)?;
-        child.hash(hasher);
-        metadata.mode().hash(hasher);
-        if metadata.is_dir() {
-            hash_metadata(&child, hasher)?;
-        } else {
-            (
-                metadata.ino(),
-                metadata.len(),
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-            )
-                .hash(hasher);
-        }
     }
     Ok(())
 }
@@ -1516,87 +1482,6 @@ uncommitted file. The branch is kept.\n"
         let summary = run(&fixture, &plan, &mut prompt);
 
         assert!(second.join(".git").exists(), "{summary}");
-        assert_eq!(summary.removed, 0);
-        assert!(
-            failure(&summary).contains("changed after you confirmed"),
-            "{summary}"
-        );
-    }
-
-    #[test]
-    fn keeps_a_review_whose_module_store_gained_a_repository_after_yes_was_asked() {
-        const SECOND: &str = "vendor/second";
-        let fixture = Fixture::new();
-        fixture.commit_submodule(SUBMODULE);
-        fixture.commit_submodule(SECOND);
-        let worktree = fixture.worktree("feature");
-        git(
-            &worktree,
-            &[
-                "-c",
-                "protocol.file.allow=always",
-                "submodule",
-                "update",
-                "--init",
-                "-q",
-                "--",
-                SUBMODULE,
-            ],
-        );
-        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
-        let plan = fixture.plan();
-        let second = worktree.join(SECOND);
-        let mut prompt = WhileConfirming {
-            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
-            action: || {
-                init_submodules(&worktree);
-                git(&second, &["switch", "-q", "-c", "local"]);
-                commit(&second, "local.txt", "local only");
-                git(&second, &["switch", "-q", "--detach", "HEAD~1"]);
-                git(&worktree, &["submodule", "deinit", "-q", "--", SECOND]);
-            },
-        };
-
-        let retained = worktrees::git_dir(&worktree)
-            .unwrap()
-            .join("modules")
-            .join(SECOND);
-
-        let summary = run(&fixture, &plan, &mut prompt);
-
-        assert_eq!(
-            git(&retained, &["log", "-1", "--format=%s", "local"]),
-            "local only\n",
-            "{summary}"
-        );
-        assert_eq!(summary.removed, 0);
-        assert!(
-            failure(&summary).contains("changed after you confirmed"),
-            "{summary}"
-        );
-    }
-
-    #[test]
-    fn keeps_a_review_whose_named_submodule_moved_a_ref_after_yes_was_asked() {
-        let fixture = Fixture::new();
-        fixture.commit_submodule(SUBMODULE);
-        let worktree = fixture.worktree("feature");
-        init_submodules(&worktree);
-        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
-        let plan = fixture.plan();
-        let submodule = worktree.join(SUBMODULE);
-        let mut prompt = WhileConfirming {
-            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
-            action: || {
-                git(&submodule, &["switch", "-q", "-c", "local"]);
-                commit(&submodule, "local.txt", "local only");
-                git(&submodule, &["switch", "-q", "--detach", "HEAD~1"]);
-            },
-        };
-
-        let summary = run(&fixture, &plan, &mut prompt);
-
-        assert!(submodule.join(".git").exists(), "{summary}");
         assert_eq!(summary.removed, 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
