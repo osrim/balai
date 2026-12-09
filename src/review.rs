@@ -62,7 +62,7 @@ fn ask(
     launch: &mut dyn Launch,
     summary: &mut Summary,
 ) -> Result<()> {
-    let choices = choices(review);
+    let choices = choices(review, card);
     loop {
         match prompt.choose(QUESTION, &choices)? {
             Choice::Keep => return Ok(()),
@@ -85,7 +85,7 @@ fn ask(
     }
 }
 
-fn choices(review: &Review) -> Vec<Choice> {
+fn choices(review: &Review, card: &Card) -> Vec<Choice> {
     [
         Choice::Keep,
         Choice::OpenPullRequest,
@@ -94,8 +94,10 @@ fn choices(review: &Review) -> Vec<Choice> {
         Choice::Delete,
     ]
     .into_iter()
-    .filter(|choice| {
-        matches!(choice, Choice::Delete | Choice::Keep) || opener(review, *choice).is_some()
+    .filter(|choice| match choice {
+        Choice::Keep => true,
+        Choice::Delete => !card.changed,
+        _ => opener(review, *choice).is_some(),
     })
     .collect()
 }
@@ -237,6 +239,8 @@ struct Card {
     uncommitted: Vec<Change>,
     only_here: usize,
     detached: bool,
+    /// The checkout's HEAD or branch differs from the plan's.
+    changed: bool,
 }
 
 impl Card {
@@ -251,6 +255,7 @@ impl Card {
     }
 }
 
+/// Reads history at the planned tip, or shows only the plan's facts when the checkout changed.
 fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
     let identity = &review.candidate.identity;
     let worktree = &identity.path;
@@ -261,17 +266,22 @@ fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
         last_commit: None,
         ahead: None,
         pull_request: review.pull_request.as_ref().map(pull_request),
-        uncommitted: changes(&worktree_removal::status(worktree)?),
+        uncommitted: Vec::new(),
         only_here: 0,
         detached: identity.branch_bytes().is_none(),
+        changed: identity.change_at(worktree)?.is_some(),
     };
-    if identity.head.is_some() {
-        card.last_commit = Some(last_commit(worktree)?);
+    if card.changed {
+        return Ok(card);
+    }
+    card.uncommitted = changes(&worktree_removal::status(worktree)?);
+    if let Some(tip) = &identity.head {
+        card.last_commit = Some(last_commit(worktree, tip)?);
         if let Some(default_branch) = &review.default_branch {
-            let ahead = commits(worktree, &[&format!("{default_branch}..HEAD")])?;
+            let ahead = commits(worktree, &[&format!("{default_branch}..{tip}")])?;
             card.ahead = Some((short_name(default_branch).to_owned(), ahead));
         }
-        card.only_here = only_here(worktree, identity.branch_bytes())?;
+        card.only_here = only_here(worktree, tip, identity.branch_bytes())?;
     }
     Ok(card)
 }
@@ -311,11 +321,11 @@ impl Render for Card {
             "\n{heading}Review {number} of {total}: {repository} {branch}{heading:#}"
         )?;
         writeln!(f, "  {}", self.folder)?;
-        let last_commit = self.last_commit.as_deref().unwrap_or("no commits");
-        let mut details = vec![
-            ("Reason".to_owned(), self.reason.clone()),
-            ("Last commit".to_owned(), last_commit.to_owned()),
-        ];
+        let mut details = vec![("Reason".to_owned(), self.reason.clone())];
+        if !self.changed {
+            let last_commit = self.last_commit.as_deref().unwrap_or("no commits");
+            details.push(("Last commit".to_owned(), last_commit.to_owned()));
+        }
         if let Some((default_branch, ahead)) = &self.ahead {
             details.push((
                 format!("Ahead of {default_branch}"),
@@ -343,6 +353,12 @@ impl Render for Card {
         file_rows(f, &" ".repeat(2 + width + 2), self.uncommitted.iter())?;
         if let Some(warning) = self.warning() {
             writeln!(f, "  {warn}! Warning:{warn:#} {warning}")?;
+        }
+        if self.changed {
+            writeln!(
+                f,
+                "  {warn}! Warning:{warn:#} the checkout changed since the plan, so balai won't delete it"
+            )?;
         }
         Ok(())
     }
@@ -436,8 +452,9 @@ impl Render for Deleted<'_> {
     }
 }
 
-fn last_commit(worktree: &Path) -> Result<String> {
-    let output = git::output(git::at(worktree).args(["log", "-1", "--format=%cs%x00%s"]))?;
+fn last_commit(worktree: &Path, tip: &str) -> Result<String> {
+    let output =
+        git::output(git::at(worktree).args(["log", "-1", "--format=%cs%x00%s", tip, "--"]))?;
     let output = String::from_utf8_lossy(output.trim_ascii_end());
     let (date, subject) = output
         .split_once('\0')
@@ -446,9 +463,9 @@ fn last_commit(worktree: &Path) -> Result<String> {
 }
 
 /// Commits on no remote and in no other local branch, or in no branch for a detached HEAD.
-fn only_here(worktree: &Path, branch: Option<&[u8]>) -> Result<usize> {
+fn only_here(worktree: &Path, tip: &str, branch: Option<&[u8]>) -> Result<usize> {
     let exclude = branch.map(|branch| OsString::from_vec([b"--exclude=", branch].concat()));
-    let mut range: Vec<&OsStr> = ["HEAD", "--not", "--remotes"].map(OsStr::new).to_vec();
+    let mut range: Vec<&OsStr> = [tip, "--not", "--remotes"].map(OsStr::new).to_vec();
     range.extend(exclude.as_deref());
     range.push(OsStr::new("--branches"));
     commits(worktree, &range)
@@ -514,6 +531,7 @@ mod tests {
                 ],
                 only_here: 0,
                 detached: false,
+                changed: false,
             }
         }
 
@@ -532,6 +550,7 @@ mod tests {
                 uncommitted: Vec::new(),
                 only_here: 2,
                 detached: false,
+                changed: false,
             }
         }
 
@@ -546,6 +565,7 @@ mod tests {
                 uncommitted: Vec::new(),
                 only_here: 1,
                 detached: true,
+                changed: false,
             }
         }
 
@@ -1104,14 +1124,21 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
     }
 
     #[test]
-    fn delete_keeps_an_unborn_worktree_switched_to_another_unborn_branch() {
+    fn delete_keeps_an_unborn_worktree_switched_to_another_unborn_branch_while_asked() {
         let fixture = Fixture::new();
         let worktree = unborn_worktree(&fixture);
         let plan = fixture.plan();
-        git(&worktree, &["switch", "-q", "--orphan", "other"]);
-        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::Yes,
+        ]);
+        let mut switch = OnLaunch(|| {
+            git(&worktree, &["switch", "-q", "--orphan", "other"]);
+        });
 
-        let (summary, _) = run_script(&fixture, &plan, &mut script);
+        let summary =
+            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut switch).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -1642,18 +1669,142 @@ the card above:\n    untracked  late.txt\n"
     }
 
     #[test]
-    fn delete_keeps_a_worktree_whose_branch_changed_since_the_plan() {
+    fn delete_keeps_a_worktree_whose_branch_changed_while_asked() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         let plan = fixture.plan();
-        git(&worktree, &["switch", "-q", "-c", "other"]);
-        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::Yes,
+        ]);
+        let mut switch = OnLaunch(|| {
+            git(&worktree, &["switch", "-q", "-c", "other"]);
+        });
 
-        let (summary, _) = run_script(&fixture, &plan, &mut script);
+        let summary =
+            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut switch).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
         assert!(failure(&summary).contains("branch changed"), "{summary}");
+    }
+
+    const CHANGED: &str =
+        "  ! Warning: the checkout changed since the plan, so balai won't delete it\n";
+
+    #[test]
+    fn a_review_switched_to_another_branch_after_the_plan_warns_and_offers_no_delete() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        git(&worktree, &["switch", "-q", "-c", "other"]);
+        commit(&worktree, "other.txt", "a commit on other");
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        let expected = format!(
+            "\nReview 1 of 1: app feature\n  ~/worktrees/feature\n  Reason  not in the default \
+branch\n{CHANGED}"
+        );
+        assert_eq!(script.shown, expected);
+        assert_eq!(script.offered, [[Choice::Keep, Choice::OpenFolder]]);
+        assert!(worktree.exists());
+        assert_eq!(summary.removed, 0, "{summary}");
+        assert!(summary.failures.is_empty(), "{summary}");
+    }
+
+    #[test]
+    fn a_changed_review_whose_planned_tip_was_pruned_still_warns() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        git(&worktree, &["reset", "-q", "--hard", "HEAD~1"]);
+        git(
+            &fixture.repo,
+            &["reflog", "expire", "--expire=now", "--all"],
+        );
+        git(&fixture.repo, &["gc", "-q", "--prune=now"]);
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert!(script.shown.ends_with(CHANGED), "{}", script.shown);
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(worktree.exists());
+    }
+
+    #[test]
+    fn a_review_whose_head_moved_after_the_plan_warns_and_offers_no_delete() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        commit(&worktree, "late.txt", "a late commit");
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(shown.ends_with(CHANGED), "{shown}");
+        assert!(!shown.contains("a late commit"), "{shown}");
+        assert_eq!(script.offered, [[Choice::Keep, Choice::OpenFolder]]);
+        assert!(worktree.exists());
+        assert_eq!(summary.removed, 0, "{summary}");
+    }
+
+    #[test]
+    fn an_unborn_review_that_got_its_first_commit_after_the_plan_warns_and_offers_no_delete() {
+        let fixture = Fixture::new();
+        let worktree = unborn_worktree(&fixture);
+        let plan = fixture.plan();
+        commit(&worktree, "first.txt", "first commit");
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(shown.ends_with(CHANGED), "{shown}");
+        assert_eq!(script.offered, [[Choice::Keep, Choice::OpenFolder]]);
+        assert!(worktree.exists());
+    }
+
+    #[test]
+    fn an_unchanged_review_shows_no_checkout_warning() {
+        let fixture = Fixture::new();
+        feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        assert!(
+            !script.shown.contains("checkout changed"),
+            "{}",
+            script.shown
+        );
+        assert_eq!(
+            script.offered,
+            [[Choice::Keep, Choice::OpenFolder, Choice::Delete]]
+        );
+    }
+
+    #[test]
+    fn a_git_error_while_reading_details_lists_the_review_under_failed_without_asking() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let head = git(&worktree, &["rev-parse", "--git-path", "HEAD"]);
+        fs::write(worktree.join(head.trim()), "not a ref\n").unwrap();
+        let mut script = Script::new([]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert!(script.questions.is_empty(), "{:?}", script.questions);
+        assert!(worktree.exists());
+        assert_eq!(summary.failures.len(), 1, "{summary}");
+        assert_eq!(summary.failures[0].path, worktree);
     }
 
     #[test]

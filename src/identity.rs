@@ -1,6 +1,10 @@
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
+
+use anyhow::Result;
+
+use crate::git;
 
 /// A worktree as `git worktree list --porcelain -z` showed it when balai planned.
 #[derive(Debug, PartialEq)]
@@ -11,6 +15,13 @@ pub struct Identity {
     pub head: Option<String>,
     /// The exact bytes of the checked-out branch's ref, `None` when HEAD is detached.
     pub reference: Option<Vec<u8>>,
+}
+
+/// What differs between a live checkout and the plan's.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    Head,
+    Branch,
 }
 
 impl Identity {
@@ -26,5 +37,19 @@ impl Identity {
 
     pub fn branch_bytes(&self) -> Option<&[u8]> {
         self.reference.as_deref()?.strip_prefix(b"refs/heads/")
+    }
+
+    /// Compares the checkout at `worktree` now with this identity.
+    pub fn change_at(&self, worktree: &Path) -> Result<Option<Change>> {
+        let head =
+            git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
+        if head.as_deref().map(<[u8]>::trim_ascii_end) != self.head.as_deref().map(str::as_bytes) {
+            return Ok(Some(Change::Head));
+        }
+        let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
+        if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != self.reference.as_deref() {
+            return Ok(Some(Change::Branch));
+        }
+        Ok(None)
     }
 }
