@@ -92,8 +92,8 @@ attached, so an unattended run never waits for input.
 
 - balai runs the `git` and `gh` CLIs instead of using libraries. See
   [ADR 0001](adr/0001-run-git-and-gh-clis.md).
-- The crates are `clap`, `serde`, `toml`, `dialoguer`, and `anyhow`, with
-  `tempfile` for tests.
+- The crates are `clap`, `serde`, `toml`, `dialoguer`, `anyhow`, `rustix`,
+  and `signal-hook`, with `tempfile` for tests.
 - The code is one crate, organized by concern: command line, config,
   worktrees, the `git` and `gh` runners, and the report. Each run builds a
   plan, then applies it, so a dry run stops after the plan. A `Target` trait
@@ -134,9 +134,14 @@ The landed check works like this:
   fetches only when you turn that on in setup, because SSH agents that ask for
   approval could prompt with nobody present. See
   [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
-- balai fetches the first repository alone, then up to 8 at once. An SSH key
-  that asks for its passphrase on every connection needs an agent, or its
-  fetches fail and those worktrees become reviews.
+- balai fetches the first repository alone, then up to 8 at once.
+- balai runs each fetch and `gh` call without a terminal, so nothing can ask
+  for a passphrase, a host key, or a login. A fetch that needs one fails, and
+  its worktrees become reviews. An SSH agent's approval dialog still appears.
+- Each fetch and `gh` call has 30 seconds. When a host doesn't answer in time,
+  balai stops every fetch to that host for the rest of the run, and those
+  worktrees become reviews. When a pull request lookup doesn't answer in time,
+  balai looks up nothing more in that run.
 - A repository without a remote uses its local default branch.
 - The pull request rule needs `gh` 2.57 or newer, a GitHub remote, and a
   branch name that is valid UTF-8. Otherwise balai skips that check and

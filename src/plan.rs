@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use crate::detached;
 use crate::gh::PullRequest;
 use crate::identity::Identity;
 use crate::size::Size;
@@ -14,6 +16,8 @@ pub struct Plan {
     pub records_to_prune: Vec<StaleRecord>,
     pub skipped_checks: Vec<String>,
     pub failures: Vec<Failure>,
+    /// Failed steps that each name a host instead of a path.
+    pub unanswered: Vec<Unanswered>,
     /// Each repository's resolved default branch, protected even when its fetch failed.
     pub default_branches: BTreeMap<PathBuf, String>,
 }
@@ -51,6 +55,70 @@ pub struct Failure {
     pub error: anyhow::Error,
 }
 
+/// A host that gave no answer within the deadline, and the repositories it left unchecked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unanswered {
+    pub step: Step,
+    pub host: String,
+    pub deadline: Duration,
+    pub repositories: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    Fetch,
+    PullRequestLookup,
+}
+
+impl fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let deadline = detached::seconds(self.deadline);
+        let count = self.repositories.len();
+        let repositories = if count == 1 {
+            "1 repository"
+        } else {
+            &format!("{count} repositories")
+        };
+        match self.step {
+            Step::Fetch => writeln!(
+                f,
+                "  {}: git fetch got no answer within {deadline}\n    {repositories} not fetched: {}",
+                self.host,
+                self.names()
+            ),
+            Step::PullRequestLookup => writeln!(
+                f,
+                "  pull request lookup: gh got no answer from {} within {deadline}\n    \
+{repositories} not looked up: {}",
+                self.host,
+                self.names()
+            ),
+        }
+    }
+}
+
+impl Unanswered {
+    /// `infra`, `infra and webapp`, or `infra, webapp and 10 more`.
+    fn names(&self) -> String {
+        let names: Vec<_> = self
+            .repositories
+            .iter()
+            .map(|repository| {
+                repository
+                    .file_name()
+                    .unwrap_or(repository.as_os_str())
+                    .to_string_lossy()
+            })
+            .collect();
+        match names.as_slice() {
+            [] => String::new(),
+            [only] => only.to_string(),
+            [first, second] => format!("{first} and {second}"),
+            [first, second, rest @ ..] => format!("{first}, {second} and {} more", rest.len()),
+        }
+    }
+}
+
 impl Plan {
     /// Adds everything `other` holds after what this plan holds.
     pub fn append(&mut self, other: Plan) {
@@ -61,6 +129,7 @@ impl Plan {
             records_to_prune,
             skipped_checks,
             failures,
+            unanswered,
             default_branches,
         } = other;
         self.to_remove.extend(to_remove);
@@ -69,7 +138,12 @@ impl Plan {
         self.records_to_prune.extend(records_to_prune);
         self.skipped_checks.extend(skipped_checks);
         self.failures.extend(failures);
+        self.unanswered.extend(unanswered);
         self.default_branches.extend(default_branches);
+    }
+
+    pub fn has_failed_steps(&self) -> bool {
+        !(self.failures.is_empty() && self.unanswered.is_empty())
     }
 
     pub fn repositories_with_stale_records(&self) -> Vec<&Path> {
@@ -142,8 +216,11 @@ impl fmt::Display for Plan {
                 writeln!(f, "  {check}")?;
             }
         }
-        if !self.failures.is_empty() {
+        if self.has_failed_steps() {
             writeln!(f, "\nFailed:")?;
+            for unanswered in &self.unanswered {
+                write!(f, "{unanswered}")?;
+            }
             for failure in &self.failures {
                 writeln!(f, "  {}: {:#}", failure.path.display(), failure.error)?;
             }

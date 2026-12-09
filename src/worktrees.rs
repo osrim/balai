@@ -23,6 +23,7 @@ pub fn plan(
     idle_period: Duration,
     now: SystemTime,
     home: &Path,
+    deadline: Duration,
     pull_requests: &mut dyn PullRequests,
 ) -> Plan {
     let cutoff = now
@@ -40,12 +41,14 @@ pub fn plan(
         repositories
             .iter_mut()
             .filter_map(Repository::default_branch_to_fetch),
+        deadline,
     );
     let mut landed_rule = landed::Rule::new(pull_requests);
     for repository in repositories {
         plan_repository(repository, home, &mut landed_rule, &mut plan);
     }
     plan.skipped_checks.extend(landed_rule.skipped_checks());
+    plan.unanswered.extend(landed_rule.unanswered());
     plan
 }
 
@@ -490,13 +493,15 @@ mod tests {
     use super::*;
     use crate::gh::State;
     use crate::removal::{self, Summary};
-    use crate::test_support::{Fixture, GitHub, Reply, Script, commit, git, init_submodules};
+    use crate::test_support::{
+        DEADLINE, Fixture, GitHub, Reply, Script, commit, git, init_submodules,
+    };
 
     fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
         let mut plan = Plan::default();
         let cutoff = SystemTime::now() + Duration::from_secs(60);
         let mut repository = Repository::new(fixture.repo.clone(), Ok(entries), cutoff);
-        landed::fetch_default_branches(repository.default_branch_to_fetch());
+        landed::fetch_default_branches(repository.default_branch_to_fetch(), DEADLINE);
         plan_repository(
             repository,
             &fixture.home,
