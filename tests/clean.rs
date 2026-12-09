@@ -209,7 +209,7 @@ fn ctrl_c_at_the_landed_question_stops_and_removes_nothing() {
         );
         assert_eq!(
             lines_after(&ended, LANDED_QUESTION),
-            ["Nothing removed.", "Stopped."],
+            ["Nothing removed.", "Kept 1 landed worktree.", "Stopped."],
             "{rows} rows:\n{screen}"
         );
         assert!(ended.screen.cursor_visible, "{:?}", ended.output);
@@ -247,14 +247,18 @@ fn ctrl_c_at_a_review_stops_with_the_summary_so_far() {
         "{screen}"
     );
     let summary = lines_after(&ended, REVIEW_QUESTION);
-    assert_eq!(summary.len(), 3, "{screen}");
+    assert_eq!(summary.len(), 4, "{screen}");
     assert!(
         summary[0].starts_with("Removed 1 landed worktree. Freed "),
         "{screen}"
     );
     assert_eq!(
         summary[1..],
-        ["Deleted 1 branch: app landed", "Stopped."],
+        [
+            "Deleted 1 branch: app landed",
+            "Kept 1 unreviewed worktree.",
+            "Stopped."
+        ],
         "{screen}"
     );
     assert!(!screen.contains("up/down"), "{screen}");
@@ -389,7 +393,7 @@ fn ctrl_c_at_a_wrapped_landed_question_rewrites_it_wrapped_at_spaces_with_stoppe
             .collect();
         assert_eq!(
             below,
-            ["Nothing removed.", "Stopped."],
+            ["Nothing removed.", "Kept 1 landed worktree.", "Stopped."],
             "{columns}:\n{screen}"
         );
         assert!(worktrees.landed().exists());
@@ -659,7 +663,7 @@ fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
         [
             &format!("{REVIEW_QUESTION} Keep it and the 1 after it"),
             "Nothing removed.",
-            "Kept 1 reviewed worktree and 1 not shown.",
+            "Kept 1 reviewed worktree and 1 unreviewed worktree.",
         ],
         "{screen}"
     );
@@ -724,7 +728,7 @@ fn ctrl_c_after_an_invalid_answer_on_a_short_terminal_clears_the_error() {
     );
     assert_eq!(
         lines_after(&ended, LANDED_QUESTION),
-        ["Nothing removed.", "Stopped."],
+        ["Nothing removed.", "Kept 1 landed worktree.", "Stopped."],
         "{screen}"
     );
     assert!(!screen.contains("Invalid answer"), "{screen}");
