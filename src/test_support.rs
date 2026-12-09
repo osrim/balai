@@ -209,3 +209,37 @@ pub fn assert_snapshot(name: &str, actual: &str) {
         path.display()
     );
 }
+
+/// `text` without its SGR sequences (`ESC[<params>m`); any other escape stays.
+pub fn strip(text: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('\x1b') {
+        plain.push_str(&rest[..start]);
+        rest = match sgr_length(&rest[start..]) {
+            Some(length) => &rest[start + length..],
+            None => {
+                plain.push('\x1b');
+                &rest[start + 1..]
+            }
+        };
+    }
+    plain.push_str(rest);
+    plain
+}
+
+/// The parameters of each SGR sequence in `text`, in order: `1` for `ESC[1m`.
+pub fn sgr_codes(text: &str) -> Vec<&str> {
+    text.match_indices('\x1b')
+        .filter_map(|(start, _)| {
+            let length = sgr_length(&text[start..])?;
+            Some(&text[start + 2..start + length - 1])
+        })
+        .collect()
+}
+
+fn sgr_length(text: &str) -> Option<usize> {
+    let params = text.strip_prefix("\x1b[")?;
+    let end = params.find(|c: char| !(c.is_ascii_digit() || c == ';'))?;
+    params[end..].starts_with('m').then_some(end + 3)
+}
