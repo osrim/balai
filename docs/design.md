@@ -83,10 +83,10 @@ attached, so an unattended run never waits for input.
 - balai never removes a path outside `$HOME`, or `$HOME` itself, after
   resolving symlinks. This applies to paths from user-defined targets too.
 - balai deletes permanently. It doesn't move files to the Trash.
-- balai never forces the removal of a landed worktree. A landed worktree with
-  an initialized submodule or an embedded repository becomes a review with the
-  reason `has submodules`, because forcing its removal deletes commits that
-  exist only in the submodule. Deleting a review forces the removal.
+- balai never forces the removal of a landed worktree. A landed worktree that
+  has submodules becomes a review with the reason `has submodules`, because
+  forcing its removal deletes commits that exist only in the submodule.
+  Deleting a review forces the removal.
 
 ### Implementation
 
@@ -113,9 +113,15 @@ state changed within its idle period, which defaults to 3 days.
 For each idle linked worktree, balai does one of these:
 
 - **Removes it** when it has landed, is clean, is unlocked, and has no
-  initialized submodules. balai also deletes the local branch when the branch
-  points at the landed HEAD. Losing gitignored files, such as `.env` or local
-  config, is accepted.
+  submodules. A worktree has submodules in either of these cases:
+  - Its git folder keeps submodule repositories. They stay after
+    `git submodule deinit`.
+  - A path that git tracks as a commit (a gitlink) holds a repository. This
+    covers an initialized submodule and an embedded repository, a nested clone
+    added with `git add`.
+
+  balai also deletes the local branch when the branch points at the landed
+  HEAD. Losing gitignored files, such as `.env` or local config, is accepted.
 - **Skips it** when it's locked.
 - **Makes it a review** in every other case. Examples are an open pull
   request, a pull request closed without merging, no pull request, a landed
