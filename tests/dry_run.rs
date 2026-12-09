@@ -211,11 +211,6 @@ fn changes_nothing_on_disk_but_what_the_fetch_brings() {
     run(&mut git(&lib_upstream, &["commit", "-q", "-m", "dep"]));
     run(&mut git(&lib, &["pull", "-q"]));
     init_submodule(&lib, "dep");
-    fs::write(
-        fixture.root.join("home/.gitconfig"),
-        "[protocol \"file\"]\n\tallow = always\n",
-    )
-    .expect("git config");
     for (repo, idle) in [(&app, "app-idle"), (&lib, "lib-idle")] {
         run(&mut git(repo, &["fetch", "-q"]));
         fixture.idle_worktree(repo, idle);
