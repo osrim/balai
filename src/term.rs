@@ -24,6 +24,13 @@ impl Env {
             term: lookup("TERM"),
         }
     }
+
+    /// A prompt redraws itself, which a missing or `dumb` terminal type cannot do.
+    pub fn can_move_cursor(&self) -> bool {
+        self.term
+            .as_deref()
+            .is_some_and(|term| !term.is_empty() && term != "dumb")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +156,14 @@ mod tests {
     fn a_terminal_has_colour_otherwise() {
         assert!(colour(&[("TERM", "xterm-256color")], TERMINAL));
         assert!(colour(&[("CLICOLOR", "1"), ("TERM", "xterm")], TERMINAL));
+    }
+
+    #[test]
+    fn only_a_named_terminal_other_than_dumb_can_move_the_cursor() {
+        assert!(env(&[("TERM", "xterm-256color")]).can_move_cursor());
+        assert!(!env(&[("TERM", "dumb")]).can_move_cursor());
+        assert!(!env(&[("TERM", "")]).can_move_cursor());
+        assert!(!env(&[]).can_move_cursor());
     }
 
     #[test]
