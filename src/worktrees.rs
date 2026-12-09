@@ -54,18 +54,33 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
         let mut children: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
+            .filter(|path| path.file_name() != Some(OsStr::new(".git")) && path.is_dir())
+            .filter(|path| looks_like_repository(path))
             .collect();
         children.sort();
         for child in children {
-            if let Ok(common_dir) = common_dir(&child, root)
-                && common_dirs.insert(common_dir)
-            {
-                repositories.push(child);
+            match common_dir(&child, root) {
+                Ok(common_dir) => {
+                    if common_dirs.insert(common_dir) {
+                        repositories.push(child);
+                    }
+                }
+                Err(error) if git::is_not_installed(&error) => {
+                    plan.skipped_checks
+                        .push("worktrees: git isn't installed".to_owned());
+                    return Vec::new();
+                }
+                Err(error) => plan.failures.push(Failure { path: child, error }),
             }
         }
     }
     repositories
+}
+
+fn looks_like_repository(dir: &Path) -> bool {
+    let is_checkout = fs::symlink_metadata(dir.join(".git")).is_ok();
+    let is_bare = dir.join("HEAD").is_file() && dir.join("objects").is_dir();
+    is_checkout || is_bare
 }
 
 fn common_dir(dir: &Path, root: &Path) -> Result<PathBuf> {

@@ -54,13 +54,17 @@ impl Fixture {
         path
     }
 
-    fn dry_run(&self) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_balai"))
+    fn dry_run_command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_balai"));
+        command
             .args(["clean", "--dry-run"])
             .env("HOME", self.root.join("home"))
-            .env_remove("XDG_CONFIG_HOME")
-            .output()
-            .expect("balai runs")
+            .env_remove("XDG_CONFIG_HOME");
+        command
+    }
+
+    fn dry_run(&self) -> Output {
+        self.dry_run_command().output().expect("balai runs")
     }
 
     fn listing(&self) -> String {
@@ -461,4 +465,67 @@ fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
         !listing.contains(&worktree.display().to_string()),
         "{listing}"
     );
+}
+
+#[test]
+fn reports_a_broken_checkout_lists_the_others_and_exits_1() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    let broken = fixture.projects().join("broken");
+    fs::create_dir(&broken).expect("broken dir");
+    fs::write(
+        broken.join(".git"),
+        "gitdir: /nowhere/.git/worktrees/broken\n",
+    )
+    .expect(".git file");
+
+    let output = fixture.dry_run();
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains(&worktree.display().to_string()), "{stdout}");
+    let failed = stdout
+        .split("Failed")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no failed section in:\n{stdout}"));
+    assert!(failed.contains(&broken.display().to_string()), "{stdout}");
+}
+
+#[test]
+fn ignores_a_root_that_is_itself_a_checkout() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fixture.write_config(&format!("roots = [{repo:?}]\n"));
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn reports_missing_git_as_a_skipped_check() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "feature");
+    let empty_path = fixture.root.join("empty-path");
+    fs::create_dir(&empty_path).expect("empty PATH dir");
+
+    let output = fixture
+        .dry_run_command()
+        .env("PATH", &empty_path)
+        .output()
+        .expect("balai runs");
+
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    let skipped = stdout
+        .split("Skipped checks")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no skipped checks section in:\n{stdout}"));
+    assert!(skipped.contains("git"), "{stdout}");
 }
