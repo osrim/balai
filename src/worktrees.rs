@@ -102,7 +102,7 @@ fn common_dir_within(dir: &Path, root: &Path) -> Result<PathBuf> {
     read_common_dir(git::at(dir).env("GIT_CEILING_DIRECTORIES", root))
 }
 
-pub fn common_dir(repo: &Path) -> Result<PathBuf> {
+fn common_dir(repo: &Path) -> Result<PathBuf> {
     read_common_dir(&mut git::at(repo))
 }
 
@@ -437,7 +437,6 @@ fn git_dir(worktree: &Path) -> Result<PathBuf> {
 }
 
 fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
-    let deleted = git::output(git::at(worktree).args(["ls-files", "--deleted", "-z"]))?;
     let files = git::output(git::at(worktree).args([
         "ls-files",
         "--cached",
@@ -445,17 +444,13 @@ fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> 
         "--exclude-standard",
         "-z",
     ]))?;
-    let worktree_files = names(&files).map(|name| worktree.join(name));
-    let deletion_folders = names(&deleted).filter_map(|name| {
-        worktree
-            .join(name)
-            .ancestors()
-            .skip(1)
-            .find(|folder| fs::symlink_metadata(folder).is_ok())
-            .map(Path::to_path_buf)
-    });
+    // shortcut: the idle check uses surviving file mtimes, so it cannot date deletions.
+    let worktree_files = files
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| worktree.join(OsStr::from_bytes(name)));
     let git_state = GIT_STATE_FILES.iter().map(|name| git_dir.join(name));
-    for path in worktree_files.chain(deletion_folders).chain(git_state) {
+    for path in worktree_files.chain(git_state) {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.modified()? > cutoff => return Ok(false),
             Ok(_) => {}
@@ -465,13 +460,6 @@ fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> 
         }
     }
     Ok(true)
-}
-
-fn names(output: &[u8]) -> impl Iterator<Item = &OsStr> {
-    output
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(OsStr::from_bytes)
 }
 
 fn path_from_line(output: &[u8]) -> PathBuf {
