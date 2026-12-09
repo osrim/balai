@@ -454,6 +454,36 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_resolved_default_branch_when_its_fetch_failed() {
+        let fixture = Fixture::new();
+        let missing = fixture.home.join("missing");
+        git(&fixture.repo, &["remote", "add", "origin", &text(&missing)]);
+        git(
+            &fixture.repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        let trunk = fixture.worktree("trunk");
+        let mut plan = fixture.plan();
+        assert_eq!(plan.failures.len(), 1, "{plan}");
+        assert_eq!(plan.reviews.len(), 1, "{plan}");
+        let review = plan.reviews.remove(0);
+        assert_eq!(review.reasons, ["fetch failed"]);
+        assert_eq!(review.default_branch, None);
+        // Unit tests have no gh stub, so this stands in for the merged pull request that lands it.
+        plan.to_remove.push(review.candidate);
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!trunk.exists());
+        assert!(fixture.has_branch("trunk"));
+        assert!(summary.failures.is_empty(), "{summary}");
+    }
+
+    #[test]
     fn deletes_the_branch_config_with_the_branch() {
         let fixture = Fixture::new();
         fixture.worktree("feature");
