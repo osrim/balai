@@ -24,6 +24,11 @@ balai leaves these out:
 
 ## Product decisions
 
+Built so far: the worktree target and `balai clean`, with `--dry-run` (or
+`-n`) and `--repo`. The other decisions on this page are settled and come
+later: unattended runs, `balai setup`, the schedule, the log and the
+notification, the Homebrew tap, and every target other than worktrees.
+
 - **Language:** Rust, shipped as a single CLI binary.
 - **Platform:** macOS. Linux support comes later.
 - **Distribution:** Homebrew, through the tap `osrim/tap`.
