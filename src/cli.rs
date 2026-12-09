@@ -51,12 +51,12 @@ main checkout, as the plan prints it, or a path to it. Repeat the flag to
 name more than one.
 
 {heading}Review choices:{heading:#}
-  Keep it                      Leave it; the next run asks again
+  Keep it                      Leave it as it is
   Keep it and the N after it   Keep it and the rest without asking
   Open the pull request        Open the pull request in your browser
   Open the branch              Open the branch on GitHub (gh browse)
   Open the folder              Open the folder in Finder
-  Delete the worktree...       Ask again, then delete it and keep the branch
+  Delete the worktree...       Ask again, then delete only the worktree
 
 {heading}Examples:{heading:#}
   balai clean --dry-run        See the plan, remove nothing
@@ -149,7 +149,13 @@ mod tests {
     fn clean_help_headings_are_bold() {
         let (_, styled) = screen(&["balai", "clean", "--help"]);
 
-        for heading in ["Usage:", "Options:", "Examples:", "Exit status:"] {
+        for heading in [
+            "Usage:",
+            "Options:",
+            "Review choices:",
+            "Examples:",
+            "Exit status:",
+        ] {
             assert!(
                 styled.contains(&format!("\x1b[1m{heading}\x1b[0m")),
                 "{heading}: {styled:?}"
