@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
+use crate::gh::{PullRequest, State};
 use crate::git;
-use crate::landed;
+use crate::landed::{self, Origin, PullRequestRule};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
 use crate::safety;
 use crate::size;
@@ -21,12 +22,22 @@ pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime, home: &Pa
         .checked_sub(idle_period)
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut plan = Plan::default();
+    let mut pull_request_rule = PullRequestRule::default();
     for repo in find_repositories(roots, &mut plan) {
         match list(&repo) {
-            Ok(entries) => plan_repository(&repo, entries, cutoff, home, &mut plan),
+            Ok(entries) => plan_repository(
+                &repo,
+                entries,
+                cutoff,
+                home,
+                &mut pull_request_rule,
+                &mut plan,
+            ),
             Err(error) => plan.failures.push(Failure { path: repo, error }),
         }
     }
+    plan.skipped_checks
+        .extend(pull_request_rule.skipped_checks());
     plan
 }
 
@@ -136,6 +147,7 @@ fn plan_repository(
     entries: Vec<Entry>,
     cutoff: SystemTime,
     home: &Path,
+    pull_request_rule: &mut PullRequestRule,
     plan: &mut Plan,
 ) {
     let idle: Vec<Entry> = entries
@@ -157,9 +169,16 @@ fn plan_repository(
             Err("fetch failed")
         }
     };
+    let origin = landed::origin(repo).unwrap_or_else(|error| {
+        plan.failures.push(Failure {
+            path: repo.to_owned(),
+            error,
+        });
+        Origin::Missing
+    });
     for entry in idle {
-        match review_reasons(&entry.path, &default_branch) {
-            Ok(reasons) if reasons.is_empty() => {
+        match review_reasons(&entry.path, &default_branch, &origin, pull_request_rule) {
+            Ok((reasons, _)) if reasons.is_empty() => {
                 if let Err(refusal) = safety::removable(&entry.path, home) {
                     plan.skipped.push(Skipped {
                         path: entry.path,
@@ -169,9 +188,10 @@ fn plan_repository(
                 }
                 plan.to_remove.push(candidate(repo, entry));
             }
-            Ok(reasons) => plan.reviews.push(Review {
+            Ok((reasons, pull_request)) => plan.reviews.push(Review {
                 candidate: candidate(repo, entry),
                 reasons,
+                pull_request,
             }),
             Err(error) => plan.failures.push(Failure {
                 path: entry.path,
@@ -231,20 +251,39 @@ fn idle_unlocked(repo: &Path, entry: Entry, cutoff: SystemTime, plan: &mut Plan)
 fn review_reasons(
     worktree: &Path,
     default_branch: &Result<String, &'static str>,
-) -> Result<Vec<&'static str>> {
+    origin: &Origin,
+    pull_request_rule: &mut PullRequestRule,
+) -> Result<(Vec<&'static str>, Option<PullRequest>)> {
     let mut reasons = Vec::new();
-    match default_branch {
-        Ok(reference) => {
-            if !landed::head_is_in(worktree, reference)? {
-                reasons.push("not in the default branch");
-            }
+    let mut unmerged_pull_request = None;
+    let in_default_branch = match default_branch {
+        Ok(reference) => landed::head_is_in(worktree, reference)?,
+        Err(reason) => {
+            reasons.push(*reason);
+            false
         }
-        Err(reason) => reasons.push(reason),
+    };
+    if !in_default_branch {
+        match pull_request_rule.pull_request(worktree, origin)? {
+            None if default_branch.is_ok() => reasons.push("not in the default branch"),
+            None => {}
+            Some(pull_request) => match pull_request.state {
+                State::Merged => reasons.clear(),
+                State::Open => {
+                    reasons.push("pull request open");
+                    unmerged_pull_request = Some(pull_request);
+                }
+                State::Closed => {
+                    reasons.push("pull request closed without merging");
+                    unmerged_pull_request = Some(pull_request);
+                }
+            },
+        }
     }
     if !is_clean(worktree)? {
         reasons.push("has changes");
     }
-    Ok(reasons)
+    Ok((reasons, unmerged_pull_request))
 }
 
 fn is_clean(worktree: &Path) -> Result<bool> {

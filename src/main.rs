@@ -1,5 +1,6 @@
 mod cli;
 mod config;
+mod gh;
 mod git;
 mod landed;
 mod lock;

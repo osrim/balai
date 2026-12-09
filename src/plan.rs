@@ -1,6 +1,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::gh::PullRequest;
 use crate::size::Size;
 
 #[derive(Debug, Default)]
@@ -26,6 +27,7 @@ pub struct Candidate {
 pub struct Review {
     pub candidate: Candidate,
     pub reasons: Vec<&'static str>,
+    pub pull_request: Option<PullRequest>,
 }
 
 #[derive(Debug)]
@@ -65,13 +67,17 @@ impl fmt::Display for Plan {
             }
             writeln!(f, "Review:")?;
             for review in &self.reviews {
-                writeln!(
+                write!(
                     f,
                     "  {}  {}  {}",
                     review.candidate.path.display(),
                     review.candidate.size,
                     review.reasons.join(", ")
                 )?;
+                match &review.pull_request {
+                    Some(pull_request) => writeln!(f, "  {}", pull_request.url)?,
+                    None => writeln!(f)?,
+                }
             }
         }
         if !self.skipped.is_empty() {
