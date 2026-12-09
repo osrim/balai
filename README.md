@@ -44,7 +44,7 @@ balai requires macOS. Linux support is planned.
 balai has no release yet, so you build it from source. You need:
 
 - Rust 1.89 or newer.
-- git 2.29 or newer.
+- git 2.36 or newer.
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`) 2.57 or newer,
   logged in. Without it, balai can't see merged pull requests, and reports
   that check as skipped.
@@ -86,6 +86,9 @@ name or its path:
 ```sh
 balai clean --repo webapp --repo ~/projects/infra
 ```
+
+A folder name selects every repository with that name, under all your
+roots. To select only one of them, give its path.
 
 For the rules and the exit codes, run `balai clean --help`.
 
