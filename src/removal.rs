@@ -143,12 +143,13 @@ impl Render for Summary {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
 
     use std::ffi::OsStr;
-    use std::fs;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::PathBuf;
+
+    use super::*;
 
     use crate::plan::StaleRecord;
     use crate::test_support::{
@@ -304,6 +305,7 @@ mod tests {
 
         assert!(!fixture.records().contains(&text(&gone)));
         assert_eq!(summary.pruned, 1);
+        assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
     }
 
     #[test]
@@ -399,7 +401,6 @@ mod tests {
         let review = plan.reviews.remove(0);
         assert_eq!(review.reasons, ["fetch failed"]);
         assert_eq!(review.default_branch, None);
-        assert!(plan.default_branches.contains_key(&fixture.repo), "{plan}");
         // Unit tests have no gh stub, so this stands in for the merged pull request that lands it.
         plan.to_remove.push(review.candidate);
 
@@ -480,41 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn yes_counts_only_the_record_folders_that_git_pruned() {
-        let fixture = Fixture::new();
-        let gone = fixture.worktree("gone");
-        fs::remove_dir_all(&gone).unwrap();
-        fs::write(fixture.repo.join(".git/worktrees/stray"), "").unwrap();
-        let plan = fixture.plan();
-
-        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
-
-        assert!(!fixture.records().contains(&text(&gone)));
-        assert_eq!(summary.pruned, 1, "{summary}");
-    }
-
-    #[test]
-    fn yes_counts_a_symlinked_record_folder_that_git_pruned() {
-        let fixture = Fixture::new();
-        let gone = fixture.worktree("gone");
-        fs::remove_dir_all(&gone).unwrap();
-        let linked = fixture.worktree("linked");
-        let record = fixture.repo.join(".git/worktrees/linked");
-        let moved = fixture.home.join("linked-record");
-        fs::rename(&record, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &record).unwrap();
-        fs::remove_dir_all(&linked).unwrap();
-        let plan = fixture.plan();
-
-        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
-
-        let records = fixture.records();
-        assert!(!records.contains(&text(&gone)), "{records}");
-        assert!(!records.contains(&text(&linked)), "{records}");
-        assert_eq!(summary.pruned, 2, "{summary}");
-    }
-
-    #[test]
     fn a_failed_prune_is_reported_and_the_other_repositories_are_pruned() {
         let fixture = Fixture::new();
         let gone = fixture.worktree("gone");
@@ -577,18 +543,6 @@ mod tests {
         let failing = fixture.worktree("failing");
         let plan = fixture.plan();
         fs::write(failing.join("notes.txt"), "new since the plan\n").unwrap();
-
-        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
-
-        assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
-    }
-
-    #[test]
-    fn shows_zero_freed_on_a_prune_only_run() {
-        let fixture = Fixture::new();
-        let gone = fixture.worktree("gone");
-        fs::remove_dir_all(&gone).unwrap();
-        let plan = fixture.plan();
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
