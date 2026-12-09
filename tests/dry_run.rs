@@ -106,6 +106,44 @@ esac\n",
         );
     }
 
+    /// Logs the start and end of each `git fetch`, which waits `delay` seconds before it runs.
+    fn trace_git_fetches(&self, delay: &str) -> PathBuf {
+        let log = self.root.join("fetches.log");
+        let git = self.root.join("bin/git");
+        fs::remove_file(&git).expect("remove the git link before writing over it");
+        self.write_script(
+            "git",
+            &format!(
+                "case \" $* \" in\n\
+  *' fetch '*)\n\
+    echo start >> \"{log}\"\n\
+    sleep {delay}\n\
+    \"{real}\" \"$@\"\n\
+    status=$?\n\
+    echo end >> \"{log}\"\n\
+    exit $status ;;\n\
+esac\n\
+exec \"{real}\" \"$@\"\n",
+                log = log.display(),
+                real = installed_git().display(),
+            ),
+        );
+        log
+    }
+
+    /// Logs the start and end of each gh call; gh is logged in and finds no pull request.
+    fn trace_gh(&self) -> PathBuf {
+        let log = self.root.join("gh-calls.log");
+        self.write_script(
+            "gh",
+            &format!(
+                "echo \"start $1 $2\" >> \"{log}\"\nsleep 0.05\necho end >> \"{log}\"\n",
+                log = log.display(),
+            ),
+        );
+        log
+    }
+
     fn gh_log(&self) -> PathBuf {
         self.root.join("gh.log")
     }
@@ -260,6 +298,44 @@ fn age(path: &Path) {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn events(log: &Path) -> Vec<String> {
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The most calls running at once in a log of `start` and `end` lines.
+fn peak(events: &[String]) -> usize {
+    let mut running = 0;
+    let mut peak = 0;
+    for event in events {
+        if event.starts_with("start") {
+            running += 1;
+            peak = peak.max(running);
+        } else {
+            running -= 1;
+        }
+    }
+    peak
+}
+
+/// The plan with each size in the Remove and Review lists replaced by `<size>`.
+fn without_sizes(plan: &str) -> String {
+    plan.lines()
+        .map(|line| {
+            let mut fields: Vec<&str> = line.split("  ").collect();
+            if line.starts_with("Total: ") {
+                fields = vec!["Total: <size>"];
+            } else if fields.len() >= 3 && fields[0].is_empty() {
+                fields[2] = "<size>";
+            }
+            fields.join("  ") + "\n"
+        })
+        .collect()
 }
 
 fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
@@ -756,6 +832,107 @@ fn fetches_nothing_for_a_repository_without_idle_worktrees() {
     let output = fixture.dry_run();
 
     assert!(output.status.success(), "{}", text(&output.stdout));
+}
+
+#[test]
+fn fetches_the_first_repository_alone_then_eight_at_once_and_calls_gh_one_at_a_time() {
+    let fixture = Fixture::new();
+    for index in 0..10 {
+        let repo = fixture.github_repo(&format!("app{index}"));
+        idle_worktree_ahead(&fixture, &repo, &format!("feature{index}"));
+    }
+    let fetches = fixture.trace_git_fetches("0.5");
+    let gh_calls = fixture.trace_gh();
+
+    let output = fixture.dry_run();
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let fetches = events(&fetches);
+    assert_eq!(
+        fetches
+            .iter()
+            .filter(|event| event.starts_with("start"))
+            .count(),
+        10
+    );
+    assert_eq!(fetches[..2], ["start", "end"], "the first fetch ran alone");
+    assert_eq!(peak(&fetches), 8, "{fetches:?}");
+    let gh_calls = events(&gh_calls);
+    assert_eq!(peak(&gh_calls), 1, "{gh_calls:?}");
+    assert_eq!(
+        gh_calls
+            .iter()
+            .filter(|event| *event == "start auth status")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn plans_failed_fetches_and_every_kind_of_worktree_in_repository_order() {
+    let fixture = Fixture::new();
+    let missing = fixture.root.join("missing");
+    let (_, alpha) = fixture.cloned_repo("alpha", "main");
+    fixture.idle_worktree(&alpha, "alpha-idle");
+    run(git(&alpha, &["remote", "set-url", "origin"]).arg(&missing));
+    let (_, bravo) = fixture.cloned_repo("bravo", "main");
+    fixture.idle_worktree(&bravo, "bravo-landed");
+    let dirty = fixture.worktree(&bravo, "bravo-dirty");
+    fs::write(dirty.join("notes.txt"), "draft\n").expect("untracked file");
+    age_worktree(&dirty);
+    let locked = fixture.idle_worktree(&bravo, "bravo-locked");
+    run(git(&bravo, &["worktree", "lock"]).arg(&locked));
+    fixture.worktree(&bravo, "bravo-recent");
+    let stale = fixture.idle_worktree(&bravo, "bravo-stale");
+    fs::remove_dir_all(&stale).expect("remove worktree folder");
+    let (_, charlie) = fixture.cloned_repo("charlie", "main");
+    fixture.idle_worktree(&charlie, "charlie-idle");
+    run(git(&charlie, &["remote", "set-url", "origin"]).arg(&missing));
+    let (_, delta) = fixture.cloned_repo("delta", "main");
+    idle_worktree_ahead(&fixture, &delta, "delta-ahead");
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout).replace(&fixture.root.display().to_string(), "<root>");
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    let (plan, failed) = listing
+        .split_once("\nFailed:\n")
+        .unwrap_or_else(|| panic!("no failed section in:\n{listing}"));
+    assert_eq!(
+        without_sizes(plan),
+        "\
+Remove:
+  <root>/home/worktrees/bravo-landed  <size>
+Total: <size>
+
+Review:
+  <root>/home/worktrees/alpha-idle  <size>  fetch failed
+  <root>/home/worktrees/bravo-dirty  <size>  has changes
+  <root>/home/worktrees/charlie-idle  <size>  fetch failed
+  <root>/home/worktrees/delta-ahead  <size>  not in the default branch
+
+Skipped:
+  <root>/home/worktrees/bravo-locked: locked
+
+Worktree records to prune: 1
+  <root>/home/worktrees/bravo-stale
+
+Skipped checks:
+  pull request check: remote isn't GitHub (3 worktrees)
+"
+    );
+    let failures: Vec<&str> = failed
+        .lines()
+        .filter(|line| line.starts_with("  <root>"))
+        .map(|line| line.split(": git failed").next().unwrap_or(line))
+        .collect();
+    assert_eq!(
+        failures,
+        [
+            "  <root>/projects/alpha: can't fetch main from origin",
+            "  <root>/projects/charlie: can't fetch main from origin",
+        ]
+    );
 }
 
 #[test]

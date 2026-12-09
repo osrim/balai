@@ -134,6 +134,9 @@ The landed check works like this:
   fetches only when you turn that on in setup, because SSH agents that ask for
   approval could prompt with nobody present. See
   [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
+- balai fetches the first repository alone, then up to 8 at once. An SSH key
+  that asks for its passphrase on every connection needs an agent, or its
+  fetches fail and those worktrees become reviews.
 - A repository without a remote uses its local default branch.
 - The pull request rule needs `gh` 2.57 or newer, a GitHub remote, and a
   branch name that is valid UTF-8. Otherwise balai skips that check and

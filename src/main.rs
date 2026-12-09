@@ -1,5 +1,6 @@
 mod cli;
 mod config;
+mod fetch;
 mod gh;
 mod git;
 mod identity;
