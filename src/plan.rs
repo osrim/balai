@@ -196,9 +196,13 @@ impl Step {
 const CHANGES: &str = "has changes";
 
 impl Review {
+    pub fn is_landed(&self) -> bool {
+        self.reasons == [CHANGES]
+    }
+
     /// The reasons as the plan and the review card word them.
     pub fn reason(&self) -> String {
-        let landed = self.reasons == [CHANGES];
+        let landed = self.is_landed();
         let worded: Vec<String> = self
             .reasons
             .iter()
