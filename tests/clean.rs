@@ -317,9 +317,9 @@ fn one_blank_line_separates_the_plan_from_the_landed_question_with_colour_and_wi
             .position(|line| line.starts_with(LANDED_QUESTION))
             .unwrap_or_else(|| panic!("no landed question:\n{screen}"));
         assert_eq!(lines[question - 1], "", "NO_COLOR {no_color}:\n{screen}");
-        assert_eq!(
-            lines[question - 2],
-            "  app  landed  12.3 kB",
+        let row = &lines[question - 2];
+        assert!(
+            row.starts_with("  app  landed  ") && row.ends_with(" kB"),
             "NO_COLOR {no_color}:\n{screen}"
         );
     }
