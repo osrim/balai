@@ -50,6 +50,14 @@ asks about each other idle worktree one by one, until you keep the rest.
 main checkout, as the plan prints it, or a path to it. Repeat the flag to
 name more than one.
 
+{heading}Review choices:{heading:#}
+  Keep it                      Leave it; the next run asks again
+  Keep it and the N after it   Keep it and the rest without asking
+  Open the pull request        Open the pull request in your browser
+  Open the branch              Open the branch on GitHub (gh browse)
+  Open the folder              Open the folder in Finder
+  Delete the worktree...       Ask again, then delete it and keep the branch
+
 {heading}Examples:{heading:#}
   balai clean --dry-run        See the plan, remove nothing
   balai clean                  Remove landed worktrees, review the rest
@@ -58,7 +66,7 @@ name more than one.
 {heading}Exit status:{heading:#}
   0    Done, or nothing to do
   1    A step failed, or the setup is wrong (see the error)
-  2    Wrong arguments
+  2    Wrong arguments, or a --repo name that matches nothing
   130  Stopped with Ctrl-C"
     )
 }
