@@ -6,6 +6,7 @@ mod error;
 mod fetch;
 mod gh;
 mod git;
+mod glob;
 mod identity;
 mod landed;
 mod lock;
@@ -47,6 +48,7 @@ use question::{Field, List, Pressed, YesNo};
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
+use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
 use target::{LeftOut, Target, View};
 use term::Decision;
@@ -174,7 +176,7 @@ struct Planner<'a> {
 struct Run<'a> {
     targets: Vec<Box<dyn Target + 'a>>,
     /// The targets `--repo` left out.
-    left_out: Vec<&'static str>,
+    left_out: Vec<String>,
 }
 
 impl<'a> Planner<'a> {
@@ -193,8 +195,11 @@ impl<'a> Planner<'a> {
         let mut targets: Vec<Box<dyn Target + 'a>> = vec![Box::new(
             target::worktrees::Worktrees::new(self.config, self.config_path, self.home, discovery),
         )];
-        if self.config.targets.worktrunk_trash.enabled {
+        if self.config.targets.worktrunk_trash {
             targets.push(Box::new(WorktrunkTrash::new(repositories, self.home)));
+        }
+        for path_target in &self.config.targets.paths {
+            targets.push(Box::new(Paths::new(path_target, self.home)));
         }
         let (mut targets, left_out) =
             target::limit_to_repositories(targets, !self.repos.is_empty());

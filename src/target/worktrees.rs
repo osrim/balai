@@ -53,7 +53,7 @@ impl<'a> Worktrees<'a> {
 }
 
 impl Target for Worktrees<'_> {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "worktrees"
     }
 

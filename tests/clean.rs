@@ -1215,3 +1215,46 @@ fn trash_outside_the_home_folder_is_kept_as_a_failed_step_and_exits_1() {
     );
     assert!(trash.exists(), "{screen}");
 }
+
+#[test]
+fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allow() {
+    let (worktrees, trash) = landed_and_trash();
+    let fifteen_days = Duration::from_secs(15 * 24 * 60 * 60);
+    let checkout = worktrees
+        .fixture
+        .home_file(".codex/.tmp/git-old/HEAD", fifteen_days);
+    let log = worktrees
+        .fixture
+        .home_file(".t3/userdata/logs/server.trace.ndjson.1", fifteen_days);
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("y\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("y\r");
+    session.wait_for_question("? Remove 1 codex-tmp path (");
+    session.send("y\r");
+    session.wait_for_question("? Remove 1 t3-logs path (");
+    session.send("n\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let summary = lines_after(&ended, "? Remove 1 t3-logs path (");
+    assert!(
+        summary
+            .iter()
+            .any(|line| line.starts_with("Removed 1 codex-tmp path. Freed ")),
+        "{screen}"
+    );
+    assert_eq!(
+        summary.last().map(String::as_str),
+        Some("Kept 1 t3-logs path."),
+        "{screen}"
+    );
+    assert!(!trash.exists(), "{screen}");
+    assert!(!checkout.parent().unwrap().exists(), "{screen}");
+    assert!(log.exists(), "{screen}");
+}

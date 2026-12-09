@@ -87,7 +87,7 @@ impl<'a> WorktrunkTrash<'a> {
 }
 
 impl Target for WorktrunkTrash<'_> {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "Worktrunk trash"
     }
 
