@@ -59,7 +59,8 @@ fn main() -> anyhow::Result<ExitCode> {
 fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<ExitCode> {
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
-    let config = config::load(&home)?;
+    let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
+    let config = config::read(&config_path, &home)?;
     let stdout_columns = io::stdout()
         .is_terminal()
         .then(|| termios::tcgetwinsize(io::stdout()).ok())
@@ -70,6 +71,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         plan,
         home: &home,
         roots: &config.roots,
+        config: &config_path,
         idle_days: config.worktrees.idle_days,
         width,
     };

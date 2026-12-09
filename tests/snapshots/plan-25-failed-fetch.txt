@@ -17,5 +17,6 @@ Failed
     fatal: Could not read from remote repository.
     Please make sure you have the correct access rights
     and the repository exists.
+    hint: check the URL of origin and your network, then run balai again
 
 Dry run: nothing removed. Run balai clean to remove 1 worktree and review 2.

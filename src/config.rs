@@ -1,4 +1,3 @@
-use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
@@ -30,10 +29,6 @@ impl Default for Worktrees {
     fn default() -> Self {
         Self { idle_days: 3 }
     }
-}
-
-pub fn load(home: &Path) -> Result<Config> {
-    read(&path(env::var_os("XDG_CONFIG_HOME").as_deref(), home), home)
 }
 
 pub fn path(xdg_config_home: Option<&OsStr>, home: &Path) -> PathBuf {

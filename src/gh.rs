@@ -48,31 +48,36 @@ impl fmt::Display for State {
     }
 }
 
+/// Why gh can't look up pull requests in this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unavailable {
+    NotFound,
+    CantRun,
+    TooOld,
+    LoginUnconfirmed,
+    /// `gh auth status` gave no answer within this deadline.
+    NoAnswer(Duration),
+}
+
 /// Looks up pull requests by running the `gh` found on PATH, each call within `deadline`.
 pub struct Cli {
     pub deadline: Duration,
 }
 
 impl PullRequests for Cli {
-    fn unavailable_reason(&mut self) -> Option<String> {
-        let reason = match self.run(["auth", "status", "--active", "--hostname", HOST]) {
-            Err(error) if error.kind() == ErrorKind::NotFound => "gh isn't installed",
-            Err(_) => "gh can't run",
-            Ok(None) => {
-                return Some(format!(
-                    "gh auth status got no answer within {}",
-                    detached::seconds(self.deadline)
-                ));
-            }
+    fn unavailable_reason(&mut self) -> Option<Unavailable> {
+        match self.run(["auth", "status", "--active", "--hostname", HOST]) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Some(Unavailable::NotFound),
+            Err(_) => Some(Unavailable::CantRun),
+            Ok(None) => Some(Unavailable::NoAnswer(self.deadline)),
             Ok(Some(output))
                 if String::from_utf8_lossy(&output.stderr).contains("unknown flag: --active") =>
             {
-                "gh is older than 2.57"
+                Some(Unavailable::TooOld)
             }
-            Ok(Some(output)) if !output.status.success() => "gh isn't logged in",
-            Ok(Some(_)) => return None,
-        };
-        Some(reason.to_owned())
+            Ok(Some(output)) if !output.status.success() => Some(Unavailable::LoginUnconfirmed),
+            Ok(Some(_)) => None,
+        }
     }
 
     fn pull_requests(
