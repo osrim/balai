@@ -740,8 +740,9 @@ fn looks_up_the_pull_requests_of_the_branch_in_the_origin_repository() {
         .find(|call| call.starts_with("pr list"))
         .expect("a pull request lookup");
     assert!(lookup.contains("--head feature"), "{lookup}");
-    assert!(lookup.contains("--repo acme/app"), "{lookup}");
+    assert!(lookup.contains("--repo github.com/acme/app"), "{lookup}");
     assert!(lookup.contains("--state all"), "{lookup}");
+    assert!(lookup.contains("--limit 1000"), "{lookup}");
 }
 
 #[test]
@@ -839,7 +840,10 @@ fn checks_the_gh_login_once_per_run_and_reports_it() {
     let checks = section(&listing, "Skipped checks");
     assert!(checks.contains("gh isn't logged in"), "{listing}");
     assert!(checks.contains("2 worktrees"), "{listing}");
-    assert_eq!(fixture.gh_calls().len(), 1, "{:?}", fixture.gh_calls());
+    assert_eq!(
+        fixture.gh_calls(),
+        ["auth status --active --hostname github.com"]
+    );
 }
 
 #[test]
