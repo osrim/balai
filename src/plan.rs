@@ -5,7 +5,8 @@ use crate::size::Size;
 
 #[derive(Debug, Default)]
 pub struct Plan {
-    pub idle_worktrees: Vec<IdleWorktree>,
+    pub to_remove: Vec<Candidate>,
+    pub reviews: Vec<Review>,
     pub skipped: Vec<Skipped>,
     pub records_to_prune: Vec<PathBuf>,
     pub skipped_checks: Vec<String>,
@@ -13,9 +14,15 @@ pub struct Plan {
 }
 
 #[derive(Debug)]
-pub struct IdleWorktree {
+pub struct Candidate {
     pub path: PathBuf,
     pub size: Size,
+}
+
+#[derive(Debug)]
+pub struct Review {
+    pub candidate: Candidate,
+    pub reasons: Vec<&'static str>,
 }
 
 #[derive(Debug)]
@@ -32,15 +39,31 @@ pub struct Failure {
 
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.idle_worktrees.is_empty() {
+        if self.to_remove.is_empty() && self.reviews.is_empty() {
             writeln!(f, "No idle worktrees.")?;
-        } else {
-            writeln!(f, "Idle worktrees:")?;
-            for worktree in &self.idle_worktrees {
-                writeln!(f, "  {}  {}", worktree.path.display(), worktree.size)?;
+        }
+        if !self.to_remove.is_empty() {
+            writeln!(f, "Remove:")?;
+            for candidate in &self.to_remove {
+                writeln!(f, "  {}  {}", candidate.path.display(), candidate.size)?;
             }
-            let total: Size = self.idle_worktrees.iter().map(|w| w.size).sum();
+            let total: Size = self.to_remove.iter().map(|c| c.size).sum();
             writeln!(f, "Total: {total}")?;
+        }
+        if !self.reviews.is_empty() {
+            if !self.to_remove.is_empty() {
+                writeln!(f)?;
+            }
+            writeln!(f, "Review:")?;
+            for review in &self.reviews {
+                writeln!(
+                    f,
+                    "  {}  {}  {}",
+                    review.candidate.path.display(),
+                    review.candidate.size,
+                    review.reasons.join(", ")
+                )?;
+            }
         }
         if !self.skipped.is_empty() {
             writeln!(f, "\nSkipped:")?;
