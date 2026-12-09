@@ -9,6 +9,7 @@ mod identity;
 mod landed;
 mod lock;
 mod plan;
+mod progress;
 mod prompt;
 mod removal;
 mod review;
@@ -36,6 +37,7 @@ use config::Config;
 use inquire::InquireError;
 use inquire::ui::{Attributes, Color, ErrorMessageRenderConfig, RenderConfig, StyleSheet, Styled};
 use plan::Plan;
+use progress::Phase;
 use prompt::{Choice, Interrupted, Launch, Prompt};
 use removal::Summary;
 use rustix::termios::{self, QueueSelector};
@@ -59,7 +61,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let home = env::home_dir().context("can't find your home folder")?;
     let config = config::load(&home)?;
     if args.dry_run {
-        let plan = build_plan(&config, &home);
+        let plan = build_plan(&config, &home, env, screen);
         screen.print(&plan)?;
         return Ok(exit_code(!plan.has_failed_steps()));
     }
@@ -74,7 +76,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         );
     }
     let _lock = lock::acquire(&home)?;
-    let plan = build_plan(&config, &home);
+    let plan = build_plan(&config, &home, env, screen);
     screen.print(&plan)?;
     let summary = remove_then_review(&plan, &home, &mut Terminal { screen }, &mut prompt::System)?;
     screen.print(&summary)?;
@@ -102,7 +104,14 @@ fn remove_then_review(
     Ok(summary)
 }
 
-fn build_plan(config: &Config, home: &Path) -> Plan {
+/// Plans with the live line on screen, which the first write after it clears.
+fn build_plan(config: &Config, home: &Path, env: &term::Env, screen: &mut Screen) -> Plan {
+    let roots = config
+        .roots
+        .iter()
+        .map(|root| display::folder(root, home))
+        .collect();
+    screen.start_progress(env, Phase::Discovery { roots });
     let idle_period = DAY * config.worktrees.idle_days;
     let deadline = detached::deadline();
     worktrees::plan(
@@ -112,6 +121,7 @@ fn build_plan(config: &Config, home: &Path) -> Plan {
         home,
         deadline,
         &mut gh::Cli { deadline },
+        screen.progress(),
     )
 }
 

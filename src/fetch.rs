@@ -8,7 +8,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use crate::detached::{self, NoAnswer};
+use crate::display;
 use crate::git;
+use crate::progress::{self, Phase, Progress};
 
 /// How many fetches run at once after the first, which runs alone.
 const POOL_SIZE: usize = 8;
@@ -24,9 +26,28 @@ pub struct Fetch<'a> {
 /// Runs the first fetch alone, then the rest on the pool: one result per fetch, in order,
 /// and `None` for a fetch whose worker ended without a result. The first fetch to a host that
 /// gets no answer within `deadline` ends the other fetches to that host with `NoAnswer`.
-pub fn run_all(fetches: &[Fetch], deadline: Duration) -> Vec<Option<Result<()>>> {
+pub fn run_all(
+    fetches: &[Fetch],
+    deadline: Duration,
+    progress: &dyn Progress,
+) -> Vec<Option<Result<()>>> {
+    if !fetches.is_empty() {
+        progress.phase(Phase::Counted {
+            activity: progress::FETCHING,
+            items: fetches
+                .iter()
+                .map(|fetch| display::folder_name(fetch.repo))
+                .collect(),
+        });
+    }
     let silent_hosts = Mutex::new(HashSet::new());
-    first_alone_then_pooled(fetches, |fetch| run(fetch, deadline, &silent_hosts))
+    let items: Vec<(usize, &Fetch)> = fetches.iter().enumerate().collect();
+    first_alone_then_pooled(&items, |&(item, fetch)| {
+        progress.started(item);
+        let result = run(fetch, deadline, &silent_hosts);
+        progress.finished(item);
+        result
+    })
 }
 
 fn run(fetch: &Fetch, deadline: Duration, silent_hosts: &Mutex<HashSet<Host>>) -> Result<()> {
