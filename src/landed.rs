@@ -148,6 +148,11 @@ impl<'a> Rule<'a> {
         output
     }
 
+    /// What `gh auth status` answered, `None` when this run didn't ask it.
+    pub fn gh_answer(&self) -> Option<Result<(), gh::Unavailable>> {
+        self.unavailable.map(|reason| reason.map_or(Ok(()), Err))
+    }
+
     pub fn unanswered(&self) -> impl Iterator<Item = Unanswered> {
         self.unanswered.iter().cloned()
     }

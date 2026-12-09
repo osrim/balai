@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -16,7 +17,7 @@ use crate::identity::Identity;
 use crate::landed::{Lookup, PullRequests};
 use crate::plan::Plan;
 use crate::progress::{self, Phase, Progress, Silent};
-use crate::prompt::{Choice, Interrupted, Launch, Prompt};
+use crate::prompt::{Choice, Interrupted, Launch, LaunchError, Prompt};
 use crate::removal::{Report, Summary};
 use crate::screen::{Render, Styled};
 use crate::term::Decision;
@@ -171,10 +172,21 @@ impl Prompt for Script {
 #[derive(Default)]
 pub struct Launched {
     pub commands: Vec<Vec<String>>,
+    /// What each launched tool writes to stderr before it exits with status 1.
+    failing_with: Option<String>,
+}
+
+impl Launched {
+    pub fn failing_with(stderr: &str) -> Self {
+        Self {
+            failing_with: Some(stderr.to_owned()),
+            ..Self::default()
+        }
+    }
 }
 
 impl Launch for Launched {
-    fn launch(&mut self, command: Command) -> Result<()> {
+    fn launch(&mut self, command: Command) -> Result<(), LaunchError> {
         let program = command.get_program();
         self.commands.push(
             std::iter::once(program)
@@ -182,7 +194,14 @@ impl Launch for Launched {
                 .map(|part| part.to_string_lossy().into_owned())
                 .collect(),
         );
-        Ok(())
+        match &self.failing_with {
+            None => Ok(()),
+            Some(stderr) => Err(LaunchError::Failed {
+                program: program.to_string_lossy().into_owned(),
+                status: ExitStatus::from_raw(256),
+                stderr: stderr.as_bytes().to_vec(),
+            }),
+        }
     }
 }
 

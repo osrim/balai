@@ -7,10 +7,10 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 use crate::display::{self, count};
-use crate::gh::PullRequest;
+use crate::gh::{PullRequest, Unavailable};
 use crate::git;
 use crate::plan::{Failure, Plan, Review, Step};
-use crate::prompt::{Choice, Launch, Prompt};
+use crate::prompt::{Choice, Launch, LaunchError, Prompt};
 use crate::removal::{self, Summary};
 use crate::screen::Render;
 use crate::size::Size;
@@ -52,8 +52,8 @@ pub fn ask_each(
             }
         };
         prompt.show(&card);
-        let after = total - index - 1;
-        let flow = ask(review, &card, after, home, prompt, launch, summary)?;
+        let choices = choices(review, &card, total - index - 1, plan.gh_answer);
+        let flow = ask(review, &card, &choices, home, prompt, launch, summary)?;
         summary.unreviewed -= 1;
         if flow.is_break() {
             break;
@@ -66,15 +66,14 @@ pub fn ask_each(
 fn ask(
     review: &Review,
     card: &Card,
-    after: usize,
+    choices: &[Choice],
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
     summary: &mut Summary,
 ) -> Result<ControlFlow<()>> {
-    let choices = choices(review, card, after);
     loop {
-        match prompt.choose(QUESTION, &choices)? {
+        match prompt.choose(QUESTION, choices)? {
             Choice::Keep => {
                 summary.kept_reviews += 1;
                 return Ok(ControlFlow::Continue(()));
@@ -90,11 +89,13 @@ fn ask(
             }
             choice => {
                 if let Some(command) = opener(review, choice) {
+                    let target = target(review, choice, home);
                     match launch.launch(command) {
-                        Ok(()) => {
-                            prompt.show(&format!("  Opened {}\n", target(review, choice, home)))
-                        }
-                        Err(error) => prompt.show(&format!("{error:#}\n")),
+                        Ok(()) => prompt.show(&format!("  Opened {target}\n")),
+                        Err(error) => prompt.show(&OpenFailed {
+                            target: &target,
+                            error: &error,
+                        }),
                     }
                 }
             }
@@ -102,7 +103,13 @@ fn ask(
     }
 }
 
-fn choices(review: &Review, card: &Card, after: usize) -> Vec<Choice> {
+/// Offers the branch page only when gh confirmed a login, as `gh browse` needs one.
+fn choices(
+    review: &Review,
+    card: &Card,
+    after: usize,
+    gh_answer: Option<Result<(), Unavailable>>,
+) -> Vec<Choice> {
     [
         Choice::Keep,
         Choice::KeepWithNext(after),
@@ -116,6 +123,7 @@ fn choices(review: &Review, card: &Card, after: usize) -> Vec<Choice> {
         Choice::Keep => true,
         Choice::KeepWithNext(after) => *after > 0,
         Choice::Delete => !card.changed,
+        Choice::OpenBranch => gh_answer == Some(Ok(())) && opener(review, *choice).is_some(),
         _ => opener(review, *choice).is_some(),
     })
     .collect()
@@ -495,6 +503,42 @@ impl Render for DeleteEnded<'_> {
     }
 }
 
+struct OpenFailed<'a> {
+    target: &'a str,
+    error: &'a LaunchError,
+}
+
+impl Render for OpenFailed<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let fail = decision.style(style::FAIL);
+        let mark = decision.glyph(style::FAIL_MARK);
+        writeln!(f, "  {fail}{mark}{fail:#} can't open {}", self.target)?;
+        let details = match self.error {
+            LaunchError::CantRun { program, error } => {
+                vec![format!("can't run {program}: {error}")]
+            }
+            LaunchError::Failed {
+                program,
+                status,
+                stderr,
+            } => {
+                let written: Vec<String> = display::lines(&String::from_utf8_lossy(stderr))
+                    .map(display::escaped)
+                    .collect();
+                if written.is_empty() {
+                    vec![format!("{program} failed ({status})")]
+                } else {
+                    written
+                }
+            }
+        };
+        for line in details {
+            writeln!(f, "    {line}")?;
+        }
+        Ok(())
+    }
+}
+
 fn last_commit(worktree: &Path, tip: &str) -> Result<String> {
     let output =
         git::output(git::at(worktree).args(["log", "-1", "--format=%cs%x00%s", tip, "--"]))?;
@@ -514,8 +558,9 @@ mod tests {
     use crate::progress::{Phase, Progress};
     use crate::screen::Styled;
     use crate::test_support::{
-        Fixture, Launched, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN, assert_snapshot,
-        commit, git, init_submodules, report, strip, text, worktree_on_non_utf8_branch,
+        DEADLINE, Fixture, Launched, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN,
+        assert_snapshot, commit, git, init_submodules, report, strip, text,
+        worktree_on_non_utf8_branch,
     };
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
@@ -911,10 +956,19 @@ they hold. The branch is kept.\n"
 
     fn run_script(fixture: &Fixture, plan: &Plan, script: &mut Script) -> (Summary, Launched) {
         let mut launched = Launched::default();
-        let summary =
-            crate::remove_then_review(plan, &fixture.home, script, &mut launched).unwrap();
-        assert!(script.is_done(), "the script has replies left");
+        let summary = run_launching(fixture, plan, script, &mut launched);
         (summary, launched)
+    }
+
+    fn run_launching(
+        fixture: &Fixture,
+        plan: &Plan,
+        script: &mut Script,
+        launched: &mut Launched,
+    ) -> Summary {
+        let summary = crate::remove_then_review(plan, &fixture.home, script, launched).unwrap();
+        assert!(script.is_done(), "the script has replies left");
+        summary
     }
 
     fn failure(summary: &Summary) -> String {
@@ -1281,6 +1335,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
         let fixture = Fixture::new();
         let worktree = unborn_worktree(&fixture);
         let mut plan = fixture.plan();
+        plan.gh_answer = Some(Ok(()));
         plan.reviews[0].github_repository = Some("acme/app".to_owned());
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
@@ -1906,7 +1961,7 @@ the card above:\n    untracked  late.txt\n"
     struct OnLaunch<F: FnMut()>(F);
 
     impl<F: FnMut()> Launch for OnLaunch<F> {
-        fn launch(&mut self, _: Command) -> Result<()> {
+        fn launch(&mut self, _: Command) -> Result<(), LaunchError> {
             (self.0)();
             Ok(())
         }
@@ -2193,6 +2248,7 @@ branch\n{CHANGED}"
         let fixture = Fixture::new();
         feature_with_two_commits(&fixture);
         let mut plan = fixture.plan();
+        plan.gh_answer = Some(Ok(()));
         plan.reviews[0].github_repository = Some("acme/app".to_owned());
         let mut script = Script::new([Reply::Pick(Choice::OpenBranch), Reply::Pick(Choice::Keep)]);
 
@@ -2217,6 +2273,7 @@ branch\n{CHANGED}"
         };
         commit(&worktree, "work.txt", "work");
         let mut plan = fixture.plan();
+        plan.gh_answer = Some(Ok(()));
         plan.reviews[0].github_repository = Some("acme/app".to_owned());
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
@@ -2311,5 +2368,217 @@ branch\n{CHANGED}"
         assert!(summary.interrupted);
         assert!(landed.exists());
         assert_eq!(script.questions.len(), 1);
+    }
+
+    const NOT_LOGGED_IN: &str =
+        "You are not logged into any GitHub hosts. To log in, run: gh auth login\n";
+
+    /// Picks `choice` on a review whose open fails with `stderr`, then keeps it.
+    fn after_a_failed_open(choice: Choice, stderr: &str) -> (Script, Summary) {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let mut plan = fixture.plan();
+        plan.gh_answer = Some(Ok(()));
+        plan.reviews[0].github_repository = Some("acme/app".to_owned());
+        if choice == Choice::OpenPullRequest {
+            plan.reviews[0].pull_request = open_pull_request();
+        }
+        let mut script = Script::new([Reply::Pick(choice), Reply::Pick(Choice::Keep)]);
+        let mut launched = Launched::failing_with(stderr);
+
+        let summary = run_launching(&fixture, &plan, &mut script, &mut launched);
+
+        assert_eq!(launched.commands.len(), 1);
+        assert!(worktree.exists());
+        assert_eq!(script.questions, [QUESTION, QUESTION]);
+        assert_eq!(script.offered[0], script.offered[1]);
+        assert_eq!(script.offered[1][0], Choice::Keep);
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(summary.kept_reviews, 1, "{summary}");
+        (script, summary)
+    }
+
+    #[test]
+    fn a_failed_branch_page_names_it_then_the_lines_gh_wrote() {
+        let (script, _) = after_a_failed_open(Choice::OpenBranch, NOT_LOGGED_IN);
+
+        assert!(
+            script.shown.ends_with(
+                "  x can't open feature on GitHub\n    You are not logged into any GitHub hosts. To log in, run: gh auth login\n"
+            ),
+            "{}",
+            script.shown
+        );
+    }
+
+    #[test]
+    fn a_failed_pull_request_names_its_address_then_every_line_open_wrote() {
+        let (script, _) = after_a_failed_open(Choice::OpenPullRequest, "first line\nsecond line\n");
+
+        assert!(
+            script.shown.ends_with(&format!(
+                "  x can't open {PULL_REQUEST_URL}\n    first line\n    second line\n"
+            )),
+            "{}",
+            script.shown
+        );
+    }
+
+    #[test]
+    fn a_failed_folder_names_it_then_the_line_open_wrote() {
+        let (script, _) = after_a_failed_open(
+            Choice::OpenFolder,
+            "The file /Users/dev/worktrees/feature does not exist.\n",
+        );
+
+        assert!(
+            script.shown.ends_with(
+                "  x can't open ~/worktrees/feature\n    The file /Users/dev/worktrees/feature does not exist.\n"
+            ),
+            "{}",
+            script.shown
+        );
+    }
+
+    mod open_failed {
+        use super::*;
+        use std::io;
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        fn failed(stderr: &str) -> LaunchError {
+            LaunchError::Failed {
+                program: "open".to_owned(),
+                status: ExitStatus::from_raw(256),
+                stderr: stderr.as_bytes().to_vec(),
+            }
+        }
+
+        fn rendered(error: &LaunchError, decision: Decision) -> String {
+            let failed = OpenFailed {
+                target: "~/worktrees/alpha",
+                error,
+            };
+            Styled::new(&failed, decision).to_string()
+        }
+
+        #[test]
+        fn marks_the_line_with_a_red_cross_and_keeps_the_tool_s_words_plain() {
+            let error = failed("The file does not exist.\n");
+
+            assert_eq!(
+                rendered(&error, STYLED),
+                "  \x1b[31m✗\x1b[0m can't open ~/worktrees/alpha\n    The file does not exist.\n"
+            );
+            assert_eq!(
+                rendered(&error, UNICODE_PLAIN),
+                "  ✗ can't open ~/worktrees/alpha\n    The file does not exist.\n"
+            );
+            assert_eq!(
+                rendered(&error, Decision::PLAIN),
+                "  x can't open ~/worktrees/alpha\n    The file does not exist.\n"
+            );
+        }
+
+        #[test]
+        fn names_the_exit_status_when_the_tool_wrote_nothing() {
+            assert_eq!(
+                rendered(&failed(" \n\n"), Decision::PLAIN),
+                "  x can't open ~/worktrees/alpha\n    open failed (exit status: 1)\n"
+            );
+        }
+
+        #[test]
+        fn names_the_tool_that_could_not_start() {
+            let error = LaunchError::CantRun {
+                program: "gh".to_owned(),
+                error: io::Error::from_raw_os_error(2),
+            };
+
+            assert_eq!(
+                rendered(&error, Decision::PLAIN),
+                "  x can't open ~/worktrees/alpha\n    can't run gh: No such file or directory (os error 2)\n"
+            );
+        }
+
+        #[test]
+        fn escapes_trims_and_skips_blank_lines_without_rewrapping() {
+            let long = "word ".repeat(30);
+            let error = failed(&format!("\x1b[31mred\x1b[0m  \n\n{long}\n"));
+
+            assert_eq!(
+                rendered(&error, Decision::PLAIN),
+                format!(
+                    "  x can't open ~/worktrees/alpha\n    \\u{{1b}}[31mred\\u{{1b}}[0m\n    {}\n",
+                    long.trim_end()
+                )
+            );
+        }
+    }
+
+    /// The choices offered on a review with a branch on GitHub and no pull request.
+    fn offered_after_gh_answered(answer: Option<Result<(), Unavailable>>) -> Vec<Choice> {
+        let fixture = Fixture::new();
+        feature_with_two_commits(&fixture);
+        let mut plan = fixture.plan();
+        plan.gh_answer = answer;
+        plan.reviews[0].github_repository = Some("acme/app".to_owned());
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        script.offered.remove(0)
+    }
+
+    const WITHOUT_THE_BRANCH: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];
+
+    #[test]
+    fn offers_the_branch_page_after_gh_confirmed_a_login() {
+        assert_eq!(
+            offered_after_gh_answered(Some(Ok(()))),
+            [
+                Choice::Keep,
+                Choice::OpenBranch,
+                Choice::OpenFolder,
+                Choice::Delete
+            ]
+        );
+    }
+
+    #[test]
+    fn offers_no_branch_page_when_gh_was_not_asked() {
+        assert_eq!(offered_after_gh_answered(None), WITHOUT_THE_BRANCH);
+    }
+
+    #[test]
+    fn offers_no_branch_page_when_gh_is_not_found() {
+        assert_eq!(
+            offered_after_gh_answered(Some(Err(Unavailable::NotFound))),
+            WITHOUT_THE_BRANCH
+        );
+    }
+
+    #[test]
+    fn offers_no_branch_page_when_gh_cannot_run() {
+        assert_eq!(
+            offered_after_gh_answered(Some(Err(Unavailable::CantRun))),
+            WITHOUT_THE_BRANCH
+        );
+    }
+
+    #[test]
+    fn offers_no_branch_page_when_gh_cannot_confirm_a_login() {
+        assert_eq!(
+            offered_after_gh_answered(Some(Err(Unavailable::LoginUnconfirmed))),
+            WITHOUT_THE_BRANCH
+        );
+    }
+
+    #[test]
+    fn offers_no_branch_page_when_gh_gave_no_answer() {
+        assert_eq!(
+            offered_after_gh_answered(Some(Err(Unavailable::NoAnswer(DEADLINE)))),
+            WITHOUT_THE_BRANCH
+        );
     }
 }

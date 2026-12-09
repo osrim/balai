@@ -1,7 +1,8 @@
 use std::fmt;
-use std::process::Command;
+use std::io;
+use std::process::{Command, ExitStatus};
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 
 use crate::progress::{Phase, Progress};
 use crate::screen::Render;
@@ -25,7 +26,22 @@ pub trait Prompt {
 }
 
 pub trait Launch {
-    fn launch(&mut self, command: Command) -> Result<()>;
+    /// Runs the tool to its end with stdin closed and its output captured, off the terminal.
+    fn launch(&mut self, command: Command) -> Result<(), LaunchError>;
+}
+
+/// Why a launched tool did not do its job.
+#[derive(Debug)]
+pub enum LaunchError {
+    CantRun {
+        program: String,
+        error: io::Error,
+    },
+    Failed {
+        program: String,
+        status: ExitStatus,
+        stderr: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,13 +62,18 @@ pub struct Interrupted;
 pub struct System;
 
 impl Launch for System {
-    fn launch(&mut self, mut command: Command) -> Result<()> {
+    fn launch(&mut self, mut command: Command) -> Result<(), LaunchError> {
         let program = command.get_program().to_string_lossy().into_owned();
-        let status = command
-            .status()
-            .with_context(|| format!("can't run {program}"))?;
-        if !status.success() {
-            bail!("{program} failed ({status})");
+        let output = match command.output() {
+            Ok(output) => output,
+            Err(error) => return Err(LaunchError::CantRun { program, error }),
+        };
+        if !output.status.success() {
+            return Err(LaunchError::Failed {
+                program,
+                status: output.status,
+                stderr: output.stderr,
+            });
         }
         Ok(())
     }
@@ -82,6 +103,40 @@ impl std::error::Error for Interrupted {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn launch(script: &str) -> Result<(), LaunchError> {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        System.launch(command)
+    }
+
+    #[test]
+    fn a_failed_launch_carries_what_the_tool_wrote_to_stderr_but_not_stdout() {
+        let failed = launch("echo 'Opening the page'; echo 'not logged in' >&2; exit 1");
+
+        let Err(LaunchError::Failed {
+            program,
+            status,
+            stderr,
+        }) = failed
+        else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(program, "sh");
+        assert_eq!(status.code(), Some(1));
+        assert_eq!(stderr, b"not logged in\n");
+    }
+
+    #[test]
+    fn a_tool_that_cannot_start_is_named() {
+        let failed = System.launch(Command::new("balai-no-such-tool"));
+
+        let Err(LaunchError::CantRun { program, error }) = failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(program, "balai-no-such-tool");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn keeping_the_rest_names_how_many_follow() {

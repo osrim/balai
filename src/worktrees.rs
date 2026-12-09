@@ -117,6 +117,7 @@ fn plan_listings(
     add_to_plan(checked, home, plan);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
     plan.unanswered.extend(landed_rule.unanswered());
+    plan.gh_answer = landed_rule.gh_answer();
 }
 
 /// Starts a counted phase on the live line, unless it has nothing to count.
@@ -1234,6 +1235,35 @@ mod tests {
 
         assert_eq!(plan.reviews.len(), 1, "{plan}");
         assert_eq!((github.probes, github.calls.len()), (0, 0));
+    }
+
+    #[test]
+    fn the_plan_carries_what_gh_answered() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+
+        let confirmed = fixture.plan_with(&mut GitHub::default());
+        let unconfirmed =
+            fixture.plan_with(&mut GitHub::unavailable(gh::Unavailable::LoginUnconfirmed));
+
+        assert_eq!(confirmed.gh_answer, Some(Ok(())));
+        assert_eq!(
+            unconfirmed.gh_answer,
+            Some(Err(gh::Unavailable::LoginUnconfirmed))
+        );
+    }
+
+    #[test]
+    fn the_plan_carries_no_gh_answer_when_gh_was_not_asked() {
+        let fixture = Fixture::cloned("main");
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+
+        let plan = fixture.plan_with(&mut GitHub::default());
+
+        assert_eq!(plan.gh_answer, None);
     }
 
     fn sorted(mut events: Vec<String>) -> Vec<String> {

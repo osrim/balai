@@ -99,6 +99,13 @@ pub fn shell_word(text: &str) -> String {
     }
 }
 
+/// The lines of a tool's output that hold text, without trailing spaces.
+pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+}
+
 /// Writes control characters as escapes, so a name with a line break stays on one row.
 pub fn escaped(name: &str) -> String {
     name.chars()
