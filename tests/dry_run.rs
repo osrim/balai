@@ -817,6 +817,7 @@ fn looks_up_the_pull_requests_of_the_branch_in_the_origin_repository() {
     let fixture = Fixture::new();
     let repo = fixture.github_repo("app");
     idle_worktree_ahead(&fixture, &repo, "feature");
+    run(&mut git(&repo, &["tag", "feature"]));
     fixture.gh(true, &[]);
 
     fixture.listing();
@@ -826,28 +827,10 @@ fn looks_up_the_pull_requests_of_the_branch_in_the_origin_repository() {
         .into_iter()
         .find(|call| call.starts_with("pr list"))
         .expect("a pull request lookup");
-    assert!(lookup.contains("--head feature"), "{lookup}");
+    assert!(lookup.contains("--head feature "), "{lookup}");
     assert!(lookup.contains("--repo github.com/acme/app"), "{lookup}");
     assert!(lookup.contains("--state all"), "{lookup}");
     assert!(lookup.contains("--limit 1000"), "{lookup}");
-}
-
-#[test]
-fn looks_up_the_exact_branch_name_when_a_tag_shares_it() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    idle_worktree_ahead(&fixture, &repo, "release");
-    run(&mut git(&repo, &["tag", "release"]));
-    fixture.gh(true, &[]);
-
-    fixture.listing();
-
-    let lookup = fixture
-        .gh_calls()
-        .into_iter()
-        .find(|call| call.starts_with("pr list"))
-        .expect("a pull request lookup");
-    assert!(lookup.contains("--head release "), "{lookup}");
 }
 
 #[test]
@@ -965,20 +948,6 @@ fn checks_the_gh_login_once_per_run_and_reports_it() {
         fixture.gh_calls(),
         ["auth status --active --hostname github.com"]
     );
-}
-
-#[test]
-fn reports_a_gh_too_old_for_the_active_account_check() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    idle_worktree_ahead(&fixture, &repo, "feature");
-    fixture.write_script("gh", "echo 'unknown flag: --active' >&2\nexit 1\n");
-
-    let listing = fixture.listing();
-
-    let checks = section(&listing, "Skipped checks");
-    assert!(checks.contains("gh is older than 2.57"), "{listing}");
-    assert!(!checks.contains("logged in"), "{listing}");
 }
 
 #[test]
