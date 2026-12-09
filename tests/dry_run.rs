@@ -457,13 +457,18 @@ fn counts_records_whose_folders_are_gone_without_pruning_them() {
 }
 
 #[test]
-fn changes_nothing_on_disk() {
+fn changes_nothing_on_disk_but_what_the_fetch_brings() {
     let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    fixture.idle_worktree(&repo, "idle");
-    fixture.worktree(&repo, "busy");
-    let gone = fixture.idle_worktree(&repo, "gone");
+    let (_, app) = fixture.cloned_repo("app", "main");
+    let (lib_upstream, lib) = fixture.cloned_repo("lib", "main");
+    for (repo, idle) in [(&app, "app-idle"), (&lib, "lib-idle")] {
+        run(&mut git(repo, &["fetch", "-q"]));
+        fixture.idle_worktree(repo, idle);
+    }
+    fixture.worktree(&app, "busy");
+    let gone = fixture.idle_worktree(&app, "gone");
     fs::remove_dir_all(&gone).expect("remove worktree folder");
+    commit(&lib_upstream, "new.txt");
     let mut before = BTreeMap::new();
     snapshot(&fixture.root, &mut before);
 
@@ -471,7 +476,37 @@ fn changes_nothing_on_disk() {
 
     let mut after = BTreeMap::new();
     snapshot(&fixture.root, &mut after);
-    assert_eq!(before, after);
+    let removed: Vec<&PathBuf> = before
+        .keys()
+        .filter(|path| !after.contains_key(*path))
+        .collect();
+    assert!(removed.is_empty(), "{removed:?}");
+    let lib_git = lib.join(".git");
+    let fetched = [
+        lib_git.join("FETCH_HEAD"),
+        lib_git.join("refs/remotes/origin/main"),
+        lib_git.join("logs/refs/remotes/origin/main"),
+    ];
+    let unexpected: Vec<&PathBuf> = after
+        .iter()
+        .filter(|(path, file)| before.get(*path) != Some(file))
+        .map(|(path, _)| path)
+        .filter(|path| {
+            let added = !before.contains_key(*path);
+            let is_folder = path.is_dir();
+            !(*path == &app.join(".git/FETCH_HEAD")
+                || fetched.contains(path)
+                || fetched
+                    .iter()
+                    .any(|file| file.starts_with(path) && is_folder)
+                || (path.starts_with(lib_git.join("objects")) && (added || is_folder)))
+        })
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+    assert_eq!(
+        run(&mut git(&lib, &["rev-parse", "refs/remotes/origin/main"])),
+        run(&mut git(&lib_upstream, &["rev-parse", "HEAD"]))
+    );
 }
 
 #[test]
