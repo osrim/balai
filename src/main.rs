@@ -161,7 +161,6 @@ impl Prompt for Terminal<'_> {
 impl Terminal<'_> {
     // Reserve room below the prompt so a redraw can grow without moving the saved cursor.
     fn open_frame(&mut self, lines: &[String]) -> anyhow::Result<Decision> {
-        self.screen.hand_over_to_prompt()?;
         termios::tcflush(io::stdin(), QueueSelector::IFlush)
             .context("can't discard the keys typed before the question")?;
         let columns = termios::tcgetwinsize(io::stderr()).map_or(0, |size| size.ws_col);
