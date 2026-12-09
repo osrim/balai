@@ -588,6 +588,7 @@ mod tests {
     use crate::gh::State;
     use crate::progress::{Phase, Progress};
     use crate::screen::Styled;
+    use crate::target::worktrees::remove_then_review;
     use crate::test_support::{
         DEADLINE, Fixture, Launched, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN,
         assert_snapshot, commit, git, init_submodules, report, strip, text,
@@ -1052,7 +1053,7 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
     }
 
     fn run(fixture: &Fixture, plan: &Plan, prompt: &mut dyn Prompt) -> Summary {
-        crate::remove_then_review(plan, &fixture.home, prompt, &mut Launched::default()).unwrap()
+        remove_then_review(plan, &fixture.home, prompt, &mut Launched::default()).unwrap()
     }
 
     fn run_script(fixture: &Fixture, plan: &Plan, script: &mut Script) -> (Summary, Launched) {
@@ -1067,7 +1068,7 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
         script: &mut Script,
         launched: &mut Launched,
     ) -> Summary {
-        let summary = crate::remove_then_review(plan, &fixture.home, script, launched).unwrap();
+        let summary = remove_then_review(plan, &fixture.home, script, launched).unwrap();
         assert!(script.is_done(), "the script has replies left");
         summary
     }
@@ -1496,8 +1497,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
         let mut first_commit = OnLaunch(|| commit(&worktree, "first.txt", "first commit"));
 
         let summary =
-            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut first_commit)
-                .unwrap();
+            remove_then_review(&plan, &fixture.home, &mut script, &mut first_commit).unwrap();
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("empty"));
@@ -1519,8 +1519,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
             git(&worktree, &["switch", "-q", "--orphan", "other"]);
         });
 
-        let summary =
-            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut switch).unwrap();
+        let summary = remove_then_review(&plan, &fixture.home, &mut script, &mut switch).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -1914,7 +1913,7 @@ uncommitted file. The branch is kept.\n"
             git(&fixture.repo, &["branch", "-q", "-D", "holder"]);
         });
 
-        crate::remove_then_review(&plan, &fixture.home, &mut script, &mut delete_holder).unwrap();
+        remove_then_review(&plan, &fixture.home, &mut script, &mut delete_holder).unwrap();
 
         let shown = &script.shown;
         assert!(!shown.contains("Warning"), "{shown}");
@@ -1956,7 +1955,7 @@ uncommitted file. The branch is kept.\n"
         ]);
         let mut add_file = OnLaunch(|| fs::write(worktree.join("late.txt"), "late\n").unwrap());
 
-        crate::remove_then_review(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
+        remove_then_review(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
 
         let shown = &script.shown;
         assert!(
@@ -1982,8 +1981,7 @@ the card above:\n    untracked  late.txt\n"
         ]);
         let mut add_file = OnLaunch(|| fs::write(worktree.join("late.txt"), "late\n").unwrap());
 
-        let summary =
-            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
+        let summary = remove_then_review(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
 
         assert!(!script.shown.contains("Uncommitted"), "{}", script.shown);
         assert!(
@@ -2008,7 +2006,7 @@ the card above:\n    untracked  late.txt\n"
         let mut break_index = OnLaunch(|| fs::write(&index, "not an index").unwrap());
 
         let summary =
-            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut break_index).unwrap();
+            remove_then_review(&plan, &fixture.home, &mut script, &mut break_index).unwrap();
 
         assert!(script.is_done());
         assert_eq!(script.questions, [QUESTION, QUESTION]);
@@ -2084,8 +2082,7 @@ the card above:\n    untracked  late.txt\n"
         });
 
         let summary =
-            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut commit_detached)
-                .unwrap();
+            remove_then_review(&plan, &fixture.home, &mut script, &mut commit_detached).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -2105,8 +2102,7 @@ the card above:\n    untracked  late.txt\n"
             Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
         let mut vanish = OnLaunch(|| fs::remove_dir_all(&worktree).unwrap());
 
-        let summary =
-            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut vanish).unwrap();
+        let summary = remove_then_review(&plan, &fixture.home, &mut script, &mut vanish).unwrap();
 
         assert_eq!(
             script.reported,
@@ -2134,8 +2130,7 @@ the card above:\n    untracked  late.txt\n"
         });
 
         let summary =
-            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut commit_twice)
-                .unwrap();
+            remove_then_review(&plan, &fixture.home, &mut script, &mut commit_twice).unwrap();
 
         let shown = &script.shown;
         assert!(
@@ -2165,8 +2160,7 @@ the card above:\n    untracked  late.txt\n"
             git(&worktree, &["switch", "-q", "-c", "other"]);
         });
 
-        let summary =
-            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut switch).unwrap();
+        let summary = remove_then_review(&plan, &fixture.home, &mut script, &mut switch).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -2300,7 +2294,7 @@ branch\n{CHANGED}"
         let mut launched = Launched::default();
 
         let summary =
-            crate::remove_then_review(&plan, elsewhere.path(), &mut script, &mut launched).unwrap();
+            remove_then_review(&plan, elsewhere.path(), &mut script, &mut launched).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);

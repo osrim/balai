@@ -1,0 +1,154 @@
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use anyhow::Result;
+
+use super::{Target, View};
+use crate::config::Config;
+use crate::detached;
+use crate::gh;
+use crate::plan::{DryRunFooter, Listing, Plan};
+use crate::progress::Progress;
+use crate::prompt::{Interrupted, Launch, Prompt};
+use crate::removal::{self, Summary};
+use crate::review;
+use crate::scope::NoMatch;
+use crate::screen::Render;
+use crate::term::Decision;
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The linked worktrees under the roots: landed ones to remove, and reviews to ask about.
+pub struct Worktrees<'a> {
+    roots: &'a [PathBuf],
+    idle_days: u32,
+    /// The config file balai read, which a root hint names.
+    config_path: &'a Path,
+    /// The `--repo` values.
+    repos: &'a [OsString],
+    home: &'a Path,
+    plan: Plan,
+    summary: Summary,
+}
+
+impl<'a> Worktrees<'a> {
+    pub fn new(
+        config: &'a Config,
+        config_path: &'a Path,
+        repos: &'a [OsString],
+        home: &'a Path,
+    ) -> Self {
+        Self {
+            roots: &config.roots,
+            idle_days: config.worktrees.idle_days,
+            config_path,
+            repos,
+            home,
+            plan: Plan::default(),
+            summary: Summary::default(),
+        }
+    }
+}
+
+impl Target for Worktrees<'_> {
+    fn plan(&mut self, progress: &dyn Progress) -> Result<(), NoMatch> {
+        let cutoff = SystemTime::now()
+            .checked_sub(DAY * self.idle_days)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let deadline = detached::deadline();
+        self.plan = crate::worktrees::plan(
+            self.roots,
+            self.repos,
+            cutoff,
+            self.home,
+            deadline,
+            &mut gh::Cli { deadline },
+            progress,
+        )?;
+        Ok(())
+    }
+
+    fn listing(&self, view: View) -> Box<dyn Render + '_> {
+        Box::new(Listing {
+            plan: &self.plan,
+            home: self.home,
+            roots: self.roots,
+            config: self.config_path,
+            idle_days: self.idle_days,
+            width: view.width,
+            dry_run: view.dry_run,
+            verbose: view.verbose,
+        })
+    }
+
+    fn dry_run_note(&self, view: View) -> Box<dyn Render + '_> {
+        Box::new(DryRunFooter {
+            plan: &self.plan,
+            repos: self.repos,
+            verbose: view.verbose,
+            width: view.width,
+        })
+    }
+
+    fn apply(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
+        self.summary = remove_then_review(&self.plan, self.home, prompt, launch)?;
+        if self.summary.interrupted {
+            return Err(Interrupted.into());
+        }
+        Ok(())
+    }
+
+    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
+        Box::new(Outcome {
+            worktrees: self,
+            width: view.width,
+        })
+    }
+
+    fn has_failed_steps(&self) -> bool {
+        self.plan.has_failed_steps() || !self.summary.failures.is_empty()
+    }
+}
+
+/// Removes the landed worktrees once the landed question is answered yes, then asks about each
+/// review; Ctrl-C at a question ends the run as `interrupted`.
+pub fn remove_then_review(
+    plan: &Plan,
+    home: &Path,
+    prompt: &mut dyn Prompt,
+    launch: &mut dyn Launch,
+) -> Result<Summary> {
+    let mut summary = Summary::for_plan(plan);
+    let answered = removal::run(plan, home, prompt, &mut summary)
+        .and_then(|()| review::ask_each(plan, home, prompt, launch, &mut summary));
+    match answered {
+        Err(error) if error.is::<Interrupted>() => summary.interrupted = true,
+        answered => answered?,
+    }
+    Ok(summary)
+}
+
+struct Outcome<'a> {
+    worktrees: &'a Worktrees<'a>,
+    width: usize,
+}
+
+impl Render for Outcome<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let Worktrees {
+            plan,
+            summary,
+            home,
+            ..
+        } = self.worktrees;
+        removal::Report {
+            summary,
+            repositories: &plan.repositories(),
+            home,
+            width: self.width,
+        }
+        .render(f, decision)
+    }
+}
