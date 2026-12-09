@@ -64,11 +64,6 @@ impl PullRequests for Cli {
                     detached::seconds(self.deadline)
                 ));
             }
-            Ok(Some(output))
-                if String::from_utf8_lossy(&output.stderr).contains("unknown flag: --active") =>
-            {
-                "gh is older than 2.57"
-            }
             Ok(Some(output)) if !output.status.success() => "gh isn't logged in",
             Ok(Some(_)) => return None,
         };
