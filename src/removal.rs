@@ -668,6 +668,20 @@ mod tests {
     }
 
     #[test]
+    fn yes_counts_only_the_record_folders_that_git_pruned() {
+        let fixture = Fixture::new();
+        let gone = fixture.worktree("gone");
+        fs::remove_dir_all(&gone).unwrap();
+        fs::write(fixture.repo.join(".git/worktrees/stray"), "").unwrap();
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!fixture.records().contains(&text(&gone)));
+        assert_eq!(summary.pruned, 1, "{summary}");
+    }
+
+    #[test]
     fn a_failed_prune_is_reported_and_the_other_repositories_are_pruned() {
         let fixture = Fixture::new();
         let gone = fixture.worktree("gone");

@@ -128,7 +128,13 @@ pub fn prune_records(repo: &Path) -> Result<usize> {
 
 fn record_names(records: &Path) -> Result<HashSet<OsString>> {
     let names = match fs::read_dir(records) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.file_name())).collect(),
+        Ok(entries) => entries
+            .filter_map(|entry| {
+                entry
+                    .and_then(|entry| Ok(entry.file_type()?.is_dir().then(|| entry.file_name())))
+                    .transpose()
+            })
+            .collect(),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(HashSet::new()),
         Err(error) => Err(error),
     };
