@@ -75,6 +75,12 @@ impl<O: Write, E: Write> Screen<O, E> {
         Ok(&mut self.err)
     }
 
+    /// Flushes both streams so a prompt that writes to the terminal itself comes after them.
+    pub fn hand_over_to_prompt(&mut self) -> io::Result<()> {
+        self.out.flush()?;
+        self.err.flush()
+    }
+
     pub fn print(&mut self, value: &impl Render) -> io::Result<()> {
         let out = self.out()?;
         let decision = out.decision;
@@ -139,6 +145,19 @@ mod tests {
             *log.borrow(),
             ["out: plan", "err: question", "out: summary"]
         );
+    }
+
+    #[test]
+    fn handing_over_to_a_prompt_flushes_both_streams() {
+        let log = Rc::default();
+        let mut screen = screen(&log);
+
+        write!(screen.out().unwrap(), "plan").unwrap();
+        screen.hand_over_to_prompt().unwrap();
+        write!(screen.err().unwrap(), "note").unwrap();
+        screen.hand_over_to_prompt().unwrap();
+
+        assert_eq!(*log.borrow(), ["out: plan", "err: note"]);
     }
 
     struct Heading;
