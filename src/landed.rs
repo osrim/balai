@@ -16,8 +16,21 @@ pub trait PullRequests {
     /// Why pull requests can't be looked up in this run, or `None`.
     fn unavailable_reason(&mut self) -> Option<&'static str>;
 
-    /// Every pull request, in any state, whose head branch is exactly `branch` in `repository`.
-    fn pull_requests(&mut self, repository: &str, branch: &str) -> Result<Vec<PullRequest>>;
+    /// One result per lookup, in order: the pull requests, in any state, whose head branch is
+    /// exactly the lookup's branch in `repository`. The list may end at a merged pull request
+    /// whose head is the lookup's head.
+    fn pull_requests(
+        &mut self,
+        repository: &str,
+        lookups: &[Lookup],
+    ) -> Vec<Result<Vec<PullRequest>>>;
+}
+
+/// A branch to look up pull requests for, and the commit its worktree has checked out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lookup<'a> {
+    pub branch: &'a str,
+    pub head: &'a str,
 }
 
 /// The landed rule for one run: it asks whether pull requests are available at most once,
@@ -85,10 +98,7 @@ impl<'a> Rule<'a> {
             failures.push(error);
             Origin::Missing
         });
-        let verdicts = worktrees
-            .into_iter()
-            .map(|identity| self.verdict(identity, &compared_with, &origin))
-            .collect();
+        let verdicts = self.verdicts(worktrees, &compared_with, &origin);
         RepositoryCheck {
             verdicts,
             default_branch,
@@ -108,14 +118,81 @@ impl<'a> Rule<'a> {
         })
     }
 
-    fn verdict(
+    /// Looks up the pull requests of all `worktrees` that need them in one call.
+    fn verdicts<'w>(
         &mut self,
-        identity: &Identity,
+        worktrees: impl IntoIterator<Item = &'w Identity>,
         compared_with: &Result<String, &'static str>,
         origin: &Origin,
-    ) -> Result<Verdict> {
+    ) -> Vec<Result<Verdict>> {
+        let local: Vec<Result<Local<'w>>> = worktrees
+            .into_iter()
+            .map(|identity| self.local_verdict(identity, compared_with, origin))
+            .collect();
+        let lookups: Vec<Lookup> = local
+            .iter()
+            .filter_map(|local| match local {
+                Ok(Local {
+                    pull_request: PullRequestCheck::Lookup(lookup),
+                    ..
+                }) => Some(*lookup),
+                _ => None,
+            })
+            .collect();
+        let mut answers = match origin {
+            Origin::GitHub(repository) if !lookups.is_empty() => {
+                self.pull_requests.pull_requests(repository, &lookups)
+            }
+            _ => Vec::new(),
+        }
+        .into_iter();
+        local
+            .into_iter()
+            .map(|local| {
+                let Local {
+                    mut reasons,
+                    pull_request,
+                } = local?;
+                let found = match pull_request {
+                    PullRequestCheck::NotNeeded => {
+                        return Ok(Verdict {
+                            reasons,
+                            pull_request: None,
+                        });
+                    }
+                    PullRequestCheck::Skipped => None,
+                    PullRequestCheck::Lookup(lookup) => {
+                        let answer = answers.next().unwrap_or_else(|| {
+                            Err(anyhow!("gh gave no answer for {}", lookup.branch))
+                        })?;
+                        best_for_head(answer, lookup.head)
+                    }
+                };
+                match &found {
+                    None if compared_with.is_ok() => reasons.push("not in the default branch"),
+                    None => {}
+                    Some(found) => match found.state {
+                        State::Merged => reasons.clear(),
+                        State::Open => reasons.push("pull request open"),
+                        State::Closed => reasons.push("pull request closed without merging"),
+                    },
+                }
+                Ok(Verdict {
+                    reasons,
+                    pull_request: found,
+                })
+            })
+            .collect()
+    }
+
+    /// What the worktree's own commits show, and whether its pull requests still need a lookup.
+    fn local_verdict<'w>(
+        &mut self,
+        identity: &'w Identity,
+        compared_with: &Result<String, &'static str>,
+        origin: &Origin,
+    ) -> Result<Local<'w>> {
         let mut reasons = Vec::new();
-        let mut pull_request = None;
         let in_default_branch = match (compared_with, &identity.head) {
             (Ok(_), None) => {
                 reasons.push("no commits");
@@ -127,61 +204,61 @@ impl<'a> Rule<'a> {
                 false
             }
         };
-        if identity.head.is_some() && !in_default_branch {
-            match self.pull_request(identity, origin)? {
-                None if compared_with.is_ok() => reasons.push("not in the default branch"),
-                None => {}
-                Some(found) => {
-                    match found.state {
-                        State::Merged => reasons.clear(),
-                        State::Open => reasons.push("pull request open"),
-                        State::Closed => reasons.push("pull request closed without merging"),
-                    }
-                    pull_request = Some(found);
-                }
-            }
-        }
-        Ok(Verdict {
+        let pull_request = match &identity.head {
+            Some(head) if !in_default_branch => self.pull_request_check(identity, head, origin),
+            _ => PullRequestCheck::NotNeeded,
+        };
+        Ok(Local {
             reasons,
             pull_request,
         })
     }
 
-    fn pull_request(
+    fn pull_request_check<'w>(
         &mut self,
-        identity: &Identity,
+        identity: &'w Identity,
+        head: &'w str,
         origin: &Origin,
-    ) -> Result<Option<PullRequest>> {
-        let (Some(head), Some(branch)) = (&identity.head, identity.branch_utf8()) else {
-            return Ok(None);
+    ) -> PullRequestCheck<'w> {
+        let Some(branch) = identity.branch_utf8() else {
+            return PullRequestCheck::Skipped;
         };
-        let repository = match origin {
-            Origin::Missing => return Ok(None),
-            Origin::NotGitHub => return Ok(self.skip("remote isn't GitHub")),
-            Origin::GitHub(repository) => repository,
-        };
+        match origin {
+            Origin::Missing => return PullRequestCheck::Skipped,
+            Origin::NotGitHub => return self.skip("remote isn't GitHub"),
+            Origin::GitHub(_) => {}
+        }
         let Ok(branch) = branch else {
-            return Ok(self.skip("branch name isn't valid UTF-8"));
+            return self.skip("branch name isn't valid UTF-8");
         };
         let pull_requests = &mut *self.pull_requests;
         if let Some(reason) = *self
             .unavailable
             .get_or_insert_with(|| pull_requests.unavailable_reason())
         {
-            return Ok(self.skip(reason));
+            return self.skip(reason);
         }
-        Ok(self
-            .pull_requests
-            .pull_requests(repository, branch)?
-            .into_iter()
-            .filter(|pull_request| pull_request.head == *head)
-            .max_by_key(|pull_request| precedence(pull_request.state)))
+        PullRequestCheck::Lookup(Lookup { branch, head })
     }
 
-    fn skip(&mut self, reason: &'static str) -> Option<PullRequest> {
+    fn skip(&mut self, reason: &'static str) -> PullRequestCheck<'static> {
         *self.skipped.entry(reason).or_default() += 1;
-        None
+        PullRequestCheck::Skipped
     }
+}
+
+/// A worktree's verdict before its pull request lookup.
+struct Local<'w> {
+    reasons: Vec<&'static str>,
+    pull_request: PullRequestCheck<'w>,
+}
+
+enum PullRequestCheck<'w> {
+    /// The worktree is in the default branch or has no commits.
+    NotNeeded,
+    /// The pull request check doesn't apply, or was skipped and counted.
+    Skipped,
+    Lookup(Lookup<'w>),
 }
 
 /// Never deleted: `main`, `master` and the repository's resolved default branch.
@@ -313,6 +390,14 @@ fn origin(repo: &Path, has_origin: bool) -> Result<Origin> {
             None => Origin::NotGitHub,
         },
     )
+}
+
+/// The pull request whose head is `head`: merged over open over closed, the later among equals.
+fn best_for_head(pull_requests: Vec<PullRequest>, head: &str) -> Option<PullRequest> {
+    pull_requests
+        .into_iter()
+        .filter(|pull_request| pull_request.head == head)
+        .max_by_key(|pull_request| precedence(pull_request.state))
 }
 
 fn precedence(state: State) -> u8 {
@@ -696,9 +781,136 @@ mod tests {
             &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
         );
         assert_eq!(
-            github.lookups,
-            [(REPOSITORY.to_owned(), "feature".to_owned())]
+            github.calls,
+            [(REPOSITORY.to_owned(), vec!["feature".to_owned()])]
         );
+    }
+
+    #[test]
+    fn looks_up_every_branch_that_needs_it_in_one_call_per_repository() {
+        let fixture = github_fixture();
+        let one = ahead(&fixture, "one");
+        let landed_worktree = fixture.worktree("landed");
+        let two = ahead(&fixture, "two");
+        let mut github = GitHub::default();
+
+        let check = check(&fixture, &mut github, &[&one, &landed_worktree, &two]);
+
+        let verdicts: Vec<Verdict> = check.verdicts.into_iter().map(Result::unwrap).collect();
+        assert_eq!(
+            verdicts,
+            [
+                not_landed(&["not in the default branch"], None),
+                landed(None),
+                not_landed(&["not in the default branch"], None),
+            ]
+        );
+        assert_eq!(
+            github.calls,
+            [(
+                REPOSITORY.to_owned(),
+                vec!["one".to_owned(), "two".to_owned()]
+            )]
+        );
+    }
+
+    #[test]
+    fn keeps_each_answer_with_its_worktree() {
+        let fixture = github_fixture();
+        let one = ahead(&fixture, "one");
+        let landed_worktree = fixture.worktree("landed");
+        let two = ahead(&fixture, "two");
+        let mut github = GitHub::default()
+            .with("one", State::Merged, &head(&one))
+            .failing("two");
+
+        let check = check(&fixture, &mut github, &[&one, &landed_worktree, &two]);
+
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &landed(Some(pull_request(State::Merged, &head(&one), 1)))
+        );
+        assert_eq!(check.verdicts[1].as_ref().unwrap(), &landed(None));
+        let failure = format!("{:#}", check.verdicts[2].as_ref().unwrap_err());
+        assert!(failure.contains("lookup of two failed"), "{failure}");
+    }
+
+    #[test]
+    fn a_fork_branch_with_the_same_name_and_another_commit_lands_no_worktree() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let fork_head = "f0".repeat(20);
+        let mut github = GitHub::default()
+            .with("feature", State::Merged, &fork_head)
+            .with("feature", State::Open, &head(&worktree));
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(
+            verdict,
+            not_landed(
+                &["pull request open"],
+                Some(pull_request(State::Open, &head(&worktree), 2))
+            )
+        );
+    }
+
+    #[test]
+    fn a_merged_pull_request_lands_a_worktree_whose_head_branch_was_deleted() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        git(
+            &worktree,
+            &["push", "-q", &text(&fixture.upstream()), "feature"],
+        );
+        git(&fixture.upstream(), &["branch", "-q", "-D", "feature"]);
+        let mut github = GitHub::default().with("feature", State::Merged, &head(&worktree));
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(
+            verdict,
+            landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
+        );
+    }
+
+    #[test]
+    fn an_open_pull_request_for_the_head_wins_over_a_closed_one_and_another_commit_s_merge() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let sha = head(&worktree);
+        let earlier = git(&worktree, &["rev-parse", "HEAD~1"]);
+        let mut github = GitHub::default()
+            .with("feature", State::Closed, &sha)
+            .with("feature", State::Open, &sha)
+            .with("feature", State::Merged, earlier.trim());
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(
+            verdict,
+            not_landed(
+                &["pull request open"],
+                Some(pull_request(State::Open, &sha, 2))
+            )
+        );
+    }
+
+    #[test]
+    fn a_reused_branch_lands_on_its_exact_merged_pull_request_after_the_others() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        let sha = head(&worktree);
+        let earlier = git(&worktree, &["rev-parse", "HEAD~1"]);
+        let mut github = GitHub::default()
+            .with("feature", State::Merged, earlier.trim())
+            .with("feature", State::Closed, earlier.trim())
+            .with("feature", State::Open, &"f0".repeat(20))
+            .with("feature", State::Merged, &sha);
+
+        let verdict = verdict(&fixture, &mut github, &worktree);
+
+        assert_eq!(verdict, landed(Some(pull_request(State::Merged, &sha, 4))));
     }
 
     #[test]
@@ -845,7 +1057,7 @@ mod tests {
             ["pull request check: gh isn't installed (2 worktrees)"]
         );
         drop(rule);
-        assert!(github.lookups.is_empty());
+        assert!(github.calls.is_empty());
     }
 
     #[test]
@@ -913,7 +1125,7 @@ mod tests {
 
         assert_eq!(verdict, landed(None));
         assert_eq!(github.probes, 0);
-        assert!(github.lookups.is_empty());
+        assert!(github.calls.is_empty());
     }
 
     #[test]
@@ -969,7 +1181,7 @@ mod tests {
         assert_eq!(rule.skipped_checks().collect::<Vec<_>>(), [NON_UTF8_CHECK]);
         drop(rule);
         assert_eq!(github.probes, 0);
-        assert!(github.lookups.is_empty());
+        assert!(github.calls.is_empty());
     }
 
     #[test]
@@ -1011,7 +1223,7 @@ mod tests {
         assert_eq!(check.verdicts[0].as_ref().unwrap(), &landed(None));
         assert_eq!(rule.skipped_checks().count(), 0);
         drop(rule);
-        assert!(github.lookups.is_empty());
+        assert!(github.calls.is_empty());
     }
 
     #[test]

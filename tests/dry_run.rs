@@ -672,13 +672,9 @@ fn fetches_the_first_repository_alone_then_eight_at_once_and_calls_gh_one_at_a_t
     assert_eq!(peak(&fetches), 8, "{fetches:?}");
     let gh_calls = events(&gh_calls);
     assert_eq!(peak(&gh_calls), 1, "{gh_calls:?}");
-    assert_eq!(
-        gh_calls
-            .iter()
-            .filter(|event| *event == "start auth status")
-            .count(),
-        1
-    );
+    let count = |call: &str| gh_calls.iter().filter(|event| *event == call).count();
+    assert_eq!(count("start auth status"), 1, "{gh_calls:?}");
+    assert_eq!(count("start api graphql"), 10, "{gh_calls:?}");
 }
 
 #[test]
@@ -790,7 +786,7 @@ fn removes_a_worktree_whose_head_is_a_merged_pull_request() {
     let fixture = Fixture::new();
     let repo = fixture.github_repo("app");
     let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
+    fixture.gh(true, &[("feature", "MERGED", &head(&worktree), PR_URL)]);
 
     let listing = fixture.listing();
 
@@ -798,24 +794,39 @@ fn removes_a_worktree_whose_head_is_a_merged_pull_request() {
     assert!(section(&listing, "Review").is_empty(), "{listing}");
 }
 
+impl Fixture {
+    fn pull_request_lookups(&self) -> Vec<String> {
+        self.gh_calls()
+            .into_iter()
+            .filter(|call| call.starts_with("api graphql"))
+            .collect()
+    }
+}
+
 #[test]
-fn looks_up_the_pull_requests_of_the_branch_in_the_origin_repository() {
+fn looks_up_every_branch_of_the_origin_repository_in_one_call() {
     let fixture = Fixture::new();
     let repo = fixture.github_repo("app");
-    idle_worktree_ahead(&fixture, &repo, "feature");
+    let feature = idle_worktree_ahead(&fixture, &repo, "feature");
+    let other = idle_worktree_ahead(&fixture, &repo, "other");
     fixture.gh(true, &[]);
 
-    fixture.listing();
+    let listing = fixture.listing();
 
-    let lookup = fixture
-        .gh_calls()
-        .into_iter()
-        .find(|call| call.starts_with("pr list"))
-        .expect("a pull request lookup");
-    assert!(lookup.contains("--head feature"), "{lookup}");
-    assert!(lookup.contains("--repo github.com/acme/app"), "{lookup}");
-    assert!(lookup.contains("--state all"), "{lookup}");
-    assert!(lookup.contains("--limit 1000"), "{lookup}");
+    for worktree in [&feature, &other] {
+        let line = line_for(section(&listing, "Review"), worktree);
+        assert!(line.ends_with("not in the default branch"), "{listing}");
+    }
+    let lookups = fixture.pull_request_lookups();
+    assert_eq!(lookups.len(), 1, "{lookups:?}");
+    let lookup = &lookups[0];
+    assert!(
+        lookup.starts_with("api graphql --hostname github.com -f owner=acme -f name=app "),
+        "{lookup}"
+    );
+    assert!(lookup.contains("-f b0=feature -f b1=other "), "{lookup}");
+    assert!(lookup.contains("-f query=query("), "{lookup}");
+    assert!(!lookup.contains("-F "), "{lookup}");
 }
 
 #[test]
@@ -828,12 +839,82 @@ fn looks_up_the_exact_branch_name_when_a_tag_shares_it() {
 
     fixture.listing();
 
-    let lookup = fixture
-        .gh_calls()
-        .into_iter()
-        .find(|call| call.starts_with("pr list"))
-        .expect("a pull request lookup");
-    assert!(lookup.contains("--head release "), "{lookup}");
+    let lookups = fixture.pull_request_lookups();
+    assert!(lookups[0].contains("-f b0=release "), "{lookups:?}");
+}
+
+#[test]
+fn matches_pull_requests_to_branch_names_gh_could_read_as_files_numbers_or_fields() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let names = ["@file", "123", "true", "a=b"];
+    let worktrees: Vec<PathBuf> = names
+        .iter()
+        .map(|name| idle_worktree_ahead(&fixture, &repo, name))
+        .collect();
+    let heads: Vec<String> = worktrees.iter().map(|worktree| head(worktree)).collect();
+    let pull_requests: Vec<(&str, &str, &str, &str)> = names
+        .iter()
+        .zip(&heads)
+        .map(|(name, head)| (*name, "MERGED", head.as_str(), PR_URL))
+        .collect();
+    fixture.gh(true, &pull_requests);
+
+    let listing = fixture.listing();
+
+    for worktree in &worktrees {
+        line_for(section(&listing, "Remove"), worktree);
+    }
+    let lookups = fixture.pull_request_lookups();
+    assert_eq!(lookups.len(), 1, "{lookups:?}");
+    assert_eq!(
+        lookups[0].matches(" -f b").count(),
+        names.len(),
+        "{lookups:?}"
+    );
+    for name in names {
+        assert!(lookups[0].contains(&format!("={name} -f ")), "{lookups:?}");
+    }
+}
+
+#[test]
+fn fails_the_worktrees_of_a_gh_call_that_prints_a_merged_pull_request_and_exits_1() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
+    let answer = format!(
+        "{}\necho 'gh: Something went wrong' >&2\nexit 1",
+        fixture.gh_answer()
+    );
+    fixture.gh_with_answer(
+        true,
+        &[("feature", "MERGED", &head(&worktree), PR_URL)],
+        &answer,
+    );
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    let line = line_for(section(&listing, "Failed"), &worktree);
+    assert!(line.contains("gh: Something went wrong"), "{listing}");
+}
+
+#[test]
+fn fails_the_worktrees_of_a_gh_answer_without_its_last_page() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
+    let answer = format!("printf 'b0\\tMERGED\\t{}\\t{PR_URL}\\n'", head(&worktree));
+    fixture.gh_with_answer(true, &[], &answer);
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    line_for(section(&listing, "Failed"), &worktree);
 }
 
 #[test]

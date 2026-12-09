@@ -157,6 +157,9 @@ The landed check works like this:
 - The pull request rule needs `gh` 2.57 or newer, a GitHub remote, and a
   branch name that is valid UTF-8. Otherwise balai skips that check and
   reports it.
+- balai asks `gh` about up to 50 of a repository's branches in one call, and
+  runs one call at a time. See
+  [ADR 0004](adr/0004-one-graphql-query-through-gh-api.md).
 - A deleted remote branch alone doesn't prove that a worktree has landed.
 
 ## Open decisions

@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 
 use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
-use crate::landed::PullRequests;
+use crate::landed::{Lookup, PullRequests};
 use crate::plan::Plan;
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
 use crate::screen::{Render, Styled};
@@ -125,7 +125,8 @@ pub struct GitHub {
     table: BTreeMap<(String, String), Vec<PullRequest>>,
     failing: BTreeSet<(String, String)>,
     pub probes: usize,
-    pub lookups: Vec<(String, String)>,
+    /// The repository and the branches of each call.
+    pub calls: Vec<(String, Vec<String>)>,
 }
 
 impl GitHub {
@@ -165,13 +166,23 @@ impl PullRequests for GitHub {
         self.unavailable
     }
 
-    fn pull_requests(&mut self, repository: &str, branch: &str) -> Result<Vec<PullRequest>> {
-        let key = (repository.to_owned(), branch.to_owned());
-        self.lookups.push(key.clone());
-        if self.failing.contains(&key) {
-            bail!("gh failed: lookup of {branch} failed");
-        }
-        Ok(self.table.get(&key).cloned().unwrap_or_default())
+    fn pull_requests(
+        &mut self,
+        repository: &str,
+        lookups: &[Lookup],
+    ) -> Vec<Result<Vec<PullRequest>>> {
+        let branches = lookups.iter().map(|lookup| lookup.branch.to_owned());
+        self.calls.push((repository.to_owned(), branches.collect()));
+        lookups
+            .iter()
+            .map(|lookup| {
+                let key = (repository.to_owned(), lookup.branch.to_owned());
+                if self.failing.contains(&key) {
+                    bail!("gh failed: lookup of {} failed", lookup.branch);
+                }
+                Ok(self.table.get(&key).cloned().unwrap_or_default())
+            })
+            .collect()
     }
 }
 
