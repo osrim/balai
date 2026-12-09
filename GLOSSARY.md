@@ -1,0 +1,59 @@
+# balai
+
+balai cleans up what software development and AI coding agents leave on a
+developer's Mac.
+
+## Language
+
+### Cleanup
+
+**Target**:
+A kind of thing balai cleans, such as worktrees, `node_modules`, or a package
+manager cache.
+_Avoid_: step, cleaner
+
+**Candidate**:
+One item a target found that balai may remove, such as one worktree or one
+`node_modules` directory.
+_Avoid_: item, entry
+
+**Review**:
+A candidate that balai removes only after a person decides.
+_Avoid_: prompt, question
+
+**Path target**:
+A target that removes paths matching a pattern once they are older than a set
+age.
+
+**Command target**:
+A target that runs a tool's own cleanup command when the tool is installed.
+
+**Plan**:
+Everything one run would do: the candidates it removes, its reviews, and its
+skipped checks.
+_Avoid_: report, preview
+
+**Skipped check**:
+A check balai couldn't run, such as the pull request check when `gh` isn't
+installed, which it reports to the user.
+
+### Worktrees
+
+**Landed**:
+A worktree has landed when its HEAD is in the default branch, or is the exact
+commit of a merged pull request.
+_Avoid_: merged, done, finished
+
+**Idle**:
+A worktree is idle when neither its files nor its git state changed within its
+idle period.
+_Avoid_: inactive, stale
+
+### Runs
+
+**Interactive run**:
+A run with a person present, which asks about each review.
+
+**Unattended run**:
+A run with no person present, which never asks and keeps every review.
+_Avoid_: background run, cron run

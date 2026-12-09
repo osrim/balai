@@ -2,7 +2,9 @@
 
 balai cleans up what software development leaves on a developer's Mac. This
 page lists the decisions that shape balai, the rules for removing worktrees,
-and the decisions that are still open.
+and the decisions that are still open. [`GLOSSARY.md`](../GLOSSARY.md) defines
+the terms, and [`docs/adr/`](adr/) records why the harder choices went the way
+they did.
 
 ## Scope
 
@@ -27,11 +29,71 @@ balai leaves these out:
 - **Distribution:** Homebrew, through the tap `osrim/tap`.
 - **Portability:** balai works on any developer's setup. It hardcodes no
   paths and no tools to one machine, and skips a tool that isn't installed.
-- **Modes:** balai runs unattended on a schedule, and interactively.
-- **Setup:** a setup or config command offers to customize the schedule, the
-  cleanup targets, and other settings.
 - **SwiftBar:** a SwiftBar plugin comes later, on top of the CLI. It isn't
   part of the first version.
+
+### Commands
+
+- `balai clean` starts an interactive run.
+- `balai clean --dry-run` prints the plan and removes nothing.
+- `balai clean --unattended` starts an unattended run. The schedule uses it.
+- `balai setup` configures the schedule, the targets, and other settings.
+
+A flag sets the mode. balai never guesses it from whether a terminal is
+attached, so an unattended run never waits for input.
+
+### Config
+
+- balai reads TOML from `$XDG_CONFIG_HOME/balai/config.toml`, which defaults
+  to `~/.config/balai/config.toml`. See
+  [ADR 0002](adr/0002-config-in-xdg-config-home.md).
+- The config lists the project roots. balai looks for git repositories one
+  level below each root, and setup suggests roots by finding repositories
+  under your home folder.
+
+### Targets
+
+- Users add path targets and command targets in the config, in the same
+  format as the built-in ones. A path target removes matching paths older than
+  an age. A command target runs a tool's cleanup command when the tool is
+  installed.
+- Worktrees and `node_modules` are built into the code, because their rules
+  need git.
+
+### Runs
+
+- Scheduling is off by default. Setup turns it on, writes a LaunchAgent, and
+  suggests weekdays at 12:00. For each target, you choose whether it runs
+  unattended.
+- An interactive run lists the landed worktrees and asks once to remove all of
+  them. Then it asks about each review.
+- The plan and the final summary show the size of each candidate and the
+  total. When balai can't measure a candidate, the total is a lower bound.
+- A step that fails is logged, and the run continues. The run exits with code
+  1 when any step failed.
+- balai reports each skipped check, such as the pull request check when `gh`
+  isn't installed.
+- An unattended run writes to `~/Library/Logs/balai/balai.log`, and ends with
+  a macOS notification. It shows the space freed, the reviews waiting, and any
+  failed steps or skipped checks.
+- Only one run works at a time. A second run stops with a message.
+
+### Safety
+
+- balai never removes a path outside `$HOME`, or `$HOME` itself, after
+  resolving symlinks. This applies to paths from user-defined targets too.
+- balai deletes permanently. It doesn't move files to the Trash.
+
+### Implementation
+
+- balai runs the `git` and `gh` CLIs instead of using libraries. See
+  [ADR 0001](adr/0001-run-git-and-gh-clis.md).
+- The crates are `clap`, `serde`, `toml`, `dialoguer`, and `anyhow`, with
+  `tempfile` for tests.
+- The code is one crate, organized by concern: command line, config,
+  worktrees, the `git` and `gh` runners, and the report. Each run builds a
+  plan, then applies it, so a dry run stops after the plan. A `Target` trait
+  comes when the second target does.
 
 ## Worktree removal
 
@@ -40,25 +102,40 @@ A worktree has **landed** when one of these is true:
 - Its HEAD is in the default branch.
 - Its HEAD is the exact commit of a merged pull request.
 
-balai applies these rules:
+balai looks only at linked worktrees that are idle. The main checkout is never
+a candidate. A linked worktree is idle when neither its files nor its git
+state changed within its idle period, which defaults to 3 days.
 
-- balai removes a worktree automatically only when it has landed. Losing
-  gitignored files with it, such as `.env` or local config, is accepted.
+For each idle linked worktree, balai does one of these:
+
+- **Removes it** when it has landed, is clean, and is unlocked. balai also
+  deletes the local branch when the branch points at the landed HEAD. Losing
+  gitignored files, such as `.env` or local config, is accepted.
+- **Skips it** when it's locked.
+- **Makes it a review** in every other case. Examples are an open pull
+  request, a pull request closed without merging, no pull request, a landed
+  worktree with changes, and a failed fetch. An interactive run asks about each
+  review. An unattended run keeps it.
+
+For a review, an interactive run shows the last commit, the commits ahead of
+the default branch, the commits that exist only in this branch, and the pull
+request state. It offers to delete the worktree, keep it, open the pull
+request or branch in the browser, or open the folder. Deleting a review keeps
+its local branch, so its commits stay recoverable.
+
+The landed check works like this:
+
+- An interactive run fetches the default branch first. An unattended run
+  fetches only when you turn that on in setup, because SSH agents that ask for
+  approval could prompt with nobody present. See
+  [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
+- A repository without a remote uses its local default branch.
+- The pull request rule needs `gh` and a GitHub remote. Otherwise balai skips
+  that check and reports it.
 - A deleted remote branch alone doesn't prove that a worktree has landed.
-- balai never removes a worktree automatically when its pull request was
-  closed without merging. Interactive mode asks about each one, and offers to
-  open the repository before you decide.
-- In any other case where balai can't be certain that a worktree has landed,
-  interactive mode asks, and unattended runs keep the worktree.
 
 ## Open decisions
 
-These decisions are open. For each one, propose 2 or 3 options with a
-recommendation, and wait for a decision before you write code:
-
-- The command shape.
-- The config format and location.
-- How users add their own cleanup targets.
-- The crates and the module layout.
-
-When a decision is made, move it to [Product decisions](#product-decisions).
+There are no open decisions. When one comes up, list it here, propose 2 or 3
+options with a recommendation, and wait for a decision before you write code.
+When the decision is made, move it to [Product decisions](#product-decisions).
