@@ -30,8 +30,21 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
 
 /// `wrap`, with every line after the first indented by `indent` spaces within the `width`.
 pub fn wrap_hanging(text: &str, width: usize, indent: usize) -> Vec<String> {
+    wrap_units(
+        text.split(' ').filter(|word| !word.is_empty()),
+        width,
+        indent,
+    )
+}
+
+/// `wrap_hanging` over units joined by single spaces, each kept whole on one line.
+pub fn wrap_units<'a>(
+    units: impl IntoIterator<Item = &'a str>,
+    width: usize,
+    indent: usize,
+) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    for word in text.split(' ').filter(|word| !word.is_empty()) {
+    for word in units {
         match lines.last_mut() {
             Some(line) if measure_text_width(line) + 1 + measure_text_width(word) <= width => {
                 line.push(' ');

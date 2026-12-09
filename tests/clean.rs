@@ -249,12 +249,12 @@ fn ctrl_c_at_a_review_stops_with_the_summary_so_far() {
     let summary = lines_after(&ended, REVIEW_QUESTION);
     assert_eq!(summary.len(), 3, "{screen}");
     assert!(
-        summary[0].starts_with("Removed 1 landed worktree. Freed: "),
+        summary[0].starts_with("Removed 1 landed worktree. Freed "),
         "{screen}"
     );
     assert_eq!(
         summary[1..],
-        ["Deleted 1 branch: landed", "Stopped."],
+        ["Deleted 1 branch: app landed", "Stopped."],
         "{screen}"
     );
     assert!(!screen.contains("up/down"), "{screen}");
@@ -356,12 +356,12 @@ fn y_confirms_a_wrapped_landed_question() {
     );
     assert!(below[0].contains("removed  app  landed  "), "{screen}");
     assert!(
-        below[1].starts_with("Removed 1 landed worktree. Freed: "),
+        below[1].starts_with("Removed 1 landed worktree. Freed "),
         "{screen}"
     );
     assert_eq!(
         below[2..],
-        ["Deleted 1 branch: landed", "Pruned 1 stale record."],
+        ["Deleted 1 branch: app landed", "Pruned 1 stale record."],
         "{screen}"
     );
     assert!(!screen.contains("(y/N)"), "{screen}");
@@ -555,7 +555,7 @@ fn up_then_enter_then_enter_on_a_dirty_review_keeps_it_and_asks_again() {
             "? Delete it? no",
             &format!("{REVIEW_QUESTION} Keep it"),
             "Nothing removed.",
-            "Kept 1 review.",
+            "Kept 1 reviewed worktree.",
         ],
         "{screen}"
     );

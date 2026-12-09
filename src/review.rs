@@ -10,16 +10,17 @@ use crate::gh::PullRequest;
 use crate::git;
 use crate::plan::{Failure, Plan, Review, Step};
 use crate::prompt::{Choice, Launch, Prompt};
-use crate::removal::Summary;
+use crate::removal::{self, Summary};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
-use crate::worktree_removal::{self, Authorization, Losses};
+use crate::worktree_removal::{self, Authorization, Losses, Outcome};
 
 const QUESTION: &str = "What should balai do with this worktree?";
 const DELETE_QUESTION: &str = "Delete it?";
 const SHOWN_FILES: usize = 5;
+const CANT_READ_LOSSES: &str = "can't read what deleting would discard";
 
 pub fn ask_each(
     plan: &Plan,
@@ -157,12 +158,18 @@ fn delete(
 ) -> Result<bool> {
     let candidate = &review.candidate;
     let identity = &candidate.identity;
+    let ended = |result| DeleteEnded {
+        repository: &card.heading.repository,
+        branch: &card.heading.branch,
+        result,
+    };
     let losses = match Losses::read(identity) {
         Ok(losses) => losses,
         Err(error) => {
+            prompt.report(&ended(Err(CANT_READ_LOSSES.to_owned())));
             summary.failures.push(Failure {
                 step: Step::Worktree(identity.clone()),
-                error: error.context("can't read what deleting would discard, so it was kept"),
+                error: error.context(format!("{CANT_READ_LOSSES}, so it was kept")),
             });
             return Ok(true);
         }
@@ -188,17 +195,15 @@ fn delete(
         return Ok(false);
     }
     let reviewed = Authorization::Reviewed { confirmed: &losses };
-    if summary.record_removal(
-        candidate,
-        worktree_removal::remove(identity, reviewed, home),
-    ) {
+    let outcome = worktree_removal::remove(identity, reviewed, home);
+    let result = match &outcome {
+        Outcome::Kept(error) => Err(removal::reason(error)),
+        Outcome::Removed { .. } | Outcome::RemovedWithBranchError(_) => Ok(candidate.size),
+    };
+    if summary.record_removal(candidate, outcome) {
         summary.removed_reviews += 1;
-        prompt.report(&Deleted {
-            repository: &card.heading.repository,
-            branch: &card.heading.branch,
-            size: candidate.size,
-        });
     }
+    prompt.report(&ended(result));
     Ok(true)
 }
 
@@ -430,25 +435,37 @@ fn and_list(items: &[String]) -> String {
     }
 }
 
-struct Deleted<'a> {
+struct DeleteEnded<'a> {
     repository: &'a str,
     branch: &'a str,
-    size: Size,
+    result: Result<Size, String>,
 }
 
-impl Render for Deleted<'_> {
+impl Render for DeleteEnded<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let done = decision.style(style::DONE);
-        let mark = decision.glyph(style::DONE_MARK);
         let Self {
             repository,
             branch,
-            size,
+            result,
         } = self;
-        writeln!(
-            f,
-            "  {done}{mark}{done:#} deleted  {repository}  {branch}  {size}"
-        )
+        match result {
+            Ok(size) => {
+                let done = decision.style(style::DONE);
+                let mark = decision.glyph(style::DONE_MARK);
+                writeln!(
+                    f,
+                    "  {done}{mark}{done:#} deleted  {repository}  {branch}  {size}"
+                )
+            }
+            Err(reason) => {
+                let fail = decision.style(style::FAIL);
+                let mark = decision.glyph(style::FAIL_MARK);
+                writeln!(
+                    f,
+                    "  {fail}{mark}{fail:#} failed   {repository}  {branch}  {reason}"
+                )
+            }
+        }
     }
 }
 
@@ -657,13 +674,13 @@ mod tests {
                 answered(QUESTION, Choice::Delete),
                 Box::new(deleting(&card)),
                 answered(DELETE_QUESTION, "yes"),
-                Box::new(Deleted {
+                Box::new(DeleteEnded {
                     repository: "webapp",
                     branch: "(detached HEAD)",
-                    size: Size {
+                    result: Ok(Size {
                         bytes: 40_000_000,
                         is_lower_bound: false,
-                    },
+                    }),
                 }),
             ];
 
@@ -675,10 +692,10 @@ mod tests {
         #[test]
         fn the_heading_is_bold_the_warning_label_yellow_and_the_deleted_mark_green() {
             let card = styled_render(&size_lower_bound());
-            let deleted = styled_render(&Deleted {
+            let deleted = styled_render(&DeleteEnded {
                 repository: "app",
                 branch: "feature",
-                size: Size::default(),
+                result: Ok(Size::default()),
             });
 
             let heading = "\x1b[1mReview 2 of 5: balai fix/size-lower-bound\x1b[0m\n";
@@ -1189,7 +1206,7 @@ uncommitted file. The branch is kept.\n"
         assert!(summary.freed.bytes > 0);
         assert!(summary.failures.is_empty(), "{summary}");
         assert!(
-            report(&summary).starts_with("\nRemoved 1 review. Freed: "),
+            report(&summary).starts_with("\nDeleted 1 reviewed worktree. Freed "),
             "{summary}"
         );
         let size = plan.reviews[0].candidate.size;
@@ -1663,6 +1680,32 @@ the card above:\n    untracked  late.txt\n"
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
         assert!(failure(&summary).contains("HEAD moved"), "{summary}");
+        assert_eq!(
+            script.reported,
+            "  x failed   app  feature  HEAD moved since the plan\n"
+        );
+    }
+
+    #[test]
+    fn a_delete_that_cannot_read_what_it_discards_prints_its_failed_line() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        let plan = fixture.plan();
+        let mut script =
+            Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
+        let mut vanish = OnLaunch(|| fs::remove_dir_all(&worktree).unwrap());
+
+        let summary =
+            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut vanish).unwrap();
+
+        assert_eq!(
+            script.reported,
+            "  x failed   app  feature  can't read what deleting would discard\n"
+        );
+        assert!(
+            failure(&summary).contains("can't read what deleting would discard, so it was kept"),
+            "{summary}"
+        );
     }
 
     #[test]
