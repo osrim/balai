@@ -1578,6 +1578,48 @@ fn a_fetch_that_fails_at_once_does_not_skip_its_host() {
 }
 
 #[test]
+fn a_submodule_on_a_silent_host_does_not_skip_its_parents_host() {
+    let fixture = Fixture::new();
+    let dep = fixture.root.join("upstream/dep");
+    init_repo(&dep);
+    let (upstream, app0) = fixture.cloned_repo("app0", "main");
+    add_submodule(&upstream, &dep, "dep");
+    run(&mut git(&upstream, &["commit", "-q", "-m", "dep"]));
+    run(&mut git(&app0, &["pull", "-q"]));
+    init_submodule(&app0, "dep");
+    let dead = "git@dead.example:acme/dep.git";
+    run(&mut git(
+        &app0.join("dep"),
+        &["remote", "set-url", "origin", dead],
+    ));
+    let healthy = "git@healthy.example:acme/app0.git";
+    run(&mut git(&app0, &["remote", "set-url", "origin", healthy]));
+    fixture.idle_worktree(&app0, "landed0");
+    let app1 = fixture.repo_on_host("app1", "healthy.example");
+    let landed = fixture.idle_worktree(&app1, "landed1");
+    commit(&dep, "new.txt");
+    run(&mut git(&upstream.join("dep"), &["pull", "-q"]));
+    commit(&upstream, "new.txt");
+    let fetches = fixture.ssh_hanging_for("*dead.example", "none");
+    fixture.gh(true, &[]);
+
+    let (output, _) = fixture.dry_run_with_test_deadline();
+
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{listing}");
+    let hosts: Vec<String> = events(&fetches)
+        .iter()
+        .filter_map(|line| line.split(' ').next().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        hosts,
+        ["git@healthy.example", "git@healthy.example"],
+        "{listing}"
+    );
+    line_for(section(&listing, "Remove"), &landed);
+}
+
+#[test]
 fn fails_the_repositories_not_looked_up_after_a_pull_request_lookup_timeout() {
     let fixture = Fixture::new();
     let mut worktrees = Vec::new();
