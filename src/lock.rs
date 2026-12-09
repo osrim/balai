@@ -3,6 +3,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
+use crate::error::Hinted;
+
 pub fn acquire(home: &Path) -> Result<File> {
     let dir = home.join("Library/Caches/balai");
     fs::create_dir_all(&dir).with_context(|| format!("can't create {}", dir.display()))?;
@@ -16,7 +18,10 @@ pub fn acquire(home: &Path) -> Result<File> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
-            bail!("another balai run is in progress. Wait for it to finish, then try again.")
+            bail!(Hinted::new(
+                "another balai run is in progress",
+                "wait for it to finish, then run balai clean again",
+            ))
         }
         Err(TryLockError::Error(error)) => {
             Err(error).with_context(|| format!("can't lock {}", path.display()))
@@ -27,6 +32,7 @@ pub fn acquire(home: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::assert_error_screen;
 
     #[test]
     fn a_second_run_stops_while_the_first_holds_the_lock() {
@@ -36,6 +42,16 @@ mod tests {
         let error = format!("{:#}", acquire(home.path()).unwrap_err());
 
         assert!(error.contains("another balai run"), "{error}");
+    }
+
+    #[test]
+    fn a_held_lock_renders_as_screen_29() {
+        let home = tempfile::tempdir().unwrap();
+        let _first = acquire(home.path()).unwrap();
+
+        let error = acquire(home.path()).unwrap_err();
+
+        assert_error_screen("error-29-lock.txt", &error);
     }
 
     #[test]

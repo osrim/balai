@@ -1,0 +1,2 @@
+error: another balai run is in progress
+hint: wait for it to finish, then run balai clean again

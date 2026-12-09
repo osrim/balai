@@ -1,0 +1,7 @@
+error: unexpected argument '--dryrun' found
+
+  tip: a similar argument exists: '--dry-run'
+
+Usage: balai clean --dry-run
+
+For more information, try '--help'.

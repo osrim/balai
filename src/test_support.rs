@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
+use crate::error::Report;
 use crate::plan::Plan;
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
 use crate::screen::{Render, Styled};
@@ -315,6 +316,14 @@ pub fn assert_snapshot(name: &str, actual: &str) {
         "{} differs; run with UPDATE_SNAPSHOTS=1 to accept\n--- expected\n{expected}\n--- actual\n{actual}",
         path.display()
     );
+}
+
+/// Compares the plain render of `error` with `tests/snapshots/<name>`, and checks that styling it
+/// changes no word.
+pub fn assert_error_screen(name: &str, error: &anyhow::Error) {
+    let plain = Styled::new(&Report(error), Decision::PLAIN).to_string();
+    assert_snapshot(name, &plain);
+    assert_eq!(strip(&styled(&Report(error))), plain);
 }
 
 /// `text` without its SGR sequences (`ESC[<params>m`); any other escape stays.

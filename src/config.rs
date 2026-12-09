@@ -7,17 +7,29 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-const EXAMPLE: &str = r#"roots = ["~/projects"]
+use crate::display;
+use crate::error::Hinted;
 
-[worktrees]
-idle_days = 3"#;
+const CREATE_HINT: &str = r#"create it with the folders that hold your projects, for example:
 
-#[derive(Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+    roots = ["~/projects"]
+
+    [worktrees]
+    idle_days = 3"#;
+
+#[derive(Debug, PartialEq)]
 pub struct Config {
     pub roots: Vec<PathBuf>,
-    #[serde(default)]
     pub worktrees: Worktrees,
+}
+
+/// The file as written, where a missing `roots` is an error balai words itself.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    roots: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    worktrees: Worktrees,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -45,31 +57,43 @@ pub fn path(xdg_config_home: Option<&OsStr>, home: &Path) -> PathBuf {
 }
 
 pub fn read(path: &Path, home: &Path) -> Result<Config> {
+    let shown = display::folder(path, home);
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => bail!(
-            "balai has no config at {}. Create it with the folders that hold your projects, for example:\n\n{EXAMPLE}",
-            path.display()
-        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            bail!(Hinted::new(
+                format!("balai has no config at {shown}"),
+                CREATE_HINT
+            ));
+        }
         Err(error) => {
-            return Err(error)
-                .with_context(|| format!("can't read the config at {}", path.display()));
+            return Err(error).with_context(|| format!("can't read the config at {shown}"));
         }
     };
-    let mut config: Config =
-        toml::from_str(&text).with_context(|| format!("invalid config at {}", path.display()))?;
-    for root in &mut config.roots {
-        let expanded = expand_tilde(root, home);
-        if !expanded.is_absolute() {
-            bail!(
-                "invalid config at {}: the root {:?} is not an absolute path. Start it with / or ~/",
-                path.display(),
-                root.display().to_string()
-            );
-        }
-        *root = expanded;
-    }
-    Ok(config)
+    let file: File = toml::from_str(&text).with_context(|| format!("invalid config at {shown}"))?;
+    let Some(roots) = file.roots else {
+        bail!(Hinted::new(
+            format!("the config at {shown} has no `roots`"),
+            r#"list the folders that hold your projects: roots = ["~/projects"]"#,
+        ));
+    };
+    let roots = roots
+        .into_iter()
+        .map(|root| {
+            let expanded = expand_tilde(&root, home);
+            if !expanded.is_absolute() {
+                bail!(Hinted::new(
+                    format!("the root `{}` in {shown} is not absolute", root.display()),
+                    "start it with / or ~/",
+                ));
+            }
+            Ok(expanded)
+        })
+        .collect::<Result<_>>()?;
+    Ok(Config {
+        roots,
+        worktrees: file.worktrees,
+    })
 }
 
 fn expand_tilde(path: &Path, home: &Path) -> PathBuf {
@@ -82,6 +106,7 @@ fn expand_tilde(path: &Path, home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::assert_error_screen;
     use std::fs;
 
     const HOME: &str = "/Users/someone";
@@ -152,9 +177,58 @@ mod tests {
 
             let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
-            assert!(error.contains(&format!("\"{root}\"")), "{error}");
+            assert!(error.contains(&format!("`{root}`")), "{error}");
             assert!(error.contains(&path.display().to_string()), "{error}");
         }
+    }
+
+    /// A home folder holding `text` as its config, and the config's path.
+    fn config_in_home(text: Option<&str>) -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let path = path(None, home.path());
+        if let Some(text) = text {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+        }
+        (home, path)
+    }
+
+    #[test]
+    fn a_missing_config_renders_as_screen_26() {
+        let (home, path) = config_in_home(None);
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_error_screen("error-26-no-config.txt", &error);
+    }
+
+    #[test]
+    fn an_invalid_config_renders_as_screen_27() {
+        let (home, path) = config_in_home(Some(
+            "roots = [\"~/projects\"]\n\n[worktrees]\nidle_day = 3\n",
+        ));
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_error_screen("error-27-config-invalid.txt", &error);
+    }
+
+    #[test]
+    fn a_config_without_roots_renders_as_screen_28() {
+        let (home, path) = config_in_home(Some("[worktrees]\nidle_days = 3\n"));
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_error_screen("error-28-no-roots.txt", &error);
+    }
+
+    #[test]
+    fn a_relative_root_renders_as_screen_28() {
+        let (home, path) = config_in_home(Some("roots = [\"projects\"]\n"));
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_error_screen("error-28-relative-root.txt", &error);
     }
 
     #[test]
@@ -176,17 +250,6 @@ mod tests {
         let (_dir, path) = write_config("roots = []\n\n[worktrees]\nidle_days = 7\n");
 
         assert_eq!(read(&path, Path::new(HOME)).unwrap().worktrees.idle_days, 7);
-    }
-
-    #[test]
-    fn read_names_the_path_and_shows_an_example_when_the_file_is_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-
-        let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
-
-        assert!(error.contains(&path.display().to_string()), "{error}");
-        assert!(error.contains(EXAMPLE), "{error}");
     }
 
     #[test]
@@ -224,6 +287,7 @@ mod tests {
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
-        assert!(error.contains("roots"), "{error}");
+        assert!(error.contains("has no `roots`"), "{error}");
+        assert!(!error.contains("TOML parse error"), "{error}");
     }
 }

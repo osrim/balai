@@ -35,9 +35,11 @@ impl Env {
 
     /// A prompt redraws itself, which a missing or `dumb` terminal type cannot do.
     pub fn can_move_cursor(&self) -> bool {
-        self.term
-            .as_deref()
-            .is_some_and(|term| !term.is_empty() && term != "dumb")
+        self.term_is_set() && self.term.as_deref() != Some(OsStr::new("dumb"))
+    }
+
+    pub fn term_is_set(&self) -> bool {
+        self.term.as_deref().is_some_and(|term| !term.is_empty())
     }
 
     fn has_utf8_locale(&self) -> bool {
