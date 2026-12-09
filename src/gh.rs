@@ -40,19 +40,28 @@ impl fmt::Display for State {
     }
 }
 
-pub fn unavailable_reason() -> Option<&'static str> {
+/// Why gh can't look up pull requests in this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unavailable {
+    NotFound,
+    CantRun,
+    TooOld,
+    LoginUnconfirmed,
+}
+
+pub fn unavailable_reason() -> Option<Unavailable> {
     match Command::new("gh")
         .args(["auth", "status", "--active", "--hostname", HOST])
         .output()
     {
-        Err(error) if error.kind() == ErrorKind::NotFound => Some("gh isn't installed"),
-        Err(_) => Some("gh can't run"),
+        Err(error) if error.kind() == ErrorKind::NotFound => Some(Unavailable::NotFound),
+        Err(_) => Some(Unavailable::CantRun),
         Ok(output)
             if String::from_utf8_lossy(&output.stderr).contains("unknown flag: --active") =>
         {
-            Some("gh is older than 2.57")
+            Some(Unavailable::TooOld)
         }
-        Ok(output) if !output.status.success() => Some("gh isn't logged in"),
+        Ok(output) if !output.status.success() => Some(Unavailable::LoginUnconfirmed),
         Ok(_) => None,
     }
 }

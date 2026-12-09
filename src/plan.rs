@@ -3,10 +3,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::display::{self, count, join_and, plural};
-use crate::gh::PullRequest;
+use crate::gh::{PullRequest, Unavailable};
 use crate::git;
 use crate::identity::Identity;
-use crate::landed;
+use crate::landed::{self, PullRequestSkip};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -18,7 +18,7 @@ pub struct Plan {
     pub reviews: Vec<Review>,
     pub skipped: Vec<Skipped>,
     pub records_to_prune: Vec<StaleRecord>,
-    pub skipped_checks: Vec<String>,
+    pub skipped_checks: Vec<SkippedCheck>,
     pub failures: Vec<Failure>,
     /// Each repository's resolved default branch, protected even when its fetch failed.
     pub default_branches: BTreeMap<PathBuf, String>,
@@ -54,6 +54,19 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// A check balai couldn't run, listed under Skipped checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkippedCheck {
+    /// Skipped for this many worktrees, which stay under Review.
+    PullRequests {
+        cause: PullRequestSkip,
+        worktrees: usize,
+    },
+    RootNotFound(PathBuf),
+    RootWithoutRepositories(PathBuf),
+    GitNotFound,
+}
+
 #[derive(Debug)]
 pub struct StaleRecord {
     pub repo: PathBuf,
@@ -72,6 +85,8 @@ pub enum Step {
     /// A configured root folder.
     Root(PathBuf),
     Repository(PathBuf),
+    /// The fetch of a repository's default branch from `origin`.
+    Fetch(PathBuf),
     Worktree(Identity),
 }
 
@@ -96,7 +111,7 @@ impl Failure {
 impl Step {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Root(path) | Self::Repository(path) => path,
+            Self::Root(path) | Self::Repository(path) | Self::Fetch(path) => path,
             Self::Worktree(identity) => &identity.path,
         }
     }
@@ -146,7 +161,7 @@ impl Plan {
                     .iter()
                     .filter_map(|failure| match &failure.step {
                         Step::Root(_) => None,
-                        Step::Repository(repo) => Some(repo),
+                        Step::Repository(repo) | Step::Fetch(repo) => Some(repo),
                         Step::Worktree(identity) => Some(&identity.repo),
                     }),
             );
@@ -266,6 +281,8 @@ pub struct Listing<'a> {
     pub plan: &'a Plan,
     pub home: &'a Path,
     pub roots: &'a [PathBuf],
+    /// The config file balai read, which a root hint names.
+    pub config: &'a Path,
     pub idle_days: u32,
     pub width: usize,
 }
@@ -359,8 +376,23 @@ impl Render for Listing<'_> {
         if !plan.skipped_checks.is_empty() {
             sections.start(f)?;
             writeln!(f, "{heading}Skipped checks{heading:#}")?;
-            for check in &plan.skipped_checks {
-                writeln!(f, "  {check}")?;
+            let (pull_requests, others): (Vec<_>, Vec<_>) = plan
+                .skipped_checks
+                .iter()
+                .partition(|check| matches!(check, SkippedCheck::PullRequests { .. }));
+            for check in pull_requests.into_iter().chain(others) {
+                writeln!(f, "  {}", check.cause(self.home))?;
+                if let SkippedCheck::PullRequests { worktrees, .. } = check {
+                    let stay = if *worktrees == 1 { "stays" } else { "stay" };
+                    writeln!(
+                        f,
+                        "    {} {stay} under Review",
+                        count(*worktrees, "worktree")
+                    )?;
+                }
+                if let Some(hint) = check.hint(self.home, self.config) {
+                    write_hint(f, decision, &hint)?;
+                }
             }
         }
         if !plan.failures.is_empty() {
@@ -401,7 +433,7 @@ impl Render for Failed<'_> {
             )?;
             let folder = match &failure.step {
                 Step::Worktree(identity) => Some(display::folder(&identity.path, self.home)),
-                Step::Root(_) | Step::Repository(_) => None,
+                Step::Root(_) | Step::Repository(_) | Step::Fetch(_) => None,
             };
             for line in message
                 .map(str::to_owned)
@@ -410,8 +442,86 @@ impl Render for Failed<'_> {
             {
                 writeln!(f, "    {line}")?;
             }
+            if let Some(hint) = failure.hint() {
+                write_hint(f, decision, hint)?;
+            }
         }
         Ok(())
+    }
+}
+
+fn write_hint(f: &mut fmt::Formatter<'_>, decision: Decision, hint: &str) -> fmt::Result {
+    let muted = decision.style(style::MUTED);
+    writeln!(f, "    {muted}hint:{muted:#} {hint}")
+}
+
+// What skipped checks and failed steps say, in one place.
+
+impl SkippedCheck {
+    fn cause(&self, home: &Path) -> String {
+        match self {
+            Self::PullRequests { cause, .. } => {
+                let cause = match cause {
+                    PullRequestSkip::Gh(Unavailable::NotFound) => "can't find gh",
+                    PullRequestSkip::Gh(Unavailable::CantRun) => "gh can't run",
+                    PullRequestSkip::Gh(Unavailable::TooOld) => "gh is older than 2.57",
+                    PullRequestSkip::Gh(Unavailable::LoginUnconfirmed) => {
+                        "gh can't confirm a login to github.com"
+                    }
+                    PullRequestSkip::NotGitHub => "remote isn't GitHub",
+                    PullRequestSkip::BranchNotUtf8 => "branch name isn't valid UTF-8",
+                };
+                format!("pull request check: {cause}")
+            }
+            Self::RootNotFound(root) => {
+                format!("project root not found: {}", display::folder(root, home))
+            }
+            Self::RootWithoutRepositories(root) => format!(
+                "project root has no repositories one level down: {}",
+                display::folder(root, home)
+            ),
+            Self::GitNotFound => "worktrees: can't find git".to_owned(),
+        }
+    }
+
+    fn hint(&self, home: &Path, config: &Path) -> Option<String> {
+        let hint = match self {
+            Self::PullRequests { cause, .. } => match cause {
+                PullRequestSkip::Gh(Unavailable::NotFound) => {
+                    "install gh from https://cli.github.com or add it to PATH, then run balai again"
+                }
+                PullRequestSkip::Gh(Unavailable::CantRun) => {
+                    "run gh --version to see why, then run balai again"
+                }
+                PullRequestSkip::Gh(Unavailable::TooOld) => {
+                    "update gh the way you installed it, then run balai again"
+                }
+                PullRequestSkip::Gh(Unavailable::LoginUnconfirmed) => {
+                    "run gh auth login, then run balai again"
+                }
+                PullRequestSkip::NotGitHub => return None,
+                PullRequestSkip::BranchNotUtf8 => {
+                    "rename the branch with git branch -m, then run balai again"
+                }
+            },
+            Self::RootNotFound(_) => {
+                return Some(format!("fix roots in {}", display::folder(config, home)));
+            }
+            Self::RootWithoutRepositories(_) => "balai looks one folder below each root",
+            Self::GitNotFound => "add /usr/bin to PATH, then run balai again",
+        };
+        Some(hint.to_owned())
+    }
+}
+
+impl Failure {
+    fn hint(&self) -> Option<&'static str> {
+        match self.step {
+            Step::Fetch(_) => {
+                Some("check the URL of origin and your network, then run balai again")
+            }
+            Step::Root(_) | Step::Repository(_) | Step::Worktree(_) => None,
+        }
     }
 }
 
@@ -420,7 +530,7 @@ impl Failed<'_> {
         let repository = |repo| display::repository(repo, self.repositories, self.home);
         match step {
             Step::Root(path) => display::folder(path, self.home),
-            Step::Repository(repo) => repository(repo),
+            Step::Repository(repo) | Step::Fetch(repo) => repository(repo),
             Step::Worktree(identity) => format!(
                 "{} {}",
                 repository(&identity.repo),
@@ -592,6 +702,7 @@ mod tests {
     use anyhow::Context;
 
     const HOME: &str = "/Users/dev";
+    const CONFIG: &str = "/Users/dev/.config/balai/config.toml";
 
     fn identity(repo: &str, branch: Option<&str>, path: &str) -> Identity {
         Identity {
@@ -755,7 +866,7 @@ mod tests {
                 ),
             ],
             failures: vec![Failure {
-                step: Step::Repository(PathBuf::from("/Users/dev/projects/infra")),
+                step: Step::Fetch(PathBuf::from("/Users/dev/projects/infra")),
                 error: anyhow::Error::new(git::Failed {
                     stderr: "fatal: '/Users/dev/remotes/infra.git' does not appear to be a git \
 repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the \
@@ -774,6 +885,7 @@ correct access rights\nand the repository exists."
             plan,
             home: Path::new(HOME),
             roots: &roots,
+            config: Path::new(CONFIG),
             idle_days: 3,
             width: 80,
         };
@@ -854,19 +966,182 @@ correct access rights\nand the repository exists."
         assert_eq!(footer(&plan), "");
     }
 
+    fn pull_requests(cause: PullRequestSkip, worktrees: usize) -> SkippedCheck {
+        SkippedCheck::PullRequests { cause, worktrees }
+    }
+
+    /// The lines under the Skipped checks heading of a plan that holds only `checks`.
+    fn skipped_checks(checks: Vec<SkippedCheck>, config: &str, decision: Decision) -> String {
+        let plan = Plan {
+            skipped_checks: checks,
+            ..Plan::default()
+        };
+        let listing = Listing {
+            plan: &plan,
+            home: Path::new(HOME),
+            roots: &[],
+            config: Path::new(config),
+            idle_days: 3,
+            width: 80,
+        };
+        let shown = Styled::new(&listing, decision).to_string();
+        let (_, checks) = shown
+            .split_once("Skipped checks")
+            .unwrap_or_else(|| panic!("no Skipped checks in {shown:?}"));
+        checks
+            .split_once('\n')
+            .map_or("", |(_, lines)| lines)
+            .to_owned()
+    }
+
     #[test]
-    fn renders_the_plan_part_of_screen_24() {
+    fn renders_screen_24_each_skipped_check_with_its_effect_and_its_hint() {
         let mut plan = rich();
         plan.to_remove.clear();
         plan.skipped.clear();
         plan.reviews.drain(..3);
         plan.skipped_checks = vec![
-            "pull request check: gh isn't logged in (2 worktrees)".to_owned(),
-            "pull request check: branch name isn't valid UTF-8 (1 worktree)".to_owned(),
-            "project root not found: /Users/dev/code".to_owned(),
+            SkippedCheck::RootNotFound(PathBuf::from("/Users/dev/code")),
+            SkippedCheck::RootWithoutRepositories(PathBuf::from("/Users/dev/work")),
+            pull_requests(PullRequestSkip::Gh(Unavailable::LoginUnconfirmed), 2),
         ];
 
         assert_screen("plan-24-skipped-checks.txt", &plan, &plain(&plan));
+    }
+
+    #[test]
+    fn each_pull_request_cause_says_its_worktrees_stay_under_review_and_gives_its_hint() {
+        let cases = [
+            (
+                PullRequestSkip::Gh(Unavailable::NotFound),
+                "can't find gh",
+                Some(
+                    "install gh from https://cli.github.com or add it to PATH, then run balai again",
+                ),
+            ),
+            (
+                PullRequestSkip::Gh(Unavailable::CantRun),
+                "gh can't run",
+                Some("run gh --version to see why, then run balai again"),
+            ),
+            (
+                PullRequestSkip::Gh(Unavailable::TooOld),
+                "gh is older than 2.57",
+                Some("update gh the way you installed it, then run balai again"),
+            ),
+            (
+                PullRequestSkip::Gh(Unavailable::LoginUnconfirmed),
+                "gh can't confirm a login to github.com",
+                Some("run gh auth login, then run balai again"),
+            ),
+            (PullRequestSkip::NotGitHub, "remote isn't GitHub", None),
+            (
+                PullRequestSkip::BranchNotUtf8,
+                "branch name isn't valid UTF-8",
+                Some("rename the branch with git branch -m, then run balai again"),
+            ),
+        ];
+        for (cause, worded, hint) in cases {
+            let hint = hint
+                .map(|hint| format!("    hint: {hint}\n"))
+                .unwrap_or_default();
+
+            assert_eq!(
+                skipped_checks(vec![pull_requests(cause, 3)], CONFIG, Decision::PLAIN),
+                format!(
+                    "  pull request check: {worded}\n    3 worktrees stay under Review\n{hint}"
+                ),
+                "{cause:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_worktree_stays_under_review_in_the_singular() {
+        let shown = skipped_checks(
+            vec![pull_requests(PullRequestSkip::NotGitHub, 1)],
+            CONFIG,
+            Decision::PLAIN,
+        );
+
+        assert_eq!(
+            shown,
+            "  pull request check: remote isn't GitHub\n    1 worktree stays under Review\n"
+        );
+    }
+
+    #[test]
+    fn the_root_hint_names_the_config_file_balai_read() {
+        let missing = || vec![SkippedCheck::RootNotFound(PathBuf::from("/Volumes/code"))];
+
+        assert_eq!(
+            skipped_checks(
+                missing(),
+                "/Volumes/dotfiles/balai/config.toml",
+                Decision::PLAIN
+            ),
+            "  project root not found: /Volumes/code\n    \
+hint: fix roots in /Volumes/dotfiles/balai/config.toml\n"
+        );
+        assert!(
+            skipped_checks(missing(), CONFIG, Decision::PLAIN)
+                .ends_with("    hint: fix roots in ~/.config/balai/config.toml\n")
+        );
+    }
+
+    #[test]
+    fn a_missing_git_has_a_hint() {
+        assert_eq!(
+            skipped_checks(vec![SkippedCheck::GitNotFound], CONFIG, Decision::PLAIN),
+            "  worktrees: can't find git\n    hint: add /usr/bin to PATH, then run balai again\n"
+        );
+    }
+
+    #[test]
+    fn the_hint_label_is_faint_and_its_text_the_default_colour() {
+        let shown = skipped_checks(
+            vec![pull_requests(
+                PullRequestSkip::Gh(Unavailable::LoginUnconfirmed),
+                2,
+            )],
+            CONFIG,
+            STYLED,
+        );
+
+        assert!(
+            shown.ends_with("    \x1b[2mhint:\x1b[0m run gh auth login, then run balai again\n"),
+            "{shown:?}"
+        );
+        assert_eq!(sgr_codes(&shown), ["2", "0"]);
+        let failed = listing(&failed_fetch(), STYLED);
+        assert!(
+            failed.contains("\n    \x1b[2mhint:\x1b[0m check the URL of origin and your network, then run balai again\n"),
+            "{failed:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_failed_fetch_has_a_hint_under_failed() {
+        let failure = |step| Failure {
+            step,
+            error: anyhow::anyhow!("broken"),
+        };
+        let repo = || PathBuf::from("/Users/dev/projects/app");
+
+        let shown = failed(
+            &[
+                failure(Step::Repository(repo())),
+                failure(Step::Fetch(repo())),
+            ],
+            &[],
+            Decision::PLAIN,
+        );
+
+        assert_eq!(
+            shown,
+            "Failed\n  x app: broken\n  x app: broken\n    \
+hint: check the URL of origin and your network, then run balai again\n"
+        );
     }
 
     #[test]
@@ -1046,7 +1321,8 @@ x /Volumes/work: Permission denied (os error 13)\n"
             [
                 &["1", "0"].repeat(bold_spans)[..],
                 &["1", "31", "0"],
-                &["31", "0"]
+                &["31", "0"],
+                &["2", "0"]
             ]
             .concat()
         );
@@ -1302,6 +1578,7 @@ records in 1 repository and review 5.\n"
             plan: &plan,
             home: Path::new(HOME),
             roots: &roots,
+            config: Path::new(CONFIG),
             idle_days: 1,
             width: 80,
         };

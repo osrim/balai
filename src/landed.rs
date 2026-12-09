@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use crate::gh::{self, PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
+use crate::plan::SkippedCheck;
 
 const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
@@ -73,10 +74,18 @@ pub fn origin(repo: &Path) -> Result<Origin> {
     )
 }
 
+/// Why the pull request check was skipped for a worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PullRequestSkip {
+    Gh(gh::Unavailable),
+    NotGitHub,
+    BranchNotUtf8,
+}
+
 #[derive(Default)]
 pub struct PullRequestRule {
-    gh_unavailable: Option<Option<&'static str>>,
-    skipped: BTreeMap<&'static str, usize>,
+    gh_unavailable: Option<Option<gh::Unavailable>>,
+    skipped: BTreeMap<PullRequestSkip, usize>,
 }
 
 impl PullRequestRule {
@@ -90,17 +99,17 @@ impl PullRequestRule {
         };
         let repository = match origin {
             Origin::Missing => return Ok(None),
-            Origin::NotGitHub => return Ok(self.skip("remote isn't GitHub")),
+            Origin::NotGitHub => return Ok(self.skip(PullRequestSkip::NotGitHub)),
             Origin::GitHub(repository) => repository,
         };
         let Ok(branch) = branch else {
-            return Ok(self.skip("branch name isn't valid UTF-8"));
+            return Ok(self.skip(PullRequestSkip::BranchNotUtf8));
         };
         if let Some(reason) = *self
             .gh_unavailable
             .get_or_insert_with(gh::unavailable_reason)
         {
-            return Ok(self.skip(reason));
+            return Ok(self.skip(PullRequestSkip::Gh(reason)));
         }
         Ok(gh::pull_requests(repository, branch)?
             .into_iter()
@@ -108,15 +117,14 @@ impl PullRequestRule {
             .max_by_key(|pull_request| precedence(pull_request.state)))
     }
 
-    pub fn skipped_checks(&self) -> impl Iterator<Item = String> {
-        self.skipped.iter().map(|(reason, count)| {
-            let worktrees = if *count == 1 { "worktree" } else { "worktrees" };
-            format!("pull request check: {reason} ({count} {worktrees})")
-        })
+    pub fn skipped_checks(&self) -> impl Iterator<Item = SkippedCheck> {
+        self.skipped
+            .iter()
+            .map(|(&cause, &worktrees)| SkippedCheck::PullRequests { cause, worktrees })
     }
 
-    fn skip(&mut self, reason: &'static str) -> Option<PullRequest> {
-        *self.skipped.entry(reason).or_default() += 1;
+    fn skip(&mut self, cause: PullRequestSkip) -> Option<PullRequest> {
+        *self.skipped.entry(cause).or_default() += 1;
         None
     }
 }
@@ -222,7 +230,10 @@ mod tests {
         );
         assert_eq!(
             rule.skipped_checks().collect::<Vec<_>>(),
-            ["pull request check: remote isn't GitHub (1 worktree)"]
+            [SkippedCheck::PullRequests {
+                cause: PullRequestSkip::NotGitHub,
+                worktrees: 1
+            }]
         );
     }
 
