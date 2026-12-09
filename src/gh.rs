@@ -1,0 +1,96 @@
+use std::io::ErrorKind;
+use std::process::Command;
+
+use anyhow::{Context, Result, anyhow, bail};
+
+pub const HOST: &str = "github.com";
+const PULL_REQUEST_FIELDS: &str = ".[] | [.state, .headRefOid, .url] | @tsv";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum State {
+    Closed,
+    Open,
+    Merged,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PullRequest {
+    pub state: State,
+    pub head: String,
+    pub url: String,
+}
+
+pub fn unavailable_reason() -> Option<&'static str> {
+    match Command::new("gh")
+        .args(["auth", "status", "--hostname", HOST])
+        .output()
+    {
+        Err(error) if error.kind() == ErrorKind::NotFound => Some("gh isn't installed"),
+        Err(_) => Some("gh can't run"),
+        Ok(output) if !output.status.success() => Some("gh isn't logged in"),
+        Ok(_) => None,
+    }
+}
+
+pub fn pull_requests(repository: &str, branch: &str) -> Result<Vec<PullRequest>> {
+    let output = Command::new("gh")
+        .args(["pr", "list", "--repo", repository, "--head", branch])
+        .args(["--state", "all", "--json", "state,headRefOid,url"])
+        .args(["--jq", PULL_REQUEST_FIELDS])
+        .output()
+        .context("can't run gh")?;
+    if !output.status.success() {
+        bail!(
+            "gh failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(parse_pull_request)
+        .collect()
+}
+
+fn parse_pull_request(line: &str) -> Result<PullRequest> {
+    let unexpected = || anyhow!("unexpected pull request from gh: {line}");
+    let mut fields = line.split('\t');
+    let (Some(state), Some(head), Some(url), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(unexpected());
+    };
+    let state = match state {
+        "OPEN" => State::Open,
+        "CLOSED" => State::Closed,
+        "MERGED" => State::Merged,
+        _ => return Err(unexpected()),
+    };
+    Ok(PullRequest {
+        state,
+        head: head.to_owned(),
+        url: url.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_pull_request_reads_state_head_and_url() {
+        assert_eq!(
+            parse_pull_request("MERGED\tabc123\thttps://github.com/acme/app/pull/7").unwrap(),
+            PullRequest {
+                state: State::Merged,
+                head: "abc123".to_owned(),
+                url: "https://github.com/acme/app/pull/7".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_pull_request_rejects_an_unknown_state_or_shape() {
+        assert!(parse_pull_request("DRAFT\tabc\thttps://x").is_err());
+        assert!(parse_pull_request("OPEN\tabc").is_err());
+    }
+}
