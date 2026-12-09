@@ -1,7 +1,9 @@
 mod fixture;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -790,6 +792,106 @@ fn does_not_ask_gh_about_a_worktree_in_the_default_branch() {
     let listing = fixture.listing();
 
     line_for(section(&listing, "Remove"), &worktree);
+    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
+}
+
+#[test]
+fn does_not_check_pull_requests_for_a_detached_worktree() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let worktree = fixture.worktrees().join("detached");
+    run(git(&repo, &["worktree", "add", "-q", "--detach"]).arg(&worktree));
+    commit(&worktree, "work.txt");
+    age_worktree(&worktree);
+    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
+
+    let listing = fixture.listing();
+
+    line_for(section(&listing, "Review"), &worktree);
+    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
+    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
+}
+
+/// Returns `None` when this git can't store a non-UTF-8 ref.
+fn non_utf8_worktree(fixture: &Fixture, repo: &Path) -> Option<PathBuf> {
+    let migrated = git(repo, &["refs", "migrate", "--ref-format=reftable"])
+        .output()
+        .expect("git runs");
+    if !migrated.status.success() {
+        eprintln!("skipped: a non-UTF-8 ref needs the reftable backend (git 2.46 or newer)");
+        return None;
+    }
+    let path = fixture.worktrees().join("feature");
+    run(git(repo, &["worktree", "add", "-q", "-b"])
+        .arg(OsStr::from_bytes(b"feature-\xff"))
+        .arg(&path));
+    Some(path)
+}
+
+const NON_UTF8_CHECK: &str = "  pull request check: branch name isn't valid UTF-8 (1 worktree)";
+
+#[test]
+fn skips_the_pull_request_check_for_a_branch_name_that_is_not_utf8() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let Some(worktree) = non_utf8_worktree(&fixture, &repo) else {
+        return;
+    };
+    commit(&worktree, "work.txt");
+    age_worktree(&worktree);
+    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert!(output.status.success(), "{listing}");
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("not in the default branch"), "{listing}");
+    assert_eq!(
+        section(&listing, "Skipped checks")
+            .lines()
+            .collect::<Vec<_>>(),
+        [NON_UTF8_CHECK],
+        "{listing}"
+    );
+    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
+}
+
+#[test]
+fn names_the_branch_not_gh_when_both_stop_the_pull_request_check() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let Some(worktree) = non_utf8_worktree(&fixture, &repo) else {
+        return;
+    };
+    commit(&worktree, "work.txt");
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    assert_eq!(
+        section(&listing, "Skipped checks")
+            .lines()
+            .collect::<Vec<_>>(),
+        [NON_UTF8_CHECK],
+        "{listing}"
+    );
+}
+
+#[test]
+fn removes_a_landed_worktree_on_a_non_utf8_branch_without_a_skipped_check() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let Some(worktree) = non_utf8_worktree(&fixture, &repo) else {
+        return;
+    };
+    age_worktree(&worktree);
+    fixture.gh(true, &[]);
+
+    let listing = fixture.listing();
+
+    line_for(section(&listing, "Remove"), &worktree);
+    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
     assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
 }
 

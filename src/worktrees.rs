@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 
 use crate::gh::{PullRequest, State};
 use crate::git;
+use crate::identity::Identity;
 use crate::landed::{self, Origin, PullRequestRule};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
 use crate::safety;
@@ -113,7 +114,7 @@ fn read_common_dir(command: &mut Command) -> Result<PathBuf> {
 }
 
 struct Idle {
-    entry: Entry,
+    identity: Identity,
     git_dir: PathBuf,
 }
 
@@ -140,20 +141,17 @@ fn entry_names(records: &Path) -> Result<HashSet<OsString>> {
 
 #[derive(Debug, PartialEq)]
 struct Entry {
-    path: PathBuf,
-    head: String,
-    branch: Option<String>,
-    reference: Option<Vec<u8>>,
+    identity: Identity,
     locked: Option<String>,
     prunable: bool,
 }
 
 fn list(repo: &Path) -> Result<Vec<Entry>> {
     let output = git::output(git::at(repo).args(["worktree", "list", "--porcelain", "-z"]))?;
-    Ok(parse_list(&output))
+    Ok(parse_list(repo, &output))
 }
 
-fn parse_list(output: &[u8]) -> Vec<Entry> {
+fn parse_list(repo: &Path, output: &[u8]) -> Vec<Entry> {
     let mut entries = Vec::new();
     for field in output.split(|byte| *byte == 0) {
         let (key, value) = match field.iter().position(|byte| *byte == b' ') {
@@ -162,23 +160,23 @@ fn parse_list(output: &[u8]) -> Vec<Entry> {
         };
         match key {
             b"worktree" => entries.push(Entry {
-                path: PathBuf::from(OsStr::from_bytes(value)),
-                head: String::new(),
-                branch: None,
-                reference: None,
+                identity: Identity {
+                    path: PathBuf::from(OsStr::from_bytes(value)),
+                    repo: repo.to_owned(),
+                    head: None,
+                    reference: None,
+                },
                 locked: None,
                 prunable: false,
             }),
             b"HEAD" => {
                 if let Some(entry) = entries.last_mut() {
-                    entry.head = String::from_utf8_lossy(value).into_owned();
+                    entry.identity.head = commit_id(value);
                 }
             }
             b"branch" => {
                 if let Some(entry) = entries.last_mut() {
-                    let reference = String::from_utf8_lossy(value);
-                    entry.branch = reference.strip_prefix("refs/heads/").map(str::to_owned);
-                    entry.reference = Some(value.to_owned());
+                    entry.identity.reference = Some(value.to_owned());
                 }
             }
             b"locked" => {
@@ -195,6 +193,14 @@ fn parse_list(output: &[u8]) -> Vec<Entry> {
         }
     }
     entries
+}
+
+/// `git worktree list` gives a checkout on a branch with no commits the all-zero HEAD.
+fn commit_id(head: &[u8]) -> Option<String> {
+    if head.iter().all(|byte| *byte == b'0') {
+        return None;
+    }
+    Some(String::from_utf8_lossy(head).into_owned())
 }
 
 fn plan_repository(
@@ -235,36 +241,38 @@ fn plan_repository(
         });
         Origin::Missing
     });
-    let candidate_in_repo = |entry| candidate(repo, entry, resolved_default.as_deref());
-    for Idle { entry, git_dir } in idle {
+    if let Some(reference) = resolved_default {
+        plan.default_branches.insert(repo.to_owned(), reference);
+    }
+    for Idle { identity, git_dir } in idle {
         let (mut reasons, pull_request) =
-            match review_reasons(&entry.path, &default_branch, &origin, pull_request_rule) {
+            match review_reasons(&identity, &default_branch, &origin, pull_request_rule) {
                 Ok(review) => review,
                 Err(error) => {
                     plan.failures.push(Failure {
-                        path: entry.path,
+                        path: identity.path,
                         error,
                     });
                     continue;
                 }
             };
         if reasons.is_empty() {
-            if let Err(refusal) = safety::removable(&entry.path, home) {
+            if let Err(refusal) = safety::removable(&identity.path, home) {
                 plan.skipped.push(Skipped {
-                    path: entry.path,
+                    path: identity.path,
                     reason: format!("{refusal:#}"),
                 });
                 continue;
             }
-            match has_submodules(&entry.path, &git_dir) {
+            match has_submodules(&identity.path, &git_dir) {
                 Ok(false) => {
-                    plan.to_remove.push(candidate_in_repo(entry));
+                    plan.to_remove.push(candidate(identity));
                     continue;
                 }
                 Ok(true) => reasons.push("has submodules"),
                 Err(error) => {
                     plan.failures.push(Failure {
-                        path: entry.path,
+                        path: identity.path,
                         error,
                     });
                     continue;
@@ -272,7 +280,7 @@ fn plan_repository(
             }
         }
         plan.reviews.push(Review {
-            candidate: candidate_in_repo(entry),
+            candidate: candidate(identity),
             reasons,
             pull_request,
             default_branch: default_branch.clone().ok(),
@@ -284,19 +292,10 @@ fn plan_repository(
     }
 }
 
-fn candidate(repo: &Path, entry: Entry, default_branch: Option<&str>) -> Candidate {
-    let delete_branch = entry
-        .branch
-        .as_deref()
-        .is_some_and(|branch| !landed::is_default_branch(branch, default_branch));
+fn candidate(identity: Identity) -> Candidate {
     Candidate {
-        size: size::measure(&entry.path),
-        path: entry.path,
-        repo: repo.to_owned(),
-        head: entry.head,
-        branch: entry.branch,
-        reference: entry.reference,
-        delete_branch,
+        size: size::measure(&identity.path),
+        identity,
     }
 }
 
@@ -306,37 +305,42 @@ fn plan_worktree_entry(
     cutoff: SystemTime,
     plan: &mut Plan,
 ) -> Option<Idle> {
-    if entry.prunable {
+    let Entry {
+        identity,
+        locked,
+        prunable,
+    } = entry;
+    if prunable {
         plan.records_to_prune.push(StaleRecord {
             repo: repo.to_owned(),
-            path: entry.path,
+            path: identity.path,
         });
         return None;
     }
-    if entry.locked.is_some() && !entry.path.exists() {
+    if locked.is_some() && !identity.path.exists() {
         plan.skipped.push(Skipped {
-            path: entry.path,
+            path: identity.path,
             reason: "locked, folder missing".to_owned(),
         });
         return None;
     }
-    let idle_git_dir = git_dir(&entry.path)
-        .and_then(|git_dir| Ok(is_idle(&entry.path, &git_dir, cutoff)?.then_some(git_dir)));
+    let idle_git_dir = git_dir(&identity.path)
+        .and_then(|git_dir| Ok(is_idle(&identity.path, &git_dir, cutoff)?.then_some(git_dir)));
     match idle_git_dir {
         Ok(None) => None,
-        Ok(Some(git_dir)) => match entry.locked {
+        Ok(Some(git_dir)) => match locked {
             Some(reason) => {
                 plan.skipped.push(Skipped {
-                    path: entry.path,
+                    path: identity.path,
                     reason: lock_reason(&reason),
                 });
                 None
             }
-            None => Some(Idle { entry, git_dir }),
+            None => Some(Idle { identity, git_dir }),
         },
         Err(error) => {
             plan.failures.push(Failure {
-                path: entry.path,
+                path: identity.path,
                 error,
             });
             None
@@ -345,27 +349,27 @@ fn plan_worktree_entry(
 }
 
 fn review_reasons(
-    worktree: &Path,
+    identity: &Identity,
     default_branch: &Result<String, &'static str>,
     origin: &Origin,
     pull_request_rule: &mut PullRequestRule,
 ) -> Result<(Vec<&'static str>, Option<PullRequest>)> {
+    let worktree = &identity.path;
     let mut reasons = Vec::new();
     let mut pull_request = None;
-    let has_commits = landed::has_commits(worktree)?;
-    let in_default_branch = match default_branch {
-        Ok(_) if !has_commits => {
+    let in_default_branch = match (default_branch, &identity.head) {
+        (Ok(_), None) => {
             reasons.push("no commits");
             false
         }
-        Ok(reference) => landed::head_is_in(worktree, reference)?,
-        Err(reason) => {
+        (Ok(reference), Some(head)) => landed::commit_is_in(worktree, head, reference)?,
+        (Err(reason), _) => {
             reasons.push(*reason);
             false
         }
     };
-    if has_commits && !in_default_branch {
-        match pull_request_rule.pull_request(worktree, origin)? {
+    if identity.head.is_some() && !in_default_branch {
+        match pull_request_rule.pull_request(identity, origin)? {
             None if default_branch.is_ok() => reasons.push("not in the default branch"),
             None => {}
             Some(found) => {
@@ -485,7 +489,64 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Fixture, SUBMODULE, git, init_submodules};
+    use crate::removal::{self, Summary};
+    use crate::test_support::{Fixture, Reply, SUBMODULE, Script, commit, git, init_submodules};
+
+    fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
+        let mut plan = Plan::default();
+        plan_repository(
+            &fixture.repo,
+            entries,
+            SystemTime::now() + Duration::from_secs(60),
+            &fixture.home,
+            &mut PullRequestRule::default(),
+            &mut plan,
+        );
+        plan
+    }
+
+    #[test]
+    fn judges_landing_by_the_head_in_the_worktree_list() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        commit(&worktree, "work.txt", "work");
+        let entries = list(&fixture.repo).unwrap();
+        git(&worktree, &["reset", "-q", "--hard", "main"]);
+
+        let plan = plan_from(&fixture, entries);
+
+        assert!(plan.to_remove.is_empty(), "{plan}");
+        assert_eq!(
+            plan.reviews[0].reasons,
+            ["not in the default branch"],
+            "{plan}"
+        );
+    }
+
+    #[test]
+    fn a_head_that_moved_after_the_worktree_list_cannot_authorize_removal() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let entries = list(&fixture.repo).unwrap();
+        commit(&worktree, "work.txt", "work");
+        let plan = plan_from(&fixture, entries);
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
+        let mut summary = Summary::default();
+
+        removal::run(
+            &plan,
+            &fixture.home,
+            &mut Script::new([Reply::Yes]),
+            &mut summary,
+        )
+        .unwrap();
+
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("feature"));
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("HEAD moved"), "{failure}");
+    }
 
     #[test]
     fn reviews_a_landed_worktree_whose_submodule_was_deinitialized() {
@@ -501,6 +562,19 @@ mod tests {
         assert_eq!(plan.reviews[0].reasons, ["has submodules"], "{plan}");
     }
 
+    fn entry(path: &str, head: Option<&str>, reference: Option<&[u8]>) -> Entry {
+        Entry {
+            identity: Identity {
+                path: PathBuf::from(path),
+                repo: PathBuf::from("/repo"),
+                head: head.map(str::to_owned),
+                reference: reference.map(<[u8]>::to_vec),
+            },
+            locked: None,
+            prunable: false,
+        }
+    }
+
     #[test]
     fn parse_list_reads_paths_heads_branches_locks_and_prunable_markers() {
         let output = b"worktree /repo\0HEAD abc\0branch refs/heads/main\0\0\
@@ -509,49 +583,44 @@ worktree /wt/usb\0HEAD def\0detached\0locked on a USB drive\0\0\
 worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points to non-existent location\0\0";
 
         assert_eq!(
-            parse_list(output),
+            parse_list(Path::new("/repo"), output),
             [
+                entry("/repo", Some("abc"), Some(b"refs/heads/main")),
                 Entry {
-                    path: PathBuf::from("/repo"),
-                    head: "abc".to_owned(),
-                    branch: Some("main".to_owned()),
-                    reference: Some(b"refs/heads/main".to_vec()),
-                    locked: None,
-                    prunable: false,
-                },
-                Entry {
-                    path: PathBuf::from("/wt/locked"),
-                    head: "def".to_owned(),
-                    branch: None,
-                    reference: None,
                     locked: Some(String::new()),
-                    prunable: false,
+                    ..entry("/wt/locked", Some("def"), None)
                 },
                 Entry {
-                    path: PathBuf::from("/wt/usb"),
-                    head: "def".to_owned(),
-                    branch: None,
-                    reference: None,
                     locked: Some("on a USB drive".to_owned()),
-                    prunable: false,
+                    ..entry("/wt/usb", Some("def"), None)
                 },
                 Entry {
-                    path: PathBuf::from("/wt/gone"),
-                    head: "123".to_owned(),
-                    branch: Some("gone".to_owned()),
-                    reference: Some(b"refs/heads/gone".to_vec()),
-                    locked: None,
                     prunable: true,
+                    ..entry("/wt/gone", Some("123"), Some(b"refs/heads/gone"))
                 },
             ]
         );
     }
 
     #[test]
-    fn parse_list_keeps_a_newline_in_a_path() {
-        let entries = parse_list(b"worktree /repo\0\0worktree /wt/odd\nname\0\0");
+    fn parse_list_reads_the_all_zero_head_of_a_branch_without_commits_as_no_head() {
+        let output = b"worktree /repo\0HEAD abc\0branch refs/heads/main\0\0\
+worktree /wt/empty\0HEAD 0000000000000000000000000000000000000000\0branch refs/heads/empty\0\0";
 
-        assert_eq!(entries[1].path, PathBuf::from("/wt/odd\nname"));
+        assert_eq!(
+            parse_list(Path::new("/repo"), output)[1],
+            entry("/wt/empty", None, Some(b"refs/heads/empty"))
+        );
+    }
+
+    #[test]
+    fn parse_list_keeps_a_newline_in_a_path() {
+        let entries = parse_list(
+            Path::new("/repo"),
+            b"worktree /repo\0\0worktree /wt/odd\nname\0\0",
+        );
+
+        assert_eq!(entries[1].identity.path, PathBuf::from("/wt/odd\nname"));
     }
 
     #[test]

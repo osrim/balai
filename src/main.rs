@@ -3,6 +3,7 @@ mod config;
 mod display;
 mod gh;
 mod git;
+mod identity;
 mod landed;
 mod lock;
 mod plan;

@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::gh::PullRequest;
+use crate::identity::Identity;
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -15,24 +17,14 @@ pub struct Plan {
     pub records_to_prune: Vec<StaleRecord>,
     pub skipped_checks: Vec<String>,
     pub failures: Vec<Failure>,
+    /// Each repository's resolved default branch, protected even when its fetch failed.
+    pub default_branches: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Debug)]
 pub struct Candidate {
-    pub path: PathBuf,
+    pub identity: Identity,
     pub size: Size,
-    pub repo: PathBuf,
-    pub head: String,
-    pub branch: Option<String>,
-    pub reference: Option<Vec<u8>>,
-    pub delete_branch: bool,
-}
-
-impl Candidate {
-    /// `git worktree list` gives a checkout on a branch with no commits the all-zero HEAD.
-    pub fn is_unborn(&self) -> bool {
-        self.reference.is_some() && !self.head.is_empty() && self.head.bytes().all(|b| b == b'0')
-    }
 }
 
 #[derive(Debug)]
@@ -69,8 +61,9 @@ impl Plan {
         let reviewed = self.reviews.iter().map(|review| &review.candidate);
         let mut repositories: Vec<&Path> = Vec::new();
         for candidate in candidates.chain(reviewed) {
-            if !repositories.contains(&candidate.repo.as_path()) {
-                repositories.push(&candidate.repo);
+            let repo = &candidate.identity.repo;
+            if !repositories.contains(&repo.as_path()) {
+                repositories.push(repo);
             }
         }
         repositories
@@ -103,7 +96,12 @@ impl Render for Plan {
         if !self.to_remove.is_empty() {
             writeln!(f, "{heading}Remove:{heading:#}")?;
             for candidate in &self.to_remove {
-                writeln!(f, "  {}  {}", candidate.path.display(), candidate.size)?;
+                writeln!(
+                    f,
+                    "  {}  {}",
+                    candidate.identity.path.display(),
+                    candidate.size
+                )?;
             }
             let total: Size = self.to_remove.iter().map(|c| c.size).sum();
             writeln!(f, "Total: {total}")?;
@@ -117,7 +115,7 @@ impl Render for Plan {
                 write!(
                     f,
                     "  {}  {}  {}",
-                    review.candidate.path.display(),
+                    review.candidate.identity.path.display(),
                     review.candidate.size,
                     review.reasons.join(", ")
                 )?;
@@ -167,16 +165,16 @@ mod tests {
 
     fn candidate(path: &str, bytes: u64) -> Candidate {
         Candidate {
-            path: PathBuf::from(path),
+            identity: Identity {
+                path: PathBuf::from(path),
+                repo: PathBuf::from("/Users/dev/projects/app"),
+                head: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+                reference: Some(b"refs/heads/feature".to_vec()),
+            },
             size: Size {
                 bytes,
                 is_lower_bound: false,
             },
-            repo: PathBuf::from("/Users/dev/projects/app"),
-            head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
-            branch: Some("feature".to_owned()),
-            reference: None,
-            delete_branch: true,
         }
     }
 
@@ -219,6 +217,7 @@ mod tests {
                 path: PathBuf::from("/Users/dev/projects/broken"),
                 error: anyhow::anyhow!("not a git repository").context("git worktree list failed"),
             }],
+            default_branches: BTreeMap::new(),
         }
     }
 
