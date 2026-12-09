@@ -31,7 +31,7 @@ impl<T: Render> fmt::Display for Styled<'_, T> {
 
 pub struct Stream<W> {
     writer: W,
-    pub decision: Decision,
+    decision: Decision,
 }
 
 impl<W: Write> Write for Stream<W> {
@@ -62,6 +62,13 @@ impl Screen {
 fn stream<W: IsTerminal>(writer: W, env: &Env) -> Stream<W> {
     let decision = term::decide(env, writer.is_terminal());
     Stream { writer, decision }
+}
+
+impl<O, E> Screen<O, E> {
+    /// The colour decisions as (stdout, stderr), read without flushing either stream.
+    pub fn decisions(&self) -> (Decision, Decision) {
+        (self.out.decision, self.err.decision)
+    }
 }
 
 impl<O: Write, E: Write> Screen<O, E> {
@@ -145,6 +152,20 @@ mod tests {
             *log.borrow(),
             ["out: plan", "err: question", "out: summary"]
         );
+    }
+
+    #[test]
+    fn reading_the_decisions_flushes_neither_stream() {
+        let log = Rc::default();
+        let mut screen = screen(&log);
+        screen.err.decision = Decision { colour: true };
+
+        write!(screen.out().unwrap(), "plan").unwrap();
+        write!(screen.err().unwrap(), "note").unwrap();
+        let decisions = screen.decisions();
+
+        assert_eq!(decisions, (Decision::PLAIN, Decision { colour: true }));
+        assert_eq!(*log.borrow(), ["out: plan"]);
     }
 
     #[test]

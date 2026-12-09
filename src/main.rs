@@ -37,7 +37,8 @@ const STOPPED_BY_CTRL_C: u8 = 130;
 
 fn main() -> anyhow::Result<ExitCode> {
     let mut screen = Screen::new(&term::Env::from_process());
-    match cli::parse(screen.out()?.decision, screen.err()?.decision).command {
+    let (stdout, stderr) = screen.decisions();
+    match cli::parse(stdout, stderr).command {
         Command::Clean(args) => clean(&args, &mut screen),
     }
 }
