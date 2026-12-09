@@ -352,23 +352,6 @@ fn leaves_out_a_recently_used_worktree_with_a_corrupt_index_without_launching_gi
 }
 
 #[test]
-fn lists_files_of_a_recent_worktree_when_git_resolves_its_git_folder() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = recent_worktree_with_a_corrupt_index(&fixture, &repo);
-
-    let output = fixture
-        .dry_run_command()
-        .env("GIT_CEILING_DIRECTORIES", fixture.root.join("nowhere"))
-        .output()
-        .expect("balai runs");
-
-    let stdout = text(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{stdout}");
-    failed_worktree(&fixture, &stdout, &worktree);
-}
-
-#[test]
 fn fails_a_worktree_whose_git_state_cannot_be_read() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
@@ -1738,7 +1721,7 @@ fn reads_the_gitfile_of_a_moved_and_repaired_worktree() {
 }
 
 #[test]
-fn reads_git_state_from_the_git_dir_the_environment_sets() {
+fn reads_each_worktree_own_git_state_when_the_environment_sets_git_dir() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.idle_worktree(&repo, "feature");
@@ -1751,7 +1734,7 @@ fn reads_git_state_from_the_git_dir_the_environment_sets() {
 
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    assert!(!stdout.contains(&fixture.shown(&worktree)), "{stdout}");
+    assert!(stdout.contains(&fixture.shown(&worktree)), "{stdout}");
 }
 
 #[test]

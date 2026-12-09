@@ -42,12 +42,8 @@ impl Identity {
 
     /// Compares the checkout at `worktree` now with this identity.
     pub fn change_at(&self, worktree: &Path) -> Result<Option<Change>> {
-        let head = git::query(git::discovered_at(worktree).args([
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "HEAD",
-        ]))?;
+        let head =
+            git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
         if head.as_deref().map(<[u8]>::trim_ascii_end) != self.head.as_deref().map(str::as_bytes) {
             return Ok(Some(Change::Head));
         }
@@ -61,11 +57,7 @@ impl Identity {
 /// The branch ref that `worktree`'s HEAD names, read one level deep, so a branch that is a
 /// symbolic ref keeps its own name where `git worktree list` gives its target.
 pub fn checked_out(worktree: &Path) -> Result<Option<Vec<u8>>> {
-    let reference = git::query(git::discovered_at(worktree).args([
-        "symbolic-ref",
-        "--no-recurse",
-        "-q",
-        "HEAD",
-    ]))?;
+    let reference =
+        git::query(git::at(worktree).args(["symbolic-ref", "--no-recurse", "-q", "HEAD"]))?;
     Ok(reference.map(|reference| reference.trim_ascii_end().to_vec()))
 }

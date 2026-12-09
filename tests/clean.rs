@@ -832,6 +832,29 @@ fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
 }
 
 #[test]
+fn the_review_card_lists_the_worktree_files_when_the_environment_names_the_main_checkout() {
+    let (worktrees, _) = dirty_review();
+    let repo = worktrees.fixture.projects().join("app");
+    fs::write(repo.join("main-only.txt"), "main\n").expect("main-only file");
+    age_worktree(&repo);
+    let pty = Pty::open();
+    let mut command = worktrees.clean_on(&pty);
+    command
+        .env("GIT_DIR", repo.join(".git"))
+        .env("GIT_WORK_TREE", &repo);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(screen.contains("untracked  draft.txt"), "{screen}");
+    assert!(!screen.contains("main-only.txt"), "{screen}");
+}
+
+#[test]
 fn no_keys_without_y_then_enter_at_delete_it_remove_the_review() {
     let (worktrees, draft) = dirty_review();
     let pty = Pty::open();

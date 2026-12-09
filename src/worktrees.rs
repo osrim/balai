@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -812,12 +811,6 @@ pub fn git_dir(worktree: &Path) -> Result<PathBuf> {
 
 /// The git folder a `.git` file names, read as git reads it, or `None` when git could resolve it differently.
 fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
-    if git::DISCOVERY_OVERRIDES
-        .iter()
-        .any(|name| env::var_os(name).is_some())
-    {
-        return None;
-    }
     let gitfile = worktree.join(".git");
     if !fs::symlink_metadata(&gitfile).ok()?.is_file() {
         return None;
