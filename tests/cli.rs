@@ -1,4 +1,5 @@
 mod pty;
+mod sgr;
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -7,6 +8,7 @@ use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 use pty::Pty;
+use sgr::sgr_codes;
 
 struct Env {
     home: TempDir,
@@ -156,15 +158,6 @@ fn clean_without_a_terminal_stops_and_suggests_a_dry_run() {
 #[test]
 fn unknown_command_fails() {
     assert!(!Env::new().balai(&["sweep"]).status.success());
-}
-
-/// The parameters of each SGR sequence in `text`: `1` for `ESC[1m`.
-fn sgr_codes(text: &str) -> Vec<&str> {
-    text.split('\x1b')
-        .skip(1)
-        .filter_map(|rest| rest.strip_prefix('[')?.split_once('m'))
-        .map(|(params, _)| params)
-        .collect()
 }
 
 #[test]

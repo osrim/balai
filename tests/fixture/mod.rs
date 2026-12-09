@@ -139,7 +139,9 @@ esac\n",
             .env("PATH", self.root.join("bin"))
             .env("GIT_SSH_COMMAND", self.root.join("bin/ssh"))
             .env("GIT_SSH_VARIANT", "simple")
-            .env_remove("XDG_CONFIG_HOME");
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE");
         command
     }
 

@@ -10,6 +10,11 @@ use crate::plan::Plan;
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
 use crate::worktrees;
 
+#[path = "../tests/sgr/mod.rs"]
+mod sgr;
+pub use sgr::sgr_codes;
+use sgr::sgr_length;
+
 #[derive(Debug)]
 pub enum Reply {
     Yes,
@@ -262,20 +267,4 @@ pub fn strip(text: &str) -> String {
     }
     plain.push_str(rest);
     plain
-}
-
-/// The parameters of each SGR sequence in `text`, in order: `1` for `ESC[1m`.
-pub fn sgr_codes(text: &str) -> Vec<&str> {
-    text.match_indices('\x1b')
-        .filter_map(|(start, _)| {
-            let length = sgr_length(&text[start..])?;
-            Some(&text[start + 2..start + length - 1])
-        })
-        .collect()
-}
-
-fn sgr_length(text: &str) -> Option<usize> {
-    let params = text.strip_prefix("\x1b[")?;
-    let end = params.find(|c: char| !(c.is_ascii_digit() || c == ';'))?;
-    params[end..].starts_with('m').then_some(end + 3)
 }
