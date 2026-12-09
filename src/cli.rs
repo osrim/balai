@@ -59,7 +59,7 @@ asks about each other idle worktree one by one, until you keep the rest.
 #[derive(Debug, clap::Args)]
 pub struct CleanArgs {
     /// Print the plan and remove nothing.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
@@ -183,6 +183,15 @@ mod tests {
     #[test]
     fn dry_run_flag_sets_dry_run() {
         let Command::Clean(args) = Cli::parse_from(["balai", "clean", "--dry-run"]).command;
+
+        assert!(args.dry_run);
+    }
+
+    #[test]
+    fn short_dry_run_flag_sets_dry_run() {
+        let Command::Clean(args) = Cli::try_parse_from(["balai", "clean", "-n"])
+            .expect("-n parses")
+            .command;
 
         assert!(args.dry_run);
     }

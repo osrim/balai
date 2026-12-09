@@ -3,7 +3,7 @@ Remove git worktrees whose work has landed
 Usage: balai clean [OPTIONS]
 
 Options:
-      --dry-run
+  -n, --dry-run
           Print the plan and remove nothing
 
   -h, --help
