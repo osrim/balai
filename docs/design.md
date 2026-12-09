@@ -53,6 +53,11 @@ attached, so an unattended run never waits for input.
 - balai runs the git calls that act on a whole repository, such as the fetch,
   `git worktree list`, `git worktree prune`, and `git worktree remove`, from
   its main checkout, which it resolves through git's common directory.
+- When a repository's main checkout or bare repository is under a root, balai
+  looks at all of its linked worktrees, wherever they are. When it is outside
+  every root, balai looks only at the linked worktrees under a root, never runs
+  `git worktree prune` for it, and lists its stale records under the roots as
+  skipped.
 - Each root starts with `/` or `~/`, or is `~` alone. When a root has any
   other form, such as `projects` or `~other/projects`, balai stops with an
   error that names the root and the config file, and exits with code 1. It
