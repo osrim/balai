@@ -1,0 +1,17 @@
+Remove 1 landed worktree (300.0 kB) and delete 1 branch
+  alpha
+    fix/typo  300.0 kB
+      ~/worktrees/alpha/typo
+
+Review 4 worktrees
+  alpha  no pull request check for gitlab.com
+    feat/search         1.2 MB  not in the default branch
+      ~/worktrees/alpha/search
+    feat/export         1.2 MB  not in the default branch
+      ~/worktrees/alpha/export
+  notes  no pull request check for this origin
+    draft/outline       1.2 MB  not in the default branch
+      ~/worktrees/notes/outline
+  webapp
+    oscar/checkout-v2  39.4 MB  pull request #64 open
+      ~/conductor/workspaces/webapp/lisbon

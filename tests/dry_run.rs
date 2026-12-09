@@ -1047,16 +1047,16 @@ Remove 1 landed worktree (<size>), delete 1 branch and prune stale records in 1 
       ~/worktrees/bravo-stale
 
 Review 4 worktrees
-  alpha
+  alpha  no pull request check for this origin
     alpha-idle  <size>  fetch failed
       ~/worktrees/alpha-idle
   bravo
     bravo-dirty  <size>  landed, uncommitted changes
       ~/worktrees/bravo-dirty
-  charlie
+  charlie  no pull request check for this origin
     charlie-idle  <size>  fetch failed
       ~/worktrees/charlie-idle
-  delta
+  delta  no pull request check for this origin
     delta-ahead  <size>  not in the default branch
       ~/worktrees/delta-ahead
 
@@ -1064,10 +1064,6 @@ Skipped 1 worktree
   bravo
     bravo-locked  locked
       ~/worktrees/bravo-locked
-
-Skipped checks
-  pull request check: remote isn't GitHub
-    3 worktrees stay under Review
 "
     );
     let failures: Vec<&str> = failed
@@ -1919,8 +1915,11 @@ hint: check your network, or run git -C {} fetch origin main",
     assert_eq!(
         section(&listing, "Skipped checks"),
         "  pull request check: gh auth status got no answer within 1 s\n    \
-1 worktree stays under Review\n    hint: run gh auth status, then run balai again\n  \
-pull request check: remote isn't GitHub\n    1 worktree stays under Review\n"
+1 worktree stays under Review\n    hint: run gh auth status, then run balai again\n"
+    );
+    assert!(
+        section(&listing, "Review").contains("\n  lib  no pull request check for gitlab.example\n"),
+        "{listing}"
     );
     let mut pids = logged_pids(&fetches);
     pids.extend(logged_pids(&gh_calls));

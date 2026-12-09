@@ -439,12 +439,14 @@ fn add_to_plan(
                     Verdict {
                         reasons,
                         pull_request,
+                        unchecked_origin,
                     },
                 ) => {
                     plan.reviews.push(Review {
                         candidate: candidate(identity),
                         reasons,
                         pull_request,
+                        unchecked_origin,
                         default_branch: check.compared_with.clone(),
                         github_repository: check.github_repository.clone(),
                     });

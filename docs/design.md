@@ -118,7 +118,8 @@ attached, so an unattended run never waits for input.
   fetch and `gh` calls the same way. Sent to balai alone, they don't reach a
   running `git` call, such as `git worktree remove`, which can keep running.
 - balai reports each skipped check, such as the pull request check when `gh`
-  isn't installed.
+  isn't installed. A repository whose `origin` isn't on GitHub has no pull
+  request check: its line in the Review section says so, with the host.
 - An unattended run writes to `~/Library/Logs/balai/balai.log`, and ends with
   a macOS notification. It shows the space freed, the reviews waiting, and any
   failed steps or skipped checks.
