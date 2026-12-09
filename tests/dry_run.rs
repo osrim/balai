@@ -2387,7 +2387,9 @@ fn a_limited_run_with_nothing_to_clean_names_its_repositories() {
         assert_eq!(output.status.code(), Some(0), "{args:?}");
         assert_eq!(
             text(&output.stdout),
-            format!("{TITLE}\n{expected}\nLeft out by --repo: codex-tmp and t3-logs.\n"),
+            format!(
+                "{TITLE}\n{expected}\nLeft out by --repo: codex-tmp, t3-logs, brew-autoremove and mise-prune.\n"
+            ),
             "{args:?}"
         );
         assert_eq!(text(&output.stderr), "", "{args:?}");
@@ -2602,7 +2604,9 @@ fn repo_leaves_out_the_path_targets_and_names_them() {
     let stdout = text(&output.stdout);
     assert!(!stdout.contains("git-old"), "{stdout}");
     assert!(
-        stdout.ends_with("\nLeft out by --repo: codex-tmp and t3-logs.\n"),
+        stdout.ends_with(
+            "\nLeft out by --repo: codex-tmp, t3-logs, brew-autoremove and mise-prune.\n"
+        ),
         "{stdout}"
     );
 }
@@ -2625,5 +2629,124 @@ fn a_path_target_without_older_than_stops_with_an_error_that_names_it() {
     assert!(
         stderr.contains("[targets.build-logs] has no older_than"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn a_built_in_command_target_shows_its_dry_run_in_its_own_section() {
+    let fixture = Fixture::new();
+    fixture.write_script(
+        "brew",
+        "echo \"==> Would autoremove 1 unneeded formula:\"\necho \"brew $*\"\n",
+    );
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with(
+            "\n+ Run brew-autoremove  size unknown\n  \
+             ==> Would autoremove 1 unneeded formula:\n  \
+             brew autoremove --dry-run\n"
+        ),
+        "{stdout}"
+    );
+    let stderr = text(&output.stderr).replace('\n', " ");
+    assert!(
+        stderr.contains("Run balai clean to run brew-autoremove."),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_command_target_whose_program_is_not_installed_is_a_skipped_check() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.root.join("bin/mise")).expect("no mise");
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with(
+            "\nSkipped checks\n  mise-prune: can't find mise\n    \
+             hint: install mise or add it to PATH, or set enabled = false in \
+             [targets.mise-prune]\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
+    let fixture = Fixture::new();
+    fixture.write_script("tool", "touch \"$HOME/ran\"\n");
+    fixture.write_config(&format!(
+        "roots = [{:?}]\n\n[targets.tool-clean]\ncommand = [\"tool\", \"clean\", \"--all\"]\n\
+         requires = \"tool\"\n",
+        fixture.projects()
+    ));
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with("\n+ Run tool-clean  size unknown\n  tool clean --all\n"),
+        "{stdout}"
+    );
+    assert!(!fixture.root.join("home/ran").exists());
+}
+
+#[test]
+fn a_dry_run_that_fails_is_a_failed_step_and_exits_1() {
+    let fixture = Fixture::new();
+    fixture.write_script(
+        "mise",
+        "echo \"mise ERROR config not trusted\" >&2\nexit 1\n",
+    );
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with(
+            "\nFailed\n  x mise-prune: mise prune --dry-run exited with code 1\n    \
+             mise ERROR config not trusted\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_dry_run_past_the_deadline_is_a_failed_step() {
+    let fixture = Fixture::new();
+    fixture.write_script("mise", "/bin/sleep 20\n");
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .env("BALAI_TEST_DEADLINE", "1")
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("x mise-prune: mise prune --dry-run didn't finish within 1 s\n"),
+        "{stdout}"
     );
 }

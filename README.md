@@ -111,7 +111,7 @@ balai clean --repo webapp --repo ~/projects/infra
 A folder name selects every repository with that name, under all your
 roots. To select only one of them, give its path. `--repo` limits the
 worktrees and the Worktrunk trash to the repositories you name, and leaves out
-the path targets.
+the path and command targets.
 
 For the rules and the exit codes, run `balai clean --help`.
 
@@ -143,6 +143,16 @@ older_than = "14d"
 [targets.t3-logs]
 paths = ["~/.t3/userdata/logs/*.*", "~/.t3/userdata/logs/*/*.*"]
 older_than = "14d"
+
+[targets.brew-autoremove]
+command = ["brew", "autoremove"]
+requires = "brew"
+dry_run = ["brew", "autoremove", "--dry-run"]
+
+[targets.mise-prune]
+command = ["mise", "prune", "--yes"]
+requires = "mise"
+dry_run = ["mise", "prune", "--dry-run"]
 ```
 
 - `roots` (required): the folders that hold your projects. balai looks for
@@ -152,15 +162,17 @@ older_than = "14d"
   files and git state haven't changed for this many days.
 - `targets.worktrunk-trash.enabled` (default `true`): set it to `false` to
   leave the Worktrunk trash in place.
-- `targets.<name>`: a path target. balai removes each path that matches one
-  of its `paths` once nothing in it changed for `older_than`. Set
-  `enabled = false` to turn a target off. To change a built-in path target,
-  set only the keys you change, such as `older_than = "30d"` in
-  `[targets.codex-tmp]`.
-  - `paths`: patterns that start with `/` or `~/`. In each part of a pattern,
-    `*` matches any part of a name and `?` matches one character. Neither
-    matches the `.` that starts a hidden name, so write `.*` to match one.
-  - `older_than`: an age in days, such as `"14d"`.
+- `targets.<name>`: a path target or a command target. Set `enabled = false`
+  to turn a target off. To change a built-in target, set only the keys you
+  change, such as `older_than = "30d"` in `[targets.codex-tmp]`.
+
+A path target removes each path that matches one of its `paths` once nothing
+in it changed for `older_than`:
+
+- `paths`: patterns that start with `/` or `~/`. In each part of a pattern,
+  `*` matches any part of a name and `?` matches one character. Neither
+  matches the `.` that starts a hidden name, so write `.*` to match one.
+- `older_than`: an age in days, such as `"14d"`.
 
 To add a path target, give it a table of its own:
 
@@ -174,8 +186,30 @@ balai asks once for each path target that has paths to remove. It never
 removes a path outside your home folder, after it resolves symlinks, and lists
 such a match as skipped in the plan.
 
-balai stops with an error when the config has a key it doesn't know, or when
-a path target lacks `paths` or `older_than`.
+A command target runs a tool's own cleanup command when the tool is
+installed:
+
+- `command`: the program and its arguments. balai runs it without a shell.
+- `requires`: the program that must be on `PATH`. Without it, balai skips the
+  target and lists it under Skipped checks.
+- `dry_run` (optional): the program and its arguments that show what
+  `command` would do. The plan shows their output, or `command` when the
+  target has no `dry_run`. A dry run without output plans nothing.
+
+To add a command target, give it a table of its own:
+
+```toml
+[targets.docker-builder]
+command = ["docker", "builder", "prune", "--force"]
+requires = "docker"
+```
+
+balai asks once for each command target in the plan, and shows the command's
+output in the summary. A dry run has 30 seconds, and a command 5 minutes.
+
+balai stops with an error when the config has a key it doesn't know, when a
+path target lacks `paths` or `older_than`, when a command target lacks
+`command` or `requires`, or when a table mixes path keys with command keys.
 
 ## Planned
 

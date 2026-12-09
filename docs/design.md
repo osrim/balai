@@ -25,7 +25,7 @@ balai leaves these out:
 
 ## Product decisions
 
-Built so far: the worktree, Worktrunk trash, and path targets, and
+Built so far: the worktree, Worktrunk trash, path, and command targets, and
 `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
 decisions on this page are settled and come later: unattended runs,
 `balai setup`, the schedule, the log and the notification, the Homebrew tap,
@@ -107,6 +107,17 @@ attached, so an unattended run never waits for input.
   Codex's temporary checkouts, `~/.codex/.tmp/git-*`, and `t3-logs` removes
   the log files in T3 Code's logs folder, `~/.t3/userdata/logs`, and in its
   subfolders, which stay, each after 14 days. A run plans path targets in the order of their names.
+- A command target's `command` and optional `dry_run` are argument lists that
+  balai runs without a shell, and `requires` names the program that must be
+  on `PATH`. When that program isn't installed, balai skips the target and
+  reports a skipped check. The plan shows the dry run's output, stdout then
+  stderr, or the command when the target has no dry run. A dry run without
+  output plans nothing, and a dry run that fails is a failed step. A dry run
+  has 30 seconds and a command 5 minutes.
+- Two command targets are built in and on by default: `brew-autoremove` runs
+  `brew autoremove`, with `brew autoremove --dry-run` as its dry run, and
+  `mise-prune` runs `mise prune --yes`, with `mise prune --dry-run`. A run
+  plans command targets after path targets, in the order of their names.
 - Worktrees are built into the code, because their rules need git.
 - The Worktrunk trash target is built in and on by default. In each
   repository, it removes the entries that
@@ -123,7 +134,8 @@ attached, so an unattended run never waits for input.
 - An interactive run lists the landed worktrees and asks once to remove all of
   them. Then it asks about each review.
 - After the worktree questions, an interactive run asks once for each other
-  target with candidates, such as "Remove 3 Worktrunk trash entries (1.2 GB)?".
+  target with candidates, such as "Remove 3 Worktrunk trash entries (1.2 GB)?",
+  or "Run mise prune --yes?" for a command target.
   No keeps that target's candidates and leaves the other targets as they are.
   A target with no candidates adds nothing to the plan and asks nothing.
 - The same question gives the number of branches balai deletes and of
@@ -137,6 +149,9 @@ attached, so an unattended run never waits for input.
   questions follow the same order.
 - The plan and the final summary show the size of each candidate they list
   and the total. When balai can't measure a candidate, the total is a lower bound.
+  A command target's size is unknown: the plan says so, and the summary shows
+  the command's output. A command that exits with an error is a failed step
+  with its output.
 - A step that fails is logged, and the run continues.
 - `balai clean` exits with one of these codes, in a dry run too:
   - `0`: the run finished, or found nothing to do. Answering no, keeping a
@@ -152,9 +167,10 @@ attached, so an unattended run never waits for input.
     prints the summary so far, ends it with `Stopped.`, and removes nothing
     more.
 - Ctrl-C at any other time, while balai plans, fetches, or removes, ends the
-  running `git` and `gh` calls, and then the signal itself ends balai, with no
-  summary. Your shell reports status 130. SIGTERM and SIGHUP end balai and its
-  fetch and `gh` calls the same way. Sent to balai alone, they don't reach a
+  running `git` and `gh` calls and command targets' commands, and then the
+  signal itself ends balai, with no summary. Your shell reports status 130.
+  SIGTERM and SIGHUP end balai, its fetch and `gh` calls, and the commands the
+  same way. Sent to balai alone, they don't reach a
   running `git` call, such as `git worktree remove`, which can keep running.
 - balai reports each skipped check, such as the pull request check when `gh`
   isn't installed. A repository whose `origin` isn't on GitHub has no pull

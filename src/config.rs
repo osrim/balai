@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::display;
 use crate::error::Hinted;
@@ -55,6 +54,8 @@ pub struct Targets {
     pub worktrunk_trash: bool,
     /// In the order of their names.
     pub paths: Vec<PathTarget>,
+    /// In the order of their names.
+    pub commands: Vec<CommandTarget>,
 }
 
 /// A target that removes the paths matching its patterns once they are older than an age.
@@ -66,10 +67,27 @@ pub struct PathTarget {
     pub older_than: Duration,
 }
 
+/// A target that runs a tool's own cleanup command when the tool is installed.
+#[derive(Debug, PartialEq)]
+pub struct CommandTarget {
+    pub name: String,
+    /// The program and its arguments, never empty.
+    pub command: Vec<String>,
+    /// The program that must be on `PATH`.
+    pub requires: String,
+    /// What the plan runs to show what the command would do, never empty.
+    pub dry_run: Option<Vec<String>>,
+}
+
 /// The targets balai ships, in the format users write. A user's table overrides the keys it sets.
 const BUILT_IN_TARGETS: &str = r#"
 [worktrunk-trash]
 enabled = true
+
+[brew-autoremove]
+command = ["brew", "autoremove"]
+requires = "brew"
+dry_run = ["brew", "autoremove", "--dry-run"]
 
 [codex-tmp]
 paths = ["~/.codex/.tmp/git-*"]
@@ -78,22 +96,27 @@ older_than = "14d"
 [t3-logs]
 paths = ["~/.t3/userdata/logs/*.*", "~/.t3/userdata/logs/*/*.*"]
 older_than = "14d"
+
+[mise-prune]
+command = ["mise", "prune", "--yes"]
+requires = "mise"
+dry_run = ["mise", "prune", "--dry-run"]
 "#;
 
 const WORKTRUNK_TRASH: &str = "worktrunk-trash";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// One `[targets.<name>]` table, with every key any kind of target takes. `path_target` checks
-/// the types of the path keys, so its errors name the target.
+/// One `[targets.<name>]` table, with every key any kind of target takes. `path_target` and
+/// `command_target` check the types of their keys, so their errors name the target.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Table {
     enabled: Option<bool>,
     paths: Option<toml::Value>,
     older_than: Option<toml::Value>,
-    command: Option<IgnoredAny>,
-    requires: Option<IgnoredAny>,
-    dry_run: Option<IgnoredAny>,
+    command: Option<toml::Value>,
+    requires: Option<toml::Value>,
+    dry_run: Option<toml::Value>,
 }
 
 impl Table {
@@ -201,6 +224,7 @@ fn targets(user: BTreeMap<String, Table>, home: &Path) -> Result<Targets, (Strin
     let mut targets = Targets {
         worktrunk_trash: true,
         paths: Vec::new(),
+        commands: Vec::new(),
     };
     for (name, table) in tables {
         let enabled = table.enabled.unwrap_or(true);
@@ -219,9 +243,27 @@ fn targets(user: BTreeMap<String, Table>, home: &Path) -> Result<Targets, (Strin
             targets.worktrunk_trash = enabled;
             continue;
         }
-        let target = path_target(name, table, home)?;
-        if enabled {
-            targets.paths.push(target);
+        let (path_keys, command_keys) = (table.path_keys(), table.command_keys());
+        if command_keys.is_empty() {
+            let target = path_target(name, table, home)?;
+            if enabled {
+                targets.paths.push(target);
+            }
+        } else if path_keys.is_empty() {
+            let target = command_target(name, table)?;
+            if enabled {
+                targets.commands.push(target);
+            }
+        } else {
+            return Err((
+                format!(
+                    "[targets.{name}] mixes path keys ({}) with command keys ({})",
+                    path_keys.join(", "),
+                    command_keys.join(", ")
+                ),
+                "a path target takes paths and older_than; a command target takes command, \
+                 requires and dry_run",
+            ));
         }
     }
     Ok(targets)
@@ -232,24 +274,6 @@ fn path_target(
     table: Table,
     home: &Path,
 ) -> Result<PathTarget, (String, &'static str)> {
-    let (path_keys, command_keys) = (table.path_keys(), table.command_keys());
-    if !command_keys.is_empty() {
-        if path_keys.is_empty() {
-            return Err((
-                format!("[targets.{name}] is a command target, which balai doesn't run yet"),
-                "remove the table",
-            ));
-        }
-        return Err((
-            format!(
-                "[targets.{name}] mixes path keys ({}) with command keys ({})",
-                path_keys.join(", "),
-                command_keys.join(", ")
-            ),
-            "a path target takes paths and older_than; a command target takes command, requires \
-             and dry_run",
-        ));
-    }
     let Some(paths) = table.paths else {
         return Err((
             format!("[targets.{name}] has no paths"),
@@ -300,6 +324,61 @@ fn path_target(
         patterns,
         older_than,
     })
+}
+
+const COMMAND_HINT: &str =
+    r#"give the program and its arguments, such as command = ["tool", "clean"]"#;
+const ARGUMENTS_HINT: &str = r#"give the program and its arguments, such as ["tool", "clean"]"#;
+const REQUIRES_HINT: &str = r#"name the program that must be on PATH, such as requires = "tool""#;
+
+fn command_target(name: String, table: Table) -> Result<CommandTarget, (String, &'static str)> {
+    let Some(command) = table.command else {
+        return Err((format!("[targets.{name}] has no command"), COMMAND_HINT));
+    };
+    let Some(requires) = table.requires else {
+        return Err((format!("[targets.{name}] has no requires"), REQUIRES_HINT));
+    };
+    let command = arguments(&name, "command", command)?;
+    let requires = match requires.try_into::<String>() {
+        Ok(program) if program.is_empty() => Err("\"\"".to_owned()),
+        Ok(program) => Ok(program),
+        Err(error) => Err(error.to_string()),
+    }
+    .map_err(|shown| {
+        (
+            format!("[targets.{name}] has an invalid requires: {shown}"),
+            REQUIRES_HINT,
+        )
+    })?;
+    let dry_run = table
+        .dry_run
+        .map(|dry_run| arguments(&name, "dry_run", dry_run))
+        .transpose()?;
+    Ok(CommandTarget {
+        name,
+        command,
+        requires,
+        dry_run,
+    })
+}
+
+/// A non-empty list of strings, a program and its arguments.
+fn arguments(
+    name: &str,
+    key: &str,
+    value: toml::Value,
+) -> Result<Vec<String>, (String, &'static str)> {
+    let shown = match value.try_into::<Vec<String>>() {
+        Ok(arguments) if arguments.first().is_some_and(|program| !program.is_empty()) => {
+            return Ok(arguments);
+        }
+        Ok(arguments) => format!("{arguments:?}"),
+        Err(error) => error.to_string(),
+    };
+    Err((
+        format!("[targets.{name}] has an invalid {key}: {shown}"),
+        ARGUMENTS_HINT,
+    ))
 }
 
 /// An age written as a number of days, such as `14d`.
@@ -533,6 +612,36 @@ mod tests {
         }
     }
 
+    fn command_target(name: &str, command: &[&str], requires: &str) -> CommandTarget {
+        CommandTarget {
+            name: name.to_owned(),
+            command: command.iter().map(|&word| word.to_owned()).collect(),
+            requires: requires.to_owned(),
+            dry_run: None,
+        }
+    }
+
+    fn with_dry_run(target: CommandTarget, dry_run: &[&str]) -> CommandTarget {
+        CommandTarget {
+            dry_run: Some(dry_run.iter().map(|&word| word.to_owned()).collect()),
+            ..target
+        }
+    }
+
+    fn brew_autoremove() -> CommandTarget {
+        with_dry_run(
+            command_target("brew-autoremove", &["brew", "autoremove"], "brew"),
+            &["brew", "autoremove", "--dry-run"],
+        )
+    }
+
+    fn mise_prune() -> CommandTarget {
+        with_dry_run(
+            command_target("mise-prune", &["mise", "prune", "--yes"], "mise"),
+            &["mise", "prune", "--dry-run"],
+        )
+    }
+
     #[test]
     fn the_built_in_targets_are_on_by_default() {
         assert_eq!(
@@ -550,6 +659,7 @@ mod tests {
                         14,
                     ),
                 ],
+                commands: vec![brew_autoremove(), mise_prune()],
             }
         );
     }
@@ -703,11 +813,109 @@ mod tests {
     }
 
     #[test]
-    fn a_command_target_is_an_error_until_balai_runs_them() {
-        let shown = invalid_target("[targets.mise]\ncommand = [\"mise\", \"prune\"]\n");
+    fn a_new_table_adds_a_command_target_in_name_order() {
+        let targets = targets_of(
+            "[targets.docker-builder]\ncommand = [\"docker\", \"builder\", \"prune\", \"--force\"]\n\
+             requires = \"docker\"\n",
+        );
+
+        assert_eq!(
+            targets.commands,
+            [
+                brew_autoremove(),
+                command_target(
+                    "docker-builder",
+                    &["docker", "builder", "prune", "--force"],
+                    "docker"
+                ),
+                mise_prune(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_table_overrides_the_keys_it_sets_on_a_built_in_command_target() {
+        let targets = targets_of("[targets.mise-prune]\ncommand = [\"mise\", \"prune\", \"-y\"]\n");
+
+        assert_eq!(
+            targets.commands[1],
+            with_dry_run(
+                command_target("mise-prune", &["mise", "prune", "-y"], "mise"),
+                &["mise", "prune", "--dry-run"],
+            )
+        );
+    }
+
+    #[test]
+    fn enabled_false_turns_a_built_in_command_target_off() {
+        let targets = targets_of("[targets.brew-autoremove]\nenabled = false\n");
+
+        assert_eq!(targets.commands, [mise_prune()]);
+    }
+
+    #[test]
+    fn a_command_target_without_command_is_an_error_that_names_it_and_the_key() {
+        assert_eq!(
+            invalid_target("[targets.cleanup]\nrequires = \"tool\"\n"),
+            "error: invalid config at ~/.config/balai/config.toml\n  \
+             [targets.cleanup] has no command\n\
+             hint: give the program and its arguments, such as command = [\"tool\", \"clean\"]\n"
+        );
+    }
+
+    #[test]
+    fn a_command_target_without_requires_is_an_error_that_names_it_and_the_key() {
+        assert_eq!(
+            invalid_target("[targets.cleanup]\ncommand = [\"tool\", \"clean\"]\n"),
+            "error: invalid config at ~/.config/balai/config.toml\n  \
+             [targets.cleanup] has no requires\n\
+             hint: name the program that must be on PATH, such as requires = \"tool\"\n"
+        );
+    }
+
+    #[test]
+    fn a_command_or_dry_run_that_is_not_a_program_and_its_arguments_is_an_error_that_names_it() {
+        for key in ["command", "dry_run"] {
+            for value in ["[]", "[\"\"]", "\"tool clean\"", "[1]"] {
+                let mut table = "[targets.cleanup]\nrequires = \"tool\"\n".to_owned();
+                if key == "dry_run" {
+                    table.push_str("command = [\"tool\"]\n");
+                }
+                table.push_str(&format!("{key} = {value}\n"));
+
+                let shown = invalid_target(&table);
+
+                assert!(
+                    shown.contains(&format!("[targets.cleanup] has an invalid {key}: ")),
+                    "{shown}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_requires_that_is_not_a_program_name_is_an_error_that_names_it() {
+        for value in ["\"\"", "[\"tool\"]"] {
+            let shown = invalid_target(&format!(
+                "[targets.cleanup]\ncommand = [\"tool\"]\nrequires = {value}\n"
+            ));
+
+            assert!(
+                shown.contains("[targets.cleanup] has an invalid requires: "),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_key_on_a_built_in_command_target_mixes_keys() {
+        let shown = invalid_target("[targets.mise-prune]\nolder_than = \"7d\"\n");
 
         assert!(
-            shown.contains("[targets.mise] is a command target, which balai doesn't run yet"),
+            shown.contains(
+                "[targets.mise-prune] mixes path keys (older_than) with command keys (command, \
+                 requires, dry_run)"
+            ),
             "{shown}"
         );
     }
