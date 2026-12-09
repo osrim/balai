@@ -67,6 +67,13 @@ impl<'a> Paths<'a> {
         }
     }
 
+    /// A match is old when nothing in it changed since this time.
+    fn cutoff(&self) -> SystemTime {
+        SystemTime::now()
+            .checked_sub(self.target.older_than)
+            .unwrap_or(UNIX_EPOCH)
+    }
+
     fn total(&self) -> Size {
         self.candidates.iter().map(|candidate| candidate.size).sum()
     }
@@ -110,11 +117,9 @@ impl Target for Paths<'_> {
     }
 
     fn plan(&mut self, progress: &dyn Progress) {
-        let cutoff = SystemTime::now()
-            .checked_sub(self.target.older_than)
-            .unwrap_or(UNIX_EPOCH);
+        let cutoff = self.cutoff();
         for path in self.matches() {
-            if let Err(refusal) = safety::removable_entry(&path, self.home) {
+            if let Err(refusal) = inside_home(&path, self.home) {
                 self.skipped.push(Skipped {
                     path,
                     reason: format!("{refusal:#}"),
@@ -164,6 +169,12 @@ impl Target for Paths<'_> {
     }
 
     fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+        let cutoff = self.cutoff();
+        let home = self.home;
+        let recheck = |path: &Path| -> Result<bool> {
+            inside_home(path, home)?;
+            Ok(unchanged_since(path, cutoff))
+        };
         let batch = Batch {
             noun: &self.noun,
             entries: self
@@ -174,6 +185,7 @@ impl Target for Paths<'_> {
             activity: REMOVING,
             items: self.items(),
             home: self.home,
+            recheck: &recheck,
         };
         self.removal.ask(prompt, batch)
     }
@@ -185,6 +197,14 @@ impl Target for Paths<'_> {
     fn has_failed_steps(&self) -> bool {
         !self.failures.is_empty() || self.removal.has_failed_steps()
     }
+}
+
+/// The `$HOME` guard for a match: what it resolves to and the folder that holds it both stay
+/// inside home.
+fn inside_home(path: &Path, home: &Path) -> Result<()> {
+    safety::removable(path, home)?;
+    safety::removable_entry(path, home)?;
+    Ok(())
 }
 
 /// Whether nothing at `path`, or anywhere inside it when it is a folder, changed since `cutoff`;
@@ -598,6 +618,72 @@ mod tests {
         applied.unwrap();
         assert!(fs::symlink_metadata(&link).is_err());
         assert!(kept.exists());
+    }
+
+    #[test]
+    fn a_symlink_match_to_a_path_outside_home_is_skipped() {
+        let home = Home::new();
+        fs::create_dir_all(home.outside.join("volume")).unwrap();
+        let link = home.home.join("logs/link");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(home.outside.join("volume"), &link).unwrap();
+        let target = PathTarget {
+            older_than: Duration::ZERO,
+            ..home.target(&["logs/*"])
+        };
+
+        let paths = planned(&target, &home);
+
+        assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+        assert_eq!(
+            render(&*paths.listing(VIEW)),
+            "\n- Skip 1 codex-tmp path\n  \
+             ~/logs/link  refused to remove a path outside your home folder\n"
+        );
+    }
+
+    #[test]
+    fn a_symlink_match_pointed_outside_home_after_the_plan_stays_as_a_failed_step() {
+        let home = Home::new();
+        home.file("keep/file", 10, OLD);
+        fs::create_dir_all(home.outside.join("volume")).unwrap();
+        let link = home.home.join("logs/link");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(home.home.join("keep"), &link).unwrap();
+        let target = PathTarget {
+            older_than: Duration::ZERO,
+            ..home.target(&["logs/*"])
+        };
+        let mut paths = planned(&target, &home);
+        fs::remove_file(&link).unwrap();
+        symlink(home.outside.join("volume"), &link).unwrap();
+
+        let (_, applied) = apply(&mut paths, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert!(paths.has_failed_steps());
+    }
+
+    #[test]
+    fn a_path_changed_after_the_plan_is_kept() {
+        let home = Home::new();
+        let changed = home.file("logs/changed.log", 10, OLD);
+        let old = home.file("logs/old.log", 10, OLD);
+        let target = home.target(&["logs/*"]);
+        let mut paths = planned(&target, &home);
+        fs::write(&changed, "new line\n").unwrap();
+
+        let (_, applied) = apply(&mut paths, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert!(changed.exists() && !old.exists());
+        assert!(
+            render(&*paths.outcome(VIEW)).ends_with("\nKept 1 codex-tmp path.\n"),
+            "{}",
+            render(&*paths.outcome(VIEW))
+        );
+        assert!(!paths.has_failed_steps());
     }
 
     #[test]

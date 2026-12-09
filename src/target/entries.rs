@@ -47,6 +47,8 @@ pub struct Batch<'a> {
     pub activity: &'static str,
     pub items: Vec<String>,
     pub home: &'a Path,
+    /// Checks an entry again right before it goes: false keeps it, an error fails it.
+    pub recheck: &'a dyn Fn(&Path) -> Result<bool>,
 }
 
 impl Removal {
@@ -81,11 +83,18 @@ impl Removal {
         });
         for (index, (path, size)) in batch.entries.into_iter().enumerate() {
             prompt.progress().started(index);
-            match remove(path, batch.home) {
-                Ok(()) => {
+            let removed = (batch.recheck)(path).and_then(|removable| {
+                if removable {
+                    remove(path, batch.home)?;
+                }
+                Ok(removable)
+            });
+            match removed {
+                Ok(true) => {
                     self.removed += 1;
                     self.freed = self.freed + size;
                 }
+                Ok(false) => self.kept += 1,
                 Err(error) => self.failures.push(Failure {
                     step: Step::Path(path.to_owned()),
                     error,
