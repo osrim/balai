@@ -108,12 +108,7 @@ pub fn ensure_unchanged_since_plan(worktree: &Path, candidate: &Candidate) -> Re
         bail!("HEAD moved since the plan, so balai kept this worktree");
     }
     let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
-    let planned = candidate
-        .branch
-        .as_ref()
-        .map(|branch| format!("refs/heads/{branch}"));
-    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != planned.as_ref().map(String::as_bytes)
-    {
+    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != candidate.reference.as_deref() {
         bail!("the checked-out branch changed since the plan, so balai kept this worktree");
     }
     Ok(())
@@ -281,6 +276,9 @@ impl fmt::Display for Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
     use crate::test_support::{Fixture, Reply, Script, commit, git, git_command, text};
 
     fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
@@ -634,6 +632,25 @@ mod tests {
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
+    }
+
+    #[test]
+    fn removes_a_worktree_whose_branch_name_is_not_utf8() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["refs", "migrate", "--ref-format=reftable"]);
+        let path = fixture.home.join("worktrees/feature");
+        let added = git_command(&fixture.repo, &["worktree", "add", "-q", "-b"])
+            .arg(OsStr::from_bytes(b"feature-\xff"))
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(added.success());
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!path.exists(), "{summary}");
+        assert_eq!(summary.removed, 1, "{summary}");
     }
 
     #[test]
