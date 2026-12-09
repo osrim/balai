@@ -151,9 +151,10 @@ mod tests {
 
     use super::*;
 
+    use crate::gh::State;
     use crate::plan::StaleRecord;
     use crate::test_support::{
-        Fixture, NON_UTF8_REF, Reply, SUBMODULE, Script, git, git_command, init_submodules,
+        Fixture, GitHub, NON_UTF8_REF, Reply, SUBMODULE, Script, git, git_command, init_submodules,
         sgr_codes, strip, styled, text, worktree_on_non_utf8_branch,
     };
 
@@ -382,10 +383,12 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_resolved_default_branch_when_its_fetch_failed() {
+    fn keeps_the_default_branch_of_a_worktree_a_merged_pull_request_landed_after_a_failed_fetch() {
         let fixture = Fixture::new();
-        let missing = fixture.home.join("missing");
-        git(&fixture.repo, &["remote", "add", "origin", &text(&missing)]);
+        git(
+            &fixture.repo,
+            &["remote", "add", "origin", "git@github.com:acme/app.git"],
+        );
         git(
             &fixture.repo,
             &[
@@ -394,21 +397,24 @@ mod tests {
                 "refs/remotes/origin/trunk",
             ],
         );
+        fixture.break_origin_fetch();
         let trunk = fixture.worktree("trunk");
-        let mut plan = fixture.plan();
-        assert_eq!(plan.failures.len(), 1, "{plan}");
-        assert_eq!(plan.reviews.len(), 1, "{plan}");
-        let review = plan.reviews.remove(0);
-        assert_eq!(review.reasons, ["fetch failed"]);
-        assert_eq!(review.default_branch, None);
-        // Unit tests have no gh stub, so this stands in for the merged pull request that lands it.
-        plan.to_remove.push(review.candidate);
+        let head = git(&trunk, &["rev-parse", "HEAD"]);
+        let mut github = GitHub::default().with("trunk", State::Merged, head.trim());
+        let plan = fixture.plan_with(&mut github);
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(!trunk.exists());
         assert!(fixture.has_branch("trunk"));
         assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(plan.failures.len(), 1, "{plan}");
+        let failure = format!("{:#}", plan.failures[0].error);
+        assert!(
+            failure.contains("can't fetch trunk from origin"),
+            "{failure}"
+        );
     }
 
     #[test]

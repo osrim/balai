@@ -176,6 +176,8 @@ pub fn head(worktree: &Path) -> String {
 pub fn git(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
+        // Detached auto maintenance would keep writing to the repo after git returns.
+        .args(["-c", "maintenance.auto=false"])
         .arg("-C")
         .arg(dir)
         .args(args)

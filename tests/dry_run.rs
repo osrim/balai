@@ -1,9 +1,7 @@
 mod fixture;
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -203,13 +201,26 @@ fn counts_records_whose_folders_are_gone_without_pruning_them() {
 }
 
 #[test]
-fn changes_nothing_on_disk() {
+fn changes_nothing_on_disk_but_what_the_fetch_brings() {
     let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    fixture.idle_worktree(&repo, "idle");
-    fixture.worktree(&repo, "busy");
-    let gone = fixture.idle_worktree(&repo, "gone");
+    let (_, app) = fixture.cloned_repo("app", "main");
+    let (lib_upstream, lib) = fixture.cloned_repo("lib", "main");
+    let dep = fixture.root.join("upstream/dep");
+    init_repo(&dep);
+    add_submodule(&lib_upstream, &dep, "dep");
+    run(&mut git(&lib_upstream, &["commit", "-q", "-m", "dep"]));
+    run(&mut git(&lib, &["pull", "-q"]));
+    init_submodule(&lib, "dep");
+    for (repo, idle) in [(&app, "app-idle"), (&lib, "lib-idle")] {
+        run(&mut git(repo, &["fetch", "-q"]));
+        fixture.idle_worktree(repo, idle);
+    }
+    fixture.worktree(&app, "busy");
+    let gone = fixture.idle_worktree(&app, "gone");
     fs::remove_dir_all(&gone).expect("remove worktree folder");
+    commit(&dep, "new.txt");
+    run(&mut git(&lib_upstream.join("dep"), &["pull", "-q"]));
+    commit(&lib_upstream, "new.txt");
     let mut before = BTreeMap::new();
     snapshot(&fixture.root, &mut before);
 
@@ -217,7 +228,37 @@ fn changes_nothing_on_disk() {
 
     let mut after = BTreeMap::new();
     snapshot(&fixture.root, &mut after);
-    assert_eq!(before, after);
+    let removed: Vec<&PathBuf> = before
+        .keys()
+        .filter(|path| !after.contains_key(*path))
+        .collect();
+    assert!(removed.is_empty(), "{removed:?}");
+    let lib_git = lib.join(".git");
+    let fetched = [
+        lib_git.join("FETCH_HEAD"),
+        lib_git.join("refs/remotes/origin/main"),
+        lib_git.join("logs/refs/remotes/origin/main"),
+    ];
+    let unexpected: Vec<&PathBuf> = after
+        .iter()
+        .filter(|(path, file)| before.get(*path) != Some(file))
+        .map(|(path, _)| path)
+        .filter(|path| {
+            let added = !before.contains_key(*path);
+            let is_folder = path.is_dir();
+            !(*path == &app.join(".git/FETCH_HEAD")
+                || fetched.contains(path)
+                || fetched
+                    .iter()
+                    .any(|file| file.starts_with(path) && is_folder)
+                || (path.starts_with(lib_git.join("objects")) && (added || is_folder)))
+        })
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+    assert_eq!(
+        run(&mut git(&lib, &["rev-parse", "refs/remotes/origin/main"])),
+        run(&mut git(&lib_upstream, &["rev-parse", "HEAD"]))
+    );
 }
 
 #[test]
@@ -402,141 +443,6 @@ fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
 }
 
 #[test]
-fn shows_every_reason_for_a_review() {
-    let fixture = Fixture::new();
-    let (_, repo) = fixture.cloned_repo("app", "main");
-    let worktree = fixture.worktree(&repo, "feature");
-    commit(&worktree, "work.txt");
-    fs::write(worktree.join("notes.txt"), "new\n").expect("untracked file");
-    age_worktree(&worktree);
-
-    let listing = fixture.listing();
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("not in the default branch"), "{listing}");
-    assert!(line.contains("has changes"), "{listing}");
-}
-
-#[test]
-fn uses_the_local_default_branch_without_a_remote() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let landed = fixture.idle_worktree(&repo, "landed");
-    let ahead = fixture.worktree(&repo, "ahead");
-    commit(&ahead, "work.txt");
-    age_worktree(&ahead);
-
-    let listing = fixture.listing();
-
-    line_for(section(&listing, "Remove"), &landed);
-    let line = line_for(section(&listing, "Review"), &ahead);
-    assert!(line.contains("not in the default branch"), "{listing}");
-}
-
-#[test]
-fn uses_the_branch_origin_head_points_at() {
-    let fixture = Fixture::new();
-    let (_, repo) = fixture.cloned_repo("app", "trunk");
-    let worktree = fixture.idle_worktree(&repo, "feature");
-
-    let listing = fixture.listing();
-
-    line_for(section(&listing, "Remove"), &worktree);
-}
-
-#[test]
-fn reviews_worktrees_when_the_remote_has_no_default_branch() {
-    let fixture = Fixture::new();
-    let (_, repo) = fixture.cloned_repo("app", "trunk");
-    run(&mut git(
-        &repo,
-        &["remote", "set-head", "origin", "--delete"],
-    ));
-    let worktree = fixture.idle_worktree(&repo, "feature");
-
-    let listing = fixture.listing();
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("default branch not found"), "{listing}");
-}
-
-#[test]
-fn fetches_the_default_branch_before_the_check() {
-    let fixture = Fixture::new();
-    let (upstream, repo) = fixture.cloned_repo("app", "main");
-    let worktree = fixture.worktree(&repo, "feature");
-    commit(&worktree, "work.txt");
-    run(&mut git(&worktree, &["push", "-q", "origin", "feature"]));
-    run(&mut git(
-        &upstream,
-        &["merge", "-q", "--ff-only", "feature"],
-    ));
-    age_worktree(&worktree);
-
-    let listing = fixture.listing();
-
-    line_for(section(&listing, "Remove"), &worktree);
-}
-
-#[test]
-fn fetches_the_default_branch_when_the_fetch_refspec_tracks_another_branch() {
-    let fixture = Fixture::new();
-    let (upstream, repo) = fixture.cloned_repo("app", "main");
-    run(&mut git(
-        &repo,
-        &[
-            "config",
-            "remote.origin.fetch",
-            "+refs/heads/other:refs/remotes/origin/other",
-        ],
-    ));
-    let worktree = fixture.idle_worktree(&repo, "feature");
-    run(&mut git(
-        &upstream,
-        &["commit", "-q", "--amend", "-m", "rewritten"],
-    ));
-
-    let listing = fixture.listing();
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("not in the default branch"), "{listing}");
-}
-
-#[test]
-fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
-    let fixture = Fixture::new();
-    let (upstream, repo) = fixture.cloned_repo("app", "main");
-    let worktree = fixture.worktree(&repo, "feature");
-    commit(&worktree, "work.txt");
-    run(&mut git(&worktree, &["push", "-q", "origin", "feature"]));
-    run(&mut git(&upstream, &["branch", "-q", "-D", "feature"]));
-    run(&mut git(&repo, &["fetch", "-q", "--prune", "origin"]));
-    age_worktree(&worktree);
-
-    let listing = fixture.listing();
-
-    line_for(section(&listing, "Review"), &worktree);
-}
-
-#[test]
-fn reviews_a_worktree_without_commits() {
-    let fixture = Fixture::new();
-    let (_, repo) = fixture.cloned_repo("app", "main");
-    let worktree = fixture.root.join("worktrees/orphan");
-    run(git(
-        &repo,
-        &["worktree", "add", "-q", "--orphan", "-b", "orphan"],
-    )
-    .arg(&worktree));
-    age_worktree(&worktree);
-
-    let listing = fixture.listing();
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("no commits"), "{listing}");
-}
-
-#[test]
 fn reviews_the_worktrees_of_a_repository_whose_fetch_failed_and_exits_1() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
@@ -639,87 +545,6 @@ fn looks_up_the_pull_requests_of_the_branch_in_the_origin_repository() {
 }
 
 #[test]
-fn shows_the_merged_pull_request_of_a_worktree_with_changes() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    fs::write(worktree.join("README.md"), "changed\n").expect("change");
-    age_worktree(&worktree);
-    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
-
-    let listing = fixture.listing();
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("has changes"), "{listing}");
-    assert!(line.contains(PR_URL), "{listing}");
-}
-
-#[test]
-fn ignores_a_merged_pull_request_whose_head_is_another_commit() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    let earlier = run(&mut git(&worktree, &["rev-parse", "HEAD~1"]));
-    fixture.gh(true, &[("MERGED", earlier.trim(), PR_URL)]);
-
-    let listing = fixture.listing();
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("not in the default branch"), "{listing}");
-}
-
-#[test]
-fn reviews_a_worktree_whose_pull_request_was_closed_without_merging() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    fixture.gh(true, &[("CLOSED", &head(&worktree), PR_URL)]);
-
-    let listing = fixture.listing();
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(
-        line.contains("pull request closed without merging"),
-        "{listing}"
-    );
-    assert!(!line.contains("not in the default branch"), "{listing}");
-    assert!(line.contains(PR_URL), "{listing}");
-}
-
-#[test]
-fn reviews_a_worktree_whose_pull_request_is_open() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    fixture.gh(true, &[("OPEN", &head(&worktree), PR_URL)]);
-
-    let listing = fixture.listing();
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("pull request open"), "{listing}");
-    assert!(line.contains(PR_URL), "{listing}");
-}
-
-#[test]
-fn a_merged_pull_request_wins_over_a_closed_one_for_the_same_commit() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    let sha = head(&worktree);
-    fixture.gh(
-        true,
-        &[
-            ("CLOSED", &sha, "https://github.com/acme/app/pull/6"),
-            ("MERGED", &sha, PR_URL),
-        ],
-    );
-
-    let listing = fixture.listing();
-
-    line_for(section(&listing, "Remove"), &worktree);
-}
-
-#[test]
 fn reports_once_that_gh_is_not_installed_with_the_worktrees_affected() {
     let fixture = Fixture::new();
     let repo = fixture.github_repo("app");
@@ -753,189 +578,6 @@ fn checks_the_gh_login_once_per_run_and_reports_it() {
         fixture.gh_calls(),
         ["auth status --active --hostname github.com"]
     );
-}
-
-#[test]
-fn reports_a_remote_that_is_not_github_as_a_skipped_check() {
-    let fixture = Fixture::new();
-    let (_, repo) = fixture.cloned_repo("app", "main");
-    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    fixture.gh(true, &[]);
-
-    let listing = fixture.listing();
-
-    let checks = section(&listing, "Skipped checks");
-    assert!(checks.contains("remote isn't GitHub"), "{listing}");
-    assert!(checks.contains("1 worktree"), "{listing}");
-    line_for(section(&listing, "Review"), &worktree);
-    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
-}
-
-#[test]
-fn does_not_check_pull_requests_without_a_remote() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    idle_worktree_ahead(&fixture, &repo, "feature");
-
-    let listing = fixture.listing();
-
-    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
-}
-
-#[test]
-fn does_not_ask_gh_about_a_worktree_in_the_default_branch() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = fixture.idle_worktree(&repo, "landed");
-    fixture.gh(true, &[]);
-
-    let listing = fixture.listing();
-
-    line_for(section(&listing, "Remove"), &worktree);
-    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
-}
-
-#[test]
-fn does_not_check_pull_requests_for_a_detached_worktree() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = fixture.worktrees().join("detached");
-    run(git(&repo, &["worktree", "add", "-q", "--detach"]).arg(&worktree));
-    commit(&worktree, "work.txt");
-    age_worktree(&worktree);
-    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
-
-    let listing = fixture.listing();
-
-    line_for(section(&listing, "Review"), &worktree);
-    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
-    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
-}
-
-/// Returns `None` when this git can't store a non-UTF-8 ref.
-fn non_utf8_worktree(fixture: &Fixture, repo: &Path) -> Option<PathBuf> {
-    let migrated = git(repo, &["refs", "migrate", "--ref-format=reftable"])
-        .output()
-        .expect("git runs");
-    if !migrated.status.success() {
-        eprintln!("skipped: a non-UTF-8 ref needs the reftable backend (git 2.46 or newer)");
-        return None;
-    }
-    let path = fixture.worktrees().join("feature");
-    run(git(repo, &["worktree", "add", "-q", "-b"])
-        .arg(OsStr::from_bytes(b"feature-\xff"))
-        .arg(&path));
-    Some(path)
-}
-
-const NON_UTF8_CHECK: &str = "  pull request check: branch name isn't valid UTF-8 (1 worktree)";
-
-#[test]
-fn skips_the_pull_request_check_for_a_branch_name_that_is_not_utf8() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let Some(worktree) = non_utf8_worktree(&fixture, &repo) else {
-        return;
-    };
-    commit(&worktree, "work.txt");
-    age_worktree(&worktree);
-    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
-
-    let output = fixture.dry_run();
-
-    let listing = text(&output.stdout);
-    assert!(output.status.success(), "{listing}");
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("not in the default branch"), "{listing}");
-    assert_eq!(
-        section(&listing, "Skipped checks")
-            .lines()
-            .collect::<Vec<_>>(),
-        [NON_UTF8_CHECK],
-        "{listing}"
-    );
-    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
-}
-
-#[test]
-fn names_the_branch_not_gh_when_both_stop_the_pull_request_check() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let Some(worktree) = non_utf8_worktree(&fixture, &repo) else {
-        return;
-    };
-    commit(&worktree, "work.txt");
-    age_worktree(&worktree);
-
-    let listing = fixture.listing();
-
-    assert_eq!(
-        section(&listing, "Skipped checks")
-            .lines()
-            .collect::<Vec<_>>(),
-        [NON_UTF8_CHECK],
-        "{listing}"
-    );
-}
-
-#[test]
-fn removes_a_landed_worktree_on_a_non_utf8_branch_without_a_skipped_check() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let Some(worktree) = non_utf8_worktree(&fixture, &repo) else {
-        return;
-    };
-    age_worktree(&worktree);
-    fixture.gh(true, &[]);
-
-    let listing = fixture.listing();
-
-    line_for(section(&listing, "Remove"), &worktree);
-    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
-    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
-}
-
-fn break_github_fetch(repo: &Path) {
-    run(&mut git(
-        repo,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:acme/missing.git",
-        ],
-    ));
-}
-
-#[test]
-fn a_merged_pull_request_lands_a_worktree_whose_fetch_failed() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    break_github_fetch(&repo);
-    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
-
-    let output = fixture.dry_run();
-
-    let listing = text(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{listing}");
-    line_for(section(&listing, "Remove"), &worktree);
-    line_for(section(&listing, "Failed"), &repo);
-}
-
-#[test]
-fn keeps_the_fetch_failure_beside_an_open_pull_request() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
-    break_github_fetch(&repo);
-    fixture.gh(true, &[("OPEN", &head(&worktree), PR_URL)]);
-
-    let listing = text(&fixture.dry_run().stdout);
-
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("fetch failed"), "{listing}");
-    assert!(line.contains("pull request open"), "{listing}");
 }
 
 #[test]

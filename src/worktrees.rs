@@ -9,10 +9,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 
-use crate::gh::{PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
-use crate::landed::{self, Origin, PullRequestRule};
+use crate::landed::{self, PullRequests, Verdict};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
 use crate::safety;
 use crate::size;
@@ -20,27 +19,27 @@ use crate::worktree_removal::Refusal;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
 
-pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime, home: &Path) -> Plan {
+pub fn plan(
+    roots: &[PathBuf],
+    idle_period: Duration,
+    now: SystemTime,
+    home: &Path,
+    pull_requests: &mut dyn PullRequests,
+) -> Plan {
     let cutoff = now
         .checked_sub(idle_period)
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut plan = Plan::default();
-    let mut pull_request_rule = PullRequestRule::default();
+    let mut landed_rule = landed::Rule::new(pull_requests);
     for repo in find_repositories(roots, &mut plan) {
         match list(&repo) {
-            Ok(entries) => plan_repository(
-                &repo,
-                entries,
-                cutoff,
-                home,
-                &mut pull_request_rule,
-                &mut plan,
-            ),
+            Ok(entries) => {
+                plan_repository(&repo, entries, cutoff, home, &mut landed_rule, &mut plan);
+            }
             Err(error) => plan.failures.push(Failure { path: repo, error }),
         }
     }
-    plan.skipped_checks
-        .extend(pull_request_rule.skipped_checks());
+    plan.skipped_checks.extend(landed_rule.skipped_checks());
     plan
 }
 
@@ -209,7 +208,7 @@ fn plan_repository(
     entries: Vec<Entry>,
     cutoff: SystemTime,
     home: &Path,
-    pull_request_rule: &mut PullRequestRule,
+    landed_rule: &mut landed::Rule,
     plan: &mut Plan,
 ) {
     let idle: Vec<Idle> = entries
@@ -220,39 +219,26 @@ fn plan_repository(
     if idle.is_empty() {
         return;
     }
-    let (resolved_default, fetch) = match landed::fetched_default_branch(repo) {
-        Ok(Some(branch)) => (Some(branch.reference), branch.fetch),
-        Ok(None) => (None, Ok(())),
-        Err(error) => (None, Err(error)),
-    };
-    let default_branch = match fetch {
-        Ok(()) => resolved_default.clone().ok_or("default branch not found"),
-        Err(error) => {
-            plan.failures.push(Failure {
-                path: repo.to_owned(),
-                error,
-            });
-            Err("fetch failed")
-        }
-    };
-    let origin = landed::origin(repo).unwrap_or_else(|error| {
-        plan.failures.push(Failure {
+    let check = landed_rule.check(repo, idle.iter().map(|idle| &idle.identity));
+    plan.failures
+        .extend(check.failures.into_iter().map(|error| Failure {
             path: repo.to_owned(),
             error,
-        });
-        Origin::Missing
-    });
-    if let Some(reference) = resolved_default {
+        }));
+    if let Some(reference) = check.default_branch {
         plan.default_branches.insert(repo.to_owned(), reference);
     }
-    for Idle { identity, git_dir } in idle {
-        let (mut reasons, pull_request) = match review_reasons(
-            &identity,
-            &git_dir,
-            &default_branch,
-            &origin,
-            pull_request_rule,
-        ) {
+    for (Idle { identity, git_dir }, verdict) in idle.into_iter().zip(check.verdicts) {
+        let review = verdict.and_then(|mut verdict| {
+            if Refusal::HasChanges.applies(&identity.path, &git_dir)? {
+                verdict.reasons.push(Refusal::HasChanges.reason());
+            }
+            Ok(verdict)
+        });
+        let Verdict {
+            mut reasons,
+            pull_request,
+        } = match review {
             Ok(review) => review,
             Err(error) => {
                 plan.failures.push(Failure {
@@ -289,11 +275,8 @@ fn plan_repository(
             candidate: candidate(identity),
             reasons,
             pull_request,
-            default_branch: default_branch.clone().ok(),
-            github_repository: match &origin {
-                Origin::GitHub(repository) => Some(repository.clone()),
-                Origin::Missing | Origin::NotGitHub => None,
-            },
+            default_branch: check.compared_with.clone(),
+            github_repository: check.github_repository.clone(),
         });
     }
 }
@@ -354,47 +337,6 @@ fn plan_worktree_entry(
     }
 }
 
-fn review_reasons(
-    identity: &Identity,
-    git_dir: &Path,
-    default_branch: &Result<String, &'static str>,
-    origin: &Origin,
-    pull_request_rule: &mut PullRequestRule,
-) -> Result<(Vec<&'static str>, Option<PullRequest>)> {
-    let worktree = &identity.path;
-    let mut reasons = Vec::new();
-    let mut pull_request = None;
-    let in_default_branch = match (default_branch, &identity.head) {
-        (Ok(_), None) => {
-            reasons.push("no commits");
-            false
-        }
-        (Ok(reference), Some(head)) => landed::commit_is_in(worktree, head, reference)?,
-        (Err(reason), _) => {
-            reasons.push(*reason);
-            false
-        }
-    };
-    if identity.head.is_some() && !in_default_branch {
-        match pull_request_rule.pull_request(identity, origin)? {
-            None if default_branch.is_ok() => reasons.push("not in the default branch"),
-            None => {}
-            Some(found) => {
-                match found.state {
-                    State::Merged => reasons.clear(),
-                    State::Open => reasons.push("pull request open"),
-                    State::Closed => reasons.push("pull request closed without merging"),
-                }
-                pull_request = Some(found);
-            }
-        }
-    }
-    if Refusal::HasChanges.applies(worktree, git_dir)? {
-        reasons.push(Refusal::HasChanges.reason());
-    }
-    Ok((reasons, pull_request))
-}
-
 fn lock_reason(reason: &str) -> String {
     if reason.is_empty() {
         "locked".to_owned()
@@ -444,8 +386,11 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gh::State;
     use crate::removal::{self, Summary};
-    use crate::test_support::{Fixture, Reply, SUBMODULE, Script, commit, git, init_submodules};
+    use crate::test_support::{
+        Fixture, GitHub, Reply, SUBMODULE, Script, commit, git, init_submodules,
+    };
 
     fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
         let mut plan = Plan::default();
@@ -454,7 +399,7 @@ mod tests {
             entries,
             SystemTime::now() + Duration::from_secs(60),
             &fixture.home,
-            &mut PullRequestRule::default(),
+            &mut landed::Rule::new(&mut GitHub::default()),
             &mut plan,
         );
         plan
@@ -515,6 +460,44 @@ mod tests {
 
         assert!(plan.to_remove.is_empty(), "{plan}");
         assert_eq!(plan.reviews[0].reasons, ["has submodules"], "{plan}");
+    }
+
+    #[test]
+    fn lists_the_rule_reasons_before_changes() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        commit(&worktree, "work.txt", "work");
+        fs::write(worktree.join("notes.txt"), "new\n").unwrap();
+
+        let plan = fixture.plan();
+
+        assert_eq!(
+            plan.reviews[0].reasons,
+            ["not in the default branch", "has changes"],
+            "{plan}"
+        );
+    }
+
+    #[test]
+    fn shows_the_merged_pull_request_of_a_review_with_changes() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let worktree = fixture.worktree("feature");
+        commit(&worktree, "work.txt", "work");
+        fs::write(worktree.join("README.md"), "changed\n").unwrap();
+        let head = git(&worktree, &["rev-parse", "HEAD"]);
+        let mut github = GitHub::default().with("feature", State::Merged, head.trim());
+
+        let plan = fixture.plan_with(&mut github);
+
+        assert!(plan.to_remove.is_empty(), "{plan}");
+        let review = &plan.reviews[0];
+        assert_eq!(review.reasons, ["has changes"], "{plan}");
+        assert_eq!(
+            review.pull_request.as_ref().map(|found| found.url.as_str()),
+            Some("https://github.com/acme/app/pull/1")
+        );
+        assert_eq!(review.github_repository.as_deref(), Some("acme/app"));
     }
 
     fn entry(path: &str, head: Option<&str>, reference: Option<&[u8]>) -> Entry {
