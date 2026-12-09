@@ -3,12 +3,17 @@ use std::ffi::{OsStr, OsString};
 
 use anstyle::Style;
 
+use crate::style::Glyph;
+
 /// The variables that decide how balai styles a stream, read once at start.
 pub struct Env {
     no_color: Option<OsString>,
     clicolor_force: Option<OsString>,
     clicolor: Option<OsString>,
     term: Option<OsString>,
+    lc_all: Option<OsString>,
+    lc_ctype: Option<OsString>,
+    lang: Option<OsString>,
 }
 
 impl Env {
@@ -22,6 +27,9 @@ impl Env {
             clicolor_force: lookup("CLICOLOR_FORCE"),
             clicolor: lookup("CLICOLOR"),
             term: lookup("TERM"),
+            lc_all: lookup("LC_ALL"),
+            lc_ctype: lookup("LC_CTYPE"),
+            lang: lookup("LANG"),
         }
     }
 
@@ -31,15 +39,38 @@ impl Env {
             .as_deref()
             .is_some_and(|term| !term.is_empty() && term != "dumb")
     }
+
+    fn has_utf8_locale(&self) -> bool {
+        [&self.lc_all, &self.lc_ctype, &self.lang]
+            .into_iter()
+            .flatten()
+            .find(|value| !value.is_empty())
+            .is_some_and(|locale| {
+                let locale = locale.to_string_lossy().to_ascii_lowercase();
+                locale.contains("utf-8") || locale.contains("utf8")
+            })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decision {
     pub colour: bool,
+    pub unicode: bool,
 }
 
 impl Decision {
-    pub const PLAIN: Self = Self { colour: false };
+    pub const PLAIN: Self = Self {
+        colour: false,
+        unicode: false,
+    };
+
+    pub fn glyph(self, glyph: Glyph) -> &'static str {
+        if self.unicode {
+            glyph.unicode
+        } else {
+            glyph.ascii
+        }
+    }
 
     /// The role's style when colour is on, else no style at all.
     pub fn style(self, role: Style) -> Style {
@@ -47,7 +78,7 @@ impl Decision {
     }
 }
 
-/// The first rule that applies wins.
+/// For colour, the first rule that applies wins.
 pub fn decide(env: &Env, is_terminal: bool) -> Decision {
     let set = |value: &Option<OsString>| value.as_deref().is_some_and(|value| !value.is_empty());
     let is = |value: &Option<OsString>, text: &str| value.as_deref() == Some(OsStr::new(text));
@@ -60,7 +91,10 @@ pub fn decide(env: &Env, is_terminal: bool) -> Decision {
     } else {
         is_terminal
     };
-    Decision { colour }
+    Decision {
+        colour,
+        unicode: is_terminal && env.can_move_cursor() && env.has_utf8_locale(),
+    }
 }
 
 #[cfg(test)]
@@ -69,6 +103,10 @@ mod tests {
 
     const TERMINAL: bool = true;
     const PIPE: bool = false;
+    const COLOUR: Decision = Decision {
+        colour: true,
+        unicode: false,
+    };
 
     fn env(vars: &[(&str, &str)]) -> Env {
         Env::read(|name| {
@@ -80,6 +118,63 @@ mod tests {
 
     fn colour(vars: &[(&str, &str)], is_terminal: bool) -> bool {
         decide(&env(vars), is_terminal).colour
+    }
+
+    fn unicode(vars: &[(&str, &str)], is_terminal: bool) -> bool {
+        decide(&env(vars), is_terminal).unicode
+    }
+
+    const XTERM: (&str, &str) = ("TERM", "xterm-256color");
+
+    #[test]
+    fn a_utf8_locale_on_a_terminal_gets_unicode_glyphs() {
+        assert!(unicode(&[XTERM, ("LANG", "en_US.UTF-8")], TERMINAL));
+        assert!(unicode(&[XTERM, ("LC_CTYPE", "sv_SE.utf8")], TERMINAL));
+        assert!(unicode(&[XTERM, ("LC_ALL", "C.Utf-8")], TERMINAL));
+    }
+
+    #[test]
+    fn another_locale_or_none_gets_ascii_glyphs() {
+        assert!(!unicode(&[XTERM, ("LANG", "C")], TERMINAL));
+        assert!(!unicode(&[XTERM, ("LANG", "en_US.ISO8859-1")], TERMINAL));
+        assert!(!unicode(&[XTERM], TERMINAL));
+    }
+
+    #[test]
+    fn the_first_locale_variable_that_is_set_and_not_empty_decides() {
+        let c_overrides = [XTERM, ("LC_ALL", "C"), ("LANG", "en_US.UTF-8")];
+        let empty_is_skipped = [XTERM, ("LC_ALL", ""), ("LC_CTYPE", "en_US.UTF-8")];
+        let ctype_before_lang = [XTERM, ("LC_CTYPE", "C"), ("LANG", "en_US.UTF-8")];
+
+        assert!(!unicode(&c_overrides, TERMINAL));
+        assert!(unicode(&empty_is_skipped, TERMINAL));
+        assert!(!unicode(&ctype_before_lang, TERMINAL));
+    }
+
+    #[test]
+    fn a_dumb_or_unknown_terminal_gets_ascii_glyphs() {
+        assert!(!unicode(
+            &[("TERM", "dumb"), ("LANG", "en_US.UTF-8")],
+            TERMINAL
+        ));
+        assert!(!unicode(&[("TERM", ""), ("LANG", "en_US.UTF-8")], TERMINAL));
+        assert!(!unicode(&[("LANG", "en_US.UTF-8")], TERMINAL));
+    }
+
+    #[test]
+    fn a_stream_that_is_not_a_terminal_gets_ascii_glyphs_even_when_colour_is_forced() {
+        let forced = [XTERM, ("LANG", "en_US.UTF-8"), ("CLICOLOR_FORCE", "1")];
+
+        assert!(colour(&forced, PIPE));
+        assert!(!unicode(&forced, PIPE));
+    }
+
+    #[test]
+    fn no_color_keeps_unicode_glyphs() {
+        assert!(unicode(
+            &[XTERM, ("LANG", "en_US.UTF-8"), ("NO_COLOR", "1")],
+            TERMINAL
+        ));
     }
 
     #[test]
@@ -171,6 +266,6 @@ mod tests {
         let bold = Style::new().bold();
 
         assert_eq!(Decision::PLAIN.style(bold), Style::new());
-        assert_eq!(Decision { colour: true }.style(bold), bold);
+        assert_eq!(COLOUR.style(bold), bold);
     }
 }

@@ -6,24 +6,26 @@ use crate::term::{self, Decision, Env};
 /// Output that writes its styles only when the decision turns colour on.
 pub trait Render {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result;
+}
 
-    fn styled(&self, decision: Decision) -> Styled<'_, Self>
-    where
-        Self: Sized,
-    {
-        Styled {
-            value: self,
-            decision,
-        }
+impl Render for String {
+    fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
+        f.write_str(self)
     }
 }
 
-pub struct Styled<'a, T> {
+pub struct Styled<'a, T: ?Sized> {
     value: &'a T,
     decision: Decision,
 }
 
-impl<T: Render> fmt::Display for Styled<'_, T> {
+impl<'a, T: Render + ?Sized> Styled<'a, T> {
+    pub fn new(value: &'a T, decision: Decision) -> Self {
+        Self { value, decision }
+    }
+}
+
+impl<T: Render + ?Sized> fmt::Display for Styled<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.value.render(f, self.decision)
     }
@@ -82,16 +84,23 @@ impl<O: Write, E: Write> Screen<O, E> {
         Ok(&mut self.err)
     }
 
-    pub fn print(&mut self, value: &impl Render) -> io::Result<()> {
+    pub fn print(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
         let out = self.out()?;
         let decision = out.decision;
-        write!(out, "{}", value.styled(decision))
+        write!(out, "{}", Styled::new(value, decision))
+    }
+
+    pub fn show(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
+        let err = self.err()?;
+        let decision = err.decision;
+        write!(err, "{}", Styled::new(value, decision))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::STYLED;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -161,7 +170,7 @@ mod tests {
     fn print_renders_with_the_stdout_decision() {
         let log = Rc::default();
         let mut screen = screen(&log);
-        screen.out.decision = Decision { colour: true };
+        screen.out.decision = STYLED;
 
         screen.print(&Heading).unwrap();
         screen.err().unwrap();

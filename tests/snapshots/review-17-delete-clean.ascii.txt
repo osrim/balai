@@ -1,0 +1,12 @@
+
+Review 4 of 5: webapp (detached HEAD)
+  ~/.codex/worktrees/8c1e/webapp
+  Reason         not in the default branch
+  Last commit    Try the new checkout flow (2026-12-04)
+  Ahead of main  1 commit
+  ! Warning: 1 commit is in no branch
+? What should balai do with this worktree? Delete the worktree...
+  Deleting removes ~/.codex/worktrees/8c1e/webapp
+  and its 1 commit that is in no branch.
+? Delete it? yes
+  + deleted  webapp  (detached HEAD)  40.0 MB

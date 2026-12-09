@@ -1,5 +1,6 @@
 mod cli;
 mod config;
+mod display;
 mod gh;
 mod git;
 mod landed;
@@ -34,7 +35,7 @@ use plan::Plan;
 use prompt::{Choice, Interrupted, Launch, Prompt};
 use removal::Summary;
 use rustix::termios::{self, QueueSelector};
-use screen::Screen;
+use screen::{Render, Screen};
 use term::Decision;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -116,11 +117,12 @@ struct Terminal<'a> {
 }
 
 impl Prompt for Terminal<'_> {
-    fn show(&mut self, text: &str) {
-        self.screen
-            .err()
-            .and_then(|err| err.write_all(text.as_bytes()))
-            .expect("failed printing to stderr");
+    fn show(&mut self, value: &dyn Render) {
+        self.screen.show(value).expect("failed printing to stderr");
+    }
+
+    fn report(&mut self, value: &dyn Render) {
+        self.screen.print(value).expect("failed printing to stdout");
     }
 
     fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
@@ -214,9 +216,10 @@ fn frame_rows(lines: &[String], columns: u16) -> usize {
 }
 
 fn render_config(decision: Decision, escaped: &'static str) -> RenderConfig<'static> {
+    let fail_mark = decision.glyph(style::FAIL_MARK);
     let plain = RenderConfig::empty()
         .with_canceled_prompt_indicator(Styled::new(escaped))
-        .with_error_message(ErrorMessageRenderConfig::empty().with_prefix(Styled::new("x")));
+        .with_error_message(ErrorMessageRenderConfig::empty().with_prefix(Styled::new(fail_mark)));
     if !decision.colour {
         return plain;
     }
@@ -227,13 +230,15 @@ fn render_config(decision: Decision, escaped: &'static str) -> RenderConfig<'sta
         .with_highlighted_option_prefix(Styled::new(">").with_style_sheet(bold))
         .with_selected_option(Some(bold))
         .with_error_message(
-            ErrorMessageRenderConfig::empty().with_prefix(Styled::new("x").with_fg(Color::DarkRed)),
+            ErrorMessageRenderConfig::empty()
+                .with_prefix(Styled::new(fail_mark).with_fg(Color::DarkRed)),
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::STYLED;
 
     fn lines(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|&text| text.to_owned()).collect()
@@ -270,7 +275,7 @@ mod tests {
     #[test]
     fn colour_on_makes_answers_bold() {
         let bold = StyleSheet::new().with_attr(Attributes::BOLD);
-        let config = render_config(Decision { colour: true }, "Keep it");
+        let config = render_config(STYLED, "Keep it");
 
         assert_eq!(config.answer, bold);
         assert_eq!(
@@ -279,5 +284,14 @@ mod tests {
         );
         assert_eq!(config.prompt_prefix, Styled::new("?"));
         assert_eq!(config.answered_prompt_prefix, Styled::new("?"));
+    }
+
+    #[test]
+    fn the_error_mark_follows_the_glyph_decision() {
+        let ascii = render_config(Decision::PLAIN, "no").error_message.prefix;
+        let unicode = render_config(STYLED, "no").error_message.prefix;
+
+        assert_eq!(ascii.content, "x");
+        assert_eq!(unicode.content, "✗");
     }
 }

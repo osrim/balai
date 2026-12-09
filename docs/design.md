@@ -86,7 +86,11 @@ attached, so an unattended run never waits for input.
 - balai never forces the removal of a landed worktree. A landed worktree that
   has submodules becomes a review with the reason `has submodules`, because
   forcing its removal deletes commits that exist only in the submodule.
-  Deleting a review forces the removal.
+  Deleting a review asks a second question that names the folder and what is
+  lost. balai forces the removal only when that question named uncommitted
+  files or submodules. It keeps the worktree when its uncommitted files, their
+  contents, its submodules, or its commits in no branch changed after the
+  question.
 
 ### Implementation
 
@@ -131,10 +135,11 @@ For each idle linked worktree, balai does one of these:
   asks about each review. An unattended run keeps it.
 
 For a review, an interactive run shows the last commit, the commits ahead of
-the default branch, the commits that exist only in this branch, and the pull
-request state. It offers to delete the worktree, keep it, open the pull
-request or branch in the browser, or open the folder. Deleting a review keeps
-its local branch, so its commits stay recoverable.
+the default branch, the commits that exist only in this branch, the pull
+request state, and the uncommitted files. It offers to keep the worktree, open
+the pull request or branch in the browser, open the folder, or delete the
+worktree. Deleting a review keeps its local branch, so its commits stay
+recoverable.
 
 The landed check works like this:
 

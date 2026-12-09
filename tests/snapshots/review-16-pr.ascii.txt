@@ -1,0 +1,23 @@
+
+Review 2 of 5: balai fix/size-lower-bound
+  ~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54
+  Reason         pull request #67 open
+  Last commit    Bound the size walk (2026-12-08)
+  Ahead of main  2 commits
+  Pull request   #67 open, https://github.com/acme/balai/pull/67
+  ! Warning: 2 commits exist only in this worktree's branch
+? What should balai do with this worktree? Open the pull request
+  Opened https://github.com/acme/balai/pull/67
+? What should balai do with this worktree? Keep it
+
+Review 4 of 5: webapp (detached HEAD)
+  ~/.codex/worktrees/8c1e/webapp
+  Reason         not in the default branch
+  Last commit    Try the new checkout flow (2026-12-04)
+  Ahead of main  1 commit
+  ! Warning: 1 commit is in no branch
+? What should balai do with this worktree?
+> Keep it
+  Open the folder
+  Delete the worktree...
+up/down to move, enter to choose, esc to keep, ctrl-c to stop

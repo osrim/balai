@@ -8,7 +8,20 @@ use anyhow::Result;
 
 use crate::plan::Plan;
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
+use crate::screen::{Render, Styled};
+use crate::term::Decision;
 use crate::worktrees;
+
+/// Colour on and Unicode glyphs, as on a UTF-8 terminal.
+pub const STYLED: Decision = Decision {
+    colour: true,
+    unicode: true,
+};
+
+/// `value` rendered with colour on and Unicode glyphs.
+pub fn styled(value: &(impl Render + ?Sized)) -> String {
+    Styled::new(value, STYLED).to_string()
+}
 
 #[derive(Debug)]
 pub enum Reply {
@@ -25,6 +38,7 @@ pub struct Script {
     pub questions: Vec<String>,
     pub offered: Vec<Vec<Choice>>,
     pub shown: String,
+    pub reported: String,
 }
 
 impl Script {
@@ -41,8 +55,14 @@ impl Script {
 }
 
 impl Prompt for Script {
-    fn show(&mut self, text: &str) {
-        self.shown.push_str(text);
+    fn show(&mut self, value: &dyn Render) {
+        self.shown
+            .push_str(&Styled::new(value, Decision::PLAIN).to_string());
+    }
+
+    fn report(&mut self, value: &dyn Render) {
+        self.reported
+            .push_str(&Styled::new(value, Decision::PLAIN).to_string());
     }
 
     fn confirm(&mut self, question: &str) -> Result<bool> {
@@ -145,8 +165,8 @@ impl Fixture {
         )
     }
 
-    pub fn commit_submodule(&self) {
-        let library = self.home.with_file_name("library");
+    pub fn commit_submodule(&self, path: &str) {
+        let library = self.home.with_file_name(path.replace('/', "-"));
         fs::create_dir_all(&library).unwrap();
         git(&library, &["init", "-q", "-b", "main"]);
         commit(&library, "library.txt", "library");
@@ -159,10 +179,10 @@ impl Fixture {
                 "add",
                 "-q",
                 &text(&library),
-                SUBMODULE,
+                path,
             ],
         );
-        git(&self.repo, &["commit", "-q", "-m", "add library"]);
+        git(&self.repo, &["commit", "-q", "-m", &format!("add {path}")]);
     }
 
     pub fn has_branch(&self, name: &str) -> bool {

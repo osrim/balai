@@ -396,30 +396,44 @@ fn is_clean(worktree: &Path) -> Result<bool> {
 }
 
 /// Mirrors the check behind git refusing `worktree remove` without `--force`.
-fn has_submodules(worktree: &Path, git_dir: &Path) -> Result<bool> {
+pub fn has_submodules(worktree: &Path, git_dir: &Path) -> Result<bool> {
+    Ok(has_module_store(git_dir)?
+        || !initialized_submodules(worktree, &staged(worktree)?)?.is_empty())
+}
+
+/// Whether the worktree's git directory holds submodule repositories.
+pub fn has_module_store(git_dir: &Path) -> Result<bool> {
     match fs::metadata(git_dir.join("modules")) {
-        Ok(metadata) if metadata.is_dir() => return Ok(true),
-        Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
     }
-    let index = git::output(git::at(worktree).args(["ls-files", "--stage", "-z"]))?;
-    let gitlinks = index
+}
+
+/// Every index entry as its mode, object, stage and path.
+pub fn staged(worktree: &Path) -> Result<Vec<u8>> {
+    git::output(git::at(worktree).args(["ls-files", "--stage", "-z"]))
+}
+
+/// The submodules among the `staged` entries whose repository is checked out.
+pub fn initialized_submodules(worktree: &Path, staged: &[u8]) -> Result<Vec<PathBuf>> {
+    let gitlinks = staged
         .split(|byte| *byte == 0)
         .filter(|entry| entry.starts_with(b"160000 "))
         .filter_map(|entry| {
             let tab = entry.iter().position(|byte| *byte == b'\t')?;
-            Some(OsStr::from_bytes(&entry[tab + 1..]))
+            Some(worktree.join(OsStr::from_bytes(&entry[tab + 1..])))
         });
+    let mut initialized = Vec::new();
     for gitlink in gitlinks {
-        match fs::symlink_metadata(worktree.join(gitlink).join(".git")) {
-            Ok(_) => return Ok(true),
+        match fs::symlink_metadata(gitlink.join(".git")) {
+            Ok(_) => initialized.push(gitlink),
             Err(error)
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(false)
+    Ok(initialized)
 }
 
 fn lock_reason(reason: &str) -> String {
@@ -430,7 +444,7 @@ fn lock_reason(reason: &str) -> String {
     }
 }
 
-fn git_dir(worktree: &Path) -> Result<PathBuf> {
+pub fn git_dir(worktree: &Path) -> Result<PathBuf> {
     Ok(path_from_line(&git::output(
         git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
     )?))
@@ -471,12 +485,12 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Fixture, git, init_submodules};
+    use crate::test_support::{Fixture, SUBMODULE, git, init_submodules};
 
     #[test]
     fn reviews_a_landed_worktree_whose_submodule_was_deinitialized() {
         let fixture = Fixture::new();
-        fixture.commit_submodule();
+        fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
         init_submodules(&worktree);
         git(&worktree, &["submodule", "deinit", "-q", "--all"]);

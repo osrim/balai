@@ -3,8 +3,13 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::screen::Render;
+
 pub trait Prompt {
-    fn show(&mut self, text: &str);
+    /// Writes part of the conversation, such as a review card, next to the questions.
+    fn show(&mut self, value: &dyn Render);
+    /// Writes a line to the record of the run, such as what was deleted.
+    fn report(&mut self, value: &dyn Render);
     fn confirm(&mut self, question: &str) -> Result<bool>;
     fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice>;
 }
@@ -15,11 +20,11 @@ pub trait Launch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
-    Delete,
     Keep,
     OpenPullRequest,
     OpenBranch,
     OpenFolder,
+    Delete,
 }
 
 /// The person pressed Ctrl-C at a prompt.
@@ -44,11 +49,11 @@ impl Launch for System {
 impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Choice::Delete => "Delete the worktree (keeps the branch)",
             Choice::Keep => "Keep it",
-            Choice::OpenPullRequest => "Open the pull request in the browser",
-            Choice::OpenBranch => "Open the branch in the browser",
+            Choice::OpenPullRequest => "Open the pull request",
+            Choice::OpenBranch => "Open the branch",
             Choice::OpenFolder => "Open the folder",
+            Choice::Delete => "Delete the worktree...",
         })
     }
 }
