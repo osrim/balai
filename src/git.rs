@@ -4,6 +4,8 @@ use std::process::{Command, Output};
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::detached;
+
 pub fn at(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir);
@@ -32,8 +34,13 @@ pub fn query(command: &mut Command) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// Shares balai's process group, so Ctrl-C ends git and balai together; balai then reports
+/// neither the call nor what it was part of.
 fn run(command: &mut Command) -> Result<Output> {
-    command.output().context(NOT_RUNNING)
+    detached::halt_if_interrupted();
+    let output = command.output().context(NOT_RUNNING);
+    detached::halt_if_interrupted();
+    output
 }
 
 pub const NOT_RUNNING: &str = "can't run git. Is it installed?";
