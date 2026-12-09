@@ -9,7 +9,7 @@ use crate::fetch;
 use crate::gh::{self, PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
-use crate::plan::{Step, Unanswered};
+use crate::plan::{Call, Unanswered};
 use crate::progress::Progress;
 
 const REMOTE: &str = "origin";
@@ -103,7 +103,7 @@ impl<'a> Rule<'a> {
                     Some(NoAnswer {
                         host: Some(host),
                         deadline,
-                    }) => self.record_unanswered(Step::Fetch, host, *deadline, repo),
+                    }) => self.record_unanswered(Call::Fetch, host, *deadline, repo),
                     _ => failures.push(error),
                 }
                 Err("fetch failed")
@@ -280,20 +280,20 @@ impl<'a> Rule<'a> {
 
     fn stop_lookups(&mut self, no_answer: NoAnswer, repo: &Path) {
         let host = no_answer.host.as_deref().unwrap_or(gh::HOST);
-        self.record_unanswered(Step::PullRequestLookup, host, no_answer.deadline, repo);
+        self.record_unanswered(Call::PullRequestLookup, host, no_answer.deadline, repo);
         self.silent_lookups = Some(no_answer);
     }
 
-    fn record_unanswered(&mut self, step: Step, host: &str, deadline: Duration, repo: &Path) {
+    fn record_unanswered(&mut self, call: Call, host: &str, deadline: Duration, repo: &Path) {
         let found = self
             .unanswered
             .iter_mut()
-            .find(|entry| entry.step == step && entry.host == host);
+            .find(|entry| entry.call == call && entry.host == host);
         match found {
             Some(entry) if entry.repositories.iter().any(|known| known == repo) => {}
             Some(entry) => entry.repositories.push(repo.to_owned()),
             None => self.unanswered.push(Unanswered {
-                step,
+                call,
                 host: host.to_owned(),
                 deadline,
                 repositories: vec![repo.to_owned()],
@@ -1123,7 +1123,7 @@ mod tests {
         assert_eq!(
             unanswered,
             [Unanswered {
-                step: Step::PullRequestLookup,
+                call: Call::PullRequestLookup,
                 host: gh::HOST.to_owned(),
                 deadline: DEADLINE,
                 repositories: vec![fixture.repo.clone()],

@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 
 use crate::detached::{self, NoAnswer};
 use crate::landed::{Lookup, PullRequests};
@@ -84,10 +84,10 @@ impl PullRequests for Cli {
                     deadline: self.deadline,
                 })?;
             if !output.status.success() {
-                bail!(
-                    "gh failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                );
+                return Err(Failed {
+                    stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                }
+                .into());
             }
             String::from_utf8(output.stdout).context("gh's answer isn't UTF-8")
         })
@@ -106,6 +106,20 @@ impl Cli {
     }
 }
 
+/// A gh command that exited with an error, with what gh wrote to stderr.
+#[derive(Debug, Clone)]
+pub struct Failed {
+    pub stderr: String,
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "gh failed: {}", self.stderr)
+    }
+}
+
+impl std::error::Error for Failed {}
+
 /// One branch of a call, with the cursor of the page to start after.
 #[derive(Debug, PartialEq)]
 struct Request<'a> {
@@ -120,10 +134,12 @@ struct Page {
     next: Option<String>,
 }
 
+#[derive(Clone)]
 enum Progress {
     /// Needs a page, after this cursor when there is one.
     Pending(Option<String>),
     Done,
+    GhFailed(Failed),
     Failed(String),
     /// gh gave no answer, so no further call starts.
     Unanswered(NoAnswer),
@@ -187,7 +203,10 @@ fn look_up(
                         branch: branch.lookup.branch,
                         after: match &branch.progress {
                             Progress::Pending(after) => after.as_deref(),
-                            Progress::Done | Progress::Failed(_) | Progress::Unanswered(_) => None,
+                            Progress::Done
+                            | Progress::GhFailed(_)
+                            | Progress::Failed(_)
+                            | Progress::Unanswered(_) => None,
                         },
                     }
                 })
@@ -210,9 +229,12 @@ fn look_up(
                     break;
                 }
                 Err(error) => {
-                    let message = format!("{error:#}");
+                    let progress = match error.downcast::<Failed>() {
+                        Ok(failed) => Progress::GhFailed(failed),
+                        Err(error) => Progress::Failed(format!("{error:#}")),
+                    };
                     for index in batch {
-                        branches[index].progress = Progress::Failed(message.clone());
+                        branches[index].progress = progress.clone();
                     }
                 }
             },
@@ -221,6 +243,7 @@ fn look_up(
     branches
         .into_iter()
         .map(|branch| match branch.progress {
+            Progress::GhFailed(failed) => Err(failed.into()),
             Progress::Failed(message) => Err(anyhow!(message)),
             Progress::Unanswered(no_answer) => Err(no_answer.into()),
             Progress::Pending(_) | Progress::Done => Ok(branch.pull_requests),
@@ -327,6 +350,8 @@ fn parse_answer(answer: &str, aliases: usize) -> Result<Vec<Page>> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::bail;
+
     use super::*;
 
     const HEAD: &str = "1111111111111111111111111111111111111111";

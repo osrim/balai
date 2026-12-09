@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use console::measure_text_width;
+
 pub fn count(n: usize, noun: &str) -> String {
     plural(n, noun, &format!("{noun}s"))
 }
@@ -21,16 +23,22 @@ pub fn join_and(items: &[String]) -> String {
     }
 }
 
-/// Lines of at most `width` characters, broken at spaces; a longer word keeps a line to itself.
+/// Lines of at most `width` terminal columns, broken at spaces; a longer word keeps a line to itself.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrap_hanging(text, width, 0)
+}
+
+/// `wrap`, with every line after the first indented by `indent` spaces within the `width`.
+pub fn wrap_hanging(text: &str, width: usize, indent: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split(' ').filter(|word| !word.is_empty()) {
         match lines.last_mut() {
-            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+            Some(line) if measure_text_width(line) + 1 + measure_text_width(word) <= width => {
                 line.push(' ');
                 line.push_str(word);
             }
-            _ => lines.push(word.to_owned()),
+            None => lines.push(word.to_owned()),
+            Some(_) => lines.push(format!("{:indent$}{word}", "")),
         }
     }
     lines
@@ -125,6 +133,19 @@ mod tests {
         );
         assert_eq!(wrap("fits", 4), ["fits"]);
         assert!(wrap("", 10).is_empty());
+    }
+
+    #[test]
+    fn indents_every_line_after_the_first_within_the_width() {
+        assert_eq!(
+            wrap_hanging("one two three four", 10, 2),
+            ["one two", "  three", "  four"]
+        );
+    }
+
+    #[test]
+    fn wraps_wide_characters_by_terminal_columns() {
+        assert_eq!(wrap("修正 機能 ab", 9), ["修正 機能", "ab"]);
     }
 
     #[test]
