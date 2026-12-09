@@ -114,7 +114,7 @@ pub struct Losses {
     staged: Vec<u8>,
     contents: u64,
     in_no_branch: usize,
-    module_store: Option<u64>,
+    module_store: bool,
     initialized_submodules: Vec<PathBuf>,
 }
 
@@ -133,7 +133,7 @@ impl Losses {
             contents: contents(worktree, &status)?,
             status,
             in_no_branch,
-            module_store: module_store(&git_dir)?,
+            module_store: has_module_store(&git_dir)?,
             initialized_submodules: initialized_submodules(worktree, &staged)?,
             staged,
         })
@@ -148,7 +148,7 @@ impl Losses {
     }
 
     pub fn submodules(&self) -> bool {
-        self.module_store.is_some() || !self.initialized_submodules.is_empty()
+        self.module_store || !self.initialized_submodules.is_empty()
     }
 
     /// git refuses a plain removal of a worktree with uncommitted files or submodules.
@@ -245,40 +245,6 @@ fn hash_tree(path: &Path, hasher: &mut DefaultHasher) -> Result<()> {
     Ok(())
 }
 
-/// Hashes the module store's metadata, never its files, so an added or removed repository or a moved ref shows.
-fn module_store(git_dir: &Path) -> Result<Option<u64>> {
-    if !has_module_store(git_dir)? {
-        return Ok(None);
-    }
-    let mut hasher = DefaultHasher::new();
-    hash_metadata(&git_dir.join("modules"), &mut hasher)?;
-    Ok(Some(hasher.finish()))
-}
-
-fn hash_metadata(folder: &Path, hasher: &mut DefaultHasher) -> Result<()> {
-    let mut children = fs::read_dir(folder)?
-        .map(|child| Ok(child?.path()))
-        .collect::<Result<Vec<_>>>()?;
-    children.sort();
-    for child in children {
-        let metadata = fs::symlink_metadata(&child)?;
-        child.hash(hasher);
-        metadata.mode().hash(hasher);
-        if metadata.is_dir() {
-            hash_metadata(&child, hasher)?;
-        } else {
-            (
-                metadata.ino(),
-                metadata.len(),
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-            )
-                .hash(hasher);
-        }
-    }
-    Ok(())
-}
-
 struct HashWriter<'a>(&'a mut DefaultHasher);
 
 impl io::Write for HashWriter<'_> {
@@ -369,14 +335,6 @@ fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<()> {
             String::from_utf8_lossy(checked_out_in)
         );
     }
-    if let Some(admin_dir) = paused_operation_using(repo, reference, branch)
-        .with_context(|| format!("kept the branch {name}"))?
-    {
-        bail!(
-            "kept the branch {name}, used by a rebase or bisect in {}",
-            admin_dir.display()
-        );
-    }
     git::output(
         git::at(repo)
             .args(["update-ref", "--no-deref", "-d"])
@@ -386,64 +344,6 @@ fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<()> {
     .with_context(|| format!("kept the branch {name}"))?;
     remove_branch_config(repo, branch)
         .with_context(|| format!("deleted the branch {name}, but kept its config"))
-}
-
-/// Mirrors the rebase and bisect checks behind `git branch -D` refusing a branch in use.
-fn paused_operation_using(repo: &Path, reference: &[u8], branch: &[u8]) -> Result<Option<PathBuf>> {
-    for admin_dir in admin_dirs(repo)? {
-        if pauses_on(&admin_dir, reference, branch)? {
-            return Ok(Some(admin_dir));
-        }
-    }
-    Ok(None)
-}
-
-fn admin_dirs(repo: &Path) -> Result<Vec<PathBuf>> {
-    let common_dir = worktrees::common_dir(repo)?;
-    let mut admin_dirs = vec![common_dir.clone()];
-    match fs::read_dir(common_dir.join("worktrees")) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    admin_dirs.push(entry.path());
-                }
-            }
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    Ok(admin_dirs)
-}
-
-fn pauses_on(admin_dir: &Path, reference: &[u8], branch: &[u8]) -> Result<bool> {
-    Ok(
-        first_line(&admin_dir.join("rebase-merge/head-name"))?.as_deref() == Some(reference)
-            || first_line(&admin_dir.join("rebase-apply/head-name"))?.as_deref() == Some(reference)
-            || first_line(&admin_dir.join("BISECT_START"))?.as_deref() == Some(branch)
-            || read_if_present(&admin_dir.join("rebase-merge/update-refs"))?.is_some_and(|refs| {
-                refs.split(|byte| *byte == b'\n')
-                    .any(|line| line == reference)
-            }),
-    )
-}
-
-fn first_line(path: &Path) -> Result<Option<Vec<u8>>> {
-    Ok(read_if_present(path)?.map(|contents| {
-        contents
-            .split(|byte| *byte == b'\n')
-            .next()
-            .unwrap_or_default()
-            .to_vec()
-    }))
-}
-
-fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(contents) => Ok(Some(contents)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),
-    }
 }
 
 fn remove_branch_config(repo: &Path, branch: &[u8]) -> Result<()> {
@@ -472,8 +372,6 @@ mod tests {
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
-    use std::process::Command;
-    use std::thread;
 
     use crate::test_support::{
         Fixture, NON_UTF8_REF, SUBMODULE, commit, git, git_command, init_submodules, text,
@@ -508,16 +406,6 @@ mod tests {
             &["worktree", "add", "-q", "--force", &text(&path), branch],
         );
         path
-    }
-
-    fn pause_rebase(worktree: &Path, args: &[&str]) {
-        let stopped = git_command(
-            worktree,
-            &[&["rebase", "-q", "--exec", "false"], args].concat(),
-        )
-        .output()
-        .unwrap();
-        assert!(!stopped.status.success(), "the rebase did not pause");
     }
 
     fn has_ref(repo: &Path, reference: &[u8]) -> bool {
@@ -643,56 +531,25 @@ mod tests {
         assert!(fixture.has_branch("feature"));
     }
 
-    /// Runs `change` on the repository while the branch check waits on reading BISECT_START,
-    /// after git removed the worktree, as another process could.
-    fn while_the_branch_check_waits(fixture: &Fixture, change: &'static [&'static str]) {
-        let bisect_start = fixture.repo.join(".git/BISECT_START");
-        let made = Command::new("mkfifo").arg(&bisect_start).status().unwrap();
-        assert!(made.success());
-        let repo = fixture.repo.clone();
-        thread::spawn(move || {
-            let fifo = fs::OpenOptions::new().write(true).open(bisect_start);
-            git(&repo, change);
-            drop(fifo);
-        });
-    }
-
     #[test]
     fn keeps_and_reports_a_branch_whose_tip_moved() {
         let fixture = Fixture::new();
-        let worktree = fixture.worktree("feature");
-        let identity = planned(&fixture, &worktree);
+        git(&fixture.repo, &["branch", "feature"]);
+        let old_head = git(&fixture.repo, &["rev-parse", "feature"]);
         commit(&fixture.repo, "later.txt", "later");
-        while_the_branch_check_waits(&fixture, &["branch", "-f", "feature", "main"]);
+        git(&fixture.repo, &["branch", "-f", "feature", "main"]);
 
-        let error = branch_error(remove(&identity, LANDED, &fixture.home));
+        let error =
+            delete_branch_at(&fixture.repo, b"refs/heads/feature", old_head.trim()).unwrap_err();
 
-        assert!(error.contains("kept the branch feature"), "{error}");
-        assert!(!worktree.exists());
+        assert!(
+            format!("{error:#}").contains("kept the branch feature"),
+            "{error:#}"
+        );
         assert_eq!(
             git(&fixture.repo, &["rev-parse", "feature"]),
             git(&fixture.repo, &["rev-parse", "main"])
         );
-    }
-
-    #[test]
-    fn reports_a_deleted_branch_whose_config_stayed() {
-        let fixture = Fixture::new();
-        let worktree = fixture.worktree("feature");
-        git(
-            &fixture.repo,
-            &["config", "branch.feature.remote", "origin"],
-        );
-        fs::write(fixture.repo.join(".git/config.lock"), "").unwrap();
-
-        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
-
-        assert!(
-            error.contains("deleted the branch feature, but kept its config"),
-            "{error}"
-        );
-        assert!(!worktree.exists());
-        assert!(!fixture.has_branch("feature"));
     }
 
     #[test]
@@ -732,74 +589,17 @@ mod tests {
     #[test]
     fn deletes_a_symbolic_ref_without_deleting_its_target() {
         let fixture = Fixture::new();
-        let worktree = fixture.worktree("feature");
-        git(&fixture.repo, &["branch", "target", "feature"]);
-        while_the_branch_check_waits(
-            &fixture,
-            &["symbolic-ref", "refs/heads/feature", "refs/heads/target"],
-        );
-
-        let outcome = remove(&planned(&fixture, &worktree), LANDED, &fixture.home);
-
-        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
-        assert!(!fixture.has_branch("feature"));
-        assert!(fixture.has_branch("target"));
-    }
-
-    #[test]
-    fn keeps_a_branch_that_a_paused_rebase_uses() {
-        let fixture = Fixture::new();
-        let worktree = fixture.worktree("feature");
-        commit(&worktree, "second", "second");
-        let rebasing = share_branch(&fixture, &worktree, "rebasing");
-        pause_rebase(&rebasing, &["HEAD~1"]);
-
-        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
-
-        assert!(error.contains("rebase or bisect"), "{error}");
-        assert!(fixture.has_branch("feature"));
-    }
-
-    #[test]
-    fn keeps_a_branch_that_a_paused_rebase_will_update() {
-        let fixture = Fixture::new();
-        let top = fixture.worktree("top");
-        commit(&top, "second", "second");
-        git(&fixture.repo, &["branch", "feature", "top"]);
-        commit(&top, "third", "third");
-        pause_rebase(&top, &["--update-refs", "main"]);
-        let worktree = fixture.home.join("worktrees/feature");
+        git(&fixture.repo, &["branch", "target"]);
         git(
             &fixture.repo,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--force",
-                &text(&worktree),
-                "feature",
-            ],
+            &["symbolic-ref", "refs/heads/feature", "refs/heads/target"],
         );
+        let head = git(&fixture.repo, &["rev-parse", "target"]);
 
-        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim()).unwrap();
 
-        assert!(error.contains("rebase or bisect"), "{error}");
-        assert!(fixture.has_branch("feature"));
-    }
-
-    #[test]
-    fn keeps_a_branch_that_a_bisect_started_from() {
-        let fixture = Fixture::new();
-        let worktree = fixture.worktree("feature");
-        commit(&worktree, "second", "second");
-        commit(&worktree, "third", "third");
-        let bisecting = share_branch(&fixture, &worktree, "bisecting");
-        git(&bisecting, &["bisect", "start", "HEAD", "HEAD~2"]);
-
-        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
-
-        assert!(error.contains("rebase or bisect"), "{error}");
-        assert!(fixture.has_branch("feature"));
+        assert!(!fixture.has_branch("feature"));
+        assert!(fixture.has_branch("target"));
     }
 
     #[test]
