@@ -129,14 +129,19 @@ fn details(review: &Review) -> Result<String> {
         branch.unwrap_or("none (detached HEAD)")
     )?;
     writeln!(text, "  Reason: {}", review.reasons.join(", "))?;
-    writeln!(text, "  Last commit: {}", last_commit(worktree)?)?;
-    if let Some(default_branch) = &review.default_branch {
-        let ahead = commits(worktree, &[&format!("{default_branch}..HEAD")])?;
-        writeln!(
-            text,
-            "  Ahead of the default branch: {}",
-            count(ahead, "commit")
-        )?;
+    let unborn = candidate.is_unborn();
+    if unborn {
+        writeln!(text, "  Last commit: no commits")?;
+    } else {
+        writeln!(text, "  Last commit: {}", last_commit(worktree)?)?;
+        if let Some(default_branch) = &review.default_branch {
+            let ahead = commits(worktree, &[&format!("{default_branch}..HEAD")])?;
+            writeln!(
+                text,
+                "  Ahead of the default branch: {}",
+                count(ahead, "commit")
+            )?;
+        }
     }
     if let Some(pull_request) = &review.pull_request {
         writeln!(
@@ -145,7 +150,7 @@ fn details(review: &Review) -> Result<String> {
             pull_request.state, pull_request.url
         )?;
     }
-    if let Some(warning) = only_here_warning(worktree, branch)? {
+    if !unborn && let Some(warning) = only_here_warning(worktree, branch)? {
         writeln!(text, "  Warning: {warning}")?;
     }
     Ok(text)
@@ -325,6 +330,91 @@ mod tests {
             shown.contains("Warning: 1 commit is in no branch"),
             "{shown}"
         );
+    }
+
+    fn unborn_worktree(fixture: &Fixture) -> std::path::PathBuf {
+        let worktree = fixture.worktree("starter");
+        git(&worktree, &["switch", "-q", "--orphan", "empty"]);
+        worktree
+    }
+
+    #[test]
+    fn asks_about_an_unborn_worktree_and_keep_leaves_it() {
+        let fixture = Fixture::new();
+        let worktree = unborn_worktree(&fixture);
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        let (summary, _) = run(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert_eq!(script.questions, [QUESTION], "{summary}");
+        assert_eq!(
+            script.offered[0],
+            [Choice::Delete, Choice::Keep, Choice::OpenFolder]
+        );
+        assert!(shown.contains("Branch: empty"), "{shown}");
+        assert!(shown.contains("Reason: no commits\n"), "{shown}");
+        assert!(shown.contains("Last commit: no commits"), "{shown}");
+        assert!(!shown.contains("Ahead of"), "{shown}");
+        assert!(!shown.contains("Warning"), "{shown}");
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(worktree.exists());
+    }
+
+    #[test]
+    fn delete_removes_an_unborn_worktree_with_changes() {
+        let fixture = Fixture::new();
+        let worktree = unborn_worktree(&fixture);
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+
+        let (summary, _) = run(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(shown.contains("Reason: no commits, has changes"), "{shown}");
+        assert!(shown.contains("Last commit: no commits"), "{shown}");
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(summary.removed, 1, "{summary}");
+        assert!(!worktree.exists());
+        assert!(fixture.has_branch("starter"));
+    }
+
+    #[test]
+    fn delete_keeps_an_unborn_worktree_that_got_its_first_commit_while_asked() {
+        let fixture = Fixture::new();
+        let worktree = unborn_worktree(&fixture);
+        let plan = fixture.plan();
+        let mut script =
+            Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
+        let mut first_commit = OnLaunch(|| commit(&worktree, "first.txt", "first commit"));
+
+        let summary =
+            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut first_commit)
+                .unwrap();
+
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("empty"));
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("HEAD moved"), "{failure}");
+    }
+
+    #[test]
+    fn delete_keeps_an_unborn_worktree_switched_to_another_unborn_branch() {
+        let fixture = Fixture::new();
+        let worktree = unborn_worktree(&fixture);
+        let plan = fixture.plan();
+        git(&worktree, &["switch", "-q", "--orphan", "other"]);
+        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+
+        let (summary, _) = run(&fixture, &plan, &mut script);
+
+        assert!(worktree.exists());
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("branch changed"), "{failure}");
     }
 
     #[test]
