@@ -200,6 +200,23 @@ fn init_repo_on(path: &Path, branch: &str) {
     run(&mut git(path, &["commit", "-q", "-m", "first"]));
 }
 
+fn submodule(dir: &Path, args: &[&str]) -> Command {
+    let mut command = git(dir, &["-c", "protocol.file.allow=always", "submodule"]);
+    command.args(args);
+    command
+}
+
+fn add_submodule(repo: &Path, url: &Path, path: &str) {
+    run(submodule(repo, &["add", "-q"]).arg(url).arg(path));
+}
+
+fn init_submodule(worktree: &Path, path: &str) {
+    run(&mut submodule(
+        worktree,
+        &["update", "--init", "-q", "--", path],
+    ));
+}
+
 fn commit(dir: &Path, name: &str) {
     fs::write(dir.join(name), "work\n").expect("work file");
     run(&mut git(dir, &["add", "."]));
@@ -299,12 +316,7 @@ fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
     let library = fixture.root.join("library");
     init_repo(&library);
     let submodule = "vendor/shared library";
-    run(git(
-        &repo,
-        &["-c", "protocol.file.allow=always", "submodule", "add", "-q"],
-    )
-    .arg(&library)
-    .arg(submodule));
+    add_submodule(&repo, &library, submodule);
     let embedded = "embedded";
     run(git(&repo, &["clone", "-q"]).arg(&library).arg(embedded));
     run(&mut git(&repo, &["add", embedded]));
@@ -312,19 +324,7 @@ fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
 
     let uninitialized = fixture.worktree(&repo, "uninitialized");
     let initialized = fixture.worktree(&repo, "initialized");
-    run(&mut git(
-        &initialized,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "update",
-            "--init",
-            "-q",
-            "--",
-            submodule,
-        ],
-    ));
+    init_submodule(&initialized, submodule);
     let populated = fixture.worktree(&repo, "populated");
     run(git(&populated, &["clone", "-q"])
         .arg(&library)
@@ -661,26 +661,11 @@ fn reviews_a_landed_worktree_with_a_dirty_submodule_despite_ignore_config() {
     let vendor = fixture.root.join("upstream/vendor");
     init_repo(&vendor);
     let repo = fixture.repo("app");
-    run(git(
-        &repo,
-        &["-c", "protocol.file.allow=always", "submodule", "add", "-q"],
-    )
-    .arg(&vendor)
-    .arg("vendor"));
+    add_submodule(&repo, &vendor, "vendor");
     run(&mut git(&repo, &["commit", "-q", "-m", "add vendor"]));
     run(&mut git(&repo, &["config", "diff.ignoreSubmodules", "all"]));
     let worktree = fixture.worktree(&repo, "feature");
-    run(&mut git(
-        &worktree,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "update",
-            "-q",
-            "--init",
-        ],
-    ));
+    init_submodule(&worktree, "vendor");
     fs::write(worktree.join("vendor/README.md"), "changed\n").expect("change submodule");
     age_worktree(&worktree);
     age(&worktree.join("vendor"));
