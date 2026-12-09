@@ -105,11 +105,7 @@ impl Removals {
             let identity = &candidate.identity;
             let branch = identity.lossy_branch();
             Row {
-                repository: display::escaped(&display::repository(
-                    &identity.repo,
-                    &repositories,
-                    home,
-                )),
+                repository: display::repository(&identity.repo, &repositories, home),
                 branch: display::escaped(display::branch(branch.as_deref())),
                 size: candidate.size,
             }
@@ -288,11 +284,7 @@ impl Render for Report<'_> {
             );
             let item = |branch: &DeletedBranch| {
                 let repository = display::repository(&branch.repo, self.repositories, self.home);
-                format!(
-                    "{} {}",
-                    display::escaped(&repository),
-                    display::escaped(&branch.name)
-                )
+                format!("{repository} {}", display::escaped(&branch.name))
             };
             let items: Vec<String> = others
                 .iter()

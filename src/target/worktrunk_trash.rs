@@ -77,9 +77,7 @@ impl<'a> WorktrunkTrash<'a> {
         let repositories: Vec<&Path> = self.entries.iter().map(|entry| &*entry.repo).collect();
         self.entries
             .iter()
-            .map(|entry| {
-                display::escaped(&display::repository(&entry.repo, &repositories, self.home))
-            })
+            .map(|entry| display::repository(&entry.repo, &repositories, self.home))
             .collect()
     }
 

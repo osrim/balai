@@ -879,8 +879,7 @@ impl Failure {
 
 impl Failed<'_> {
     fn subject(&self, step: &Step) -> String {
-        let repository =
-            |repo| display::escaped(&display::repository(repo, self.repositories, self.home));
+        let repository = |repo| display::repository(repo, self.repositories, self.home);
         match step {
             Step::Root(path) | Step::Path(path) => display::folder(path, self.home),
             Step::Repository(repo) | Step::Fetch(repo) => repository(repo),
@@ -917,16 +916,12 @@ impl Listing<'_> {
         scope
             .selected
             .iter()
-            .map(|repo| display::escaped(&display::repository(repo, &shown, self.home)))
+            .map(|repo| display::repository(repo, &shown, self.home))
             .collect()
     }
 
     fn repository(&self, repo: &Path) -> String {
-        display::escaped(&display::repository(
-            repo,
-            &self.plan.repositories(),
-            self.home,
-        ))
+        display::repository(repo, &self.plan.repositories(), self.home)
     }
 
     fn write_title(
