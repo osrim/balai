@@ -579,6 +579,30 @@ fn fetches_the_default_branch_before_the_check() {
 }
 
 #[test]
+fn fetches_the_default_branch_when_the_fetch_refspec_tracks_another_branch() {
+    let fixture = Fixture::new();
+    let (upstream, repo) = fixture.cloned_repo("app", "main");
+    run(&mut git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/other:refs/remotes/origin/other",
+        ],
+    ));
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    run(&mut git(
+        &upstream,
+        &["commit", "-q", "--amend", "-m", "rewritten"],
+    ));
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("not in the default branch"), "{listing}");
+}
+
+#[test]
 fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
     let fixture = Fixture::new();
     let (upstream, repo) = fixture.cloned_repo("app", "main");
