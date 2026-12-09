@@ -104,7 +104,7 @@ fn common_dir_within(dir: &Path, root: &Path) -> Result<PathBuf> {
     read_common_dir(git::at(dir).env("GIT_CEILING_DIRECTORIES", root))
 }
 
-pub fn common_dir(repo: &Path) -> Result<PathBuf> {
+fn common_dir(repo: &Path) -> Result<PathBuf> {
     read_common_dir(&mut git::at(repo))
 }
 

@@ -472,7 +472,6 @@ mod tests {
         Fixture, Launched, Reply, STYLED, SUBMODULE, Script, assert_snapshot, commit, git,
         init_submodules, strip, text, worktree_on_non_utf8_branch,
     };
-    use crate::worktrees;
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
 
