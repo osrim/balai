@@ -111,7 +111,7 @@ impl Prompt for Terminal<'_> {
     }
 
     fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
-        self.screen.hand_over_to_prompt()?;
+        self.screen.err()?;
         let answer = dialoguer::Confirm::new()
             .with_prompt(question)
             .default(false)
@@ -120,7 +120,7 @@ impl Prompt for Terminal<'_> {
     }
 
     fn choose(&mut self, question: &str, choices: &[Choice]) -> anyhow::Result<Choice> {
-        self.screen.hand_over_to_prompt()?;
+        self.screen.err()?;
         let keep = choices
             .iter()
             .position(|choice| *choice == Choice::Keep)
