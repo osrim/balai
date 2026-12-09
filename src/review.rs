@@ -491,6 +491,7 @@ mod tests {
         Fixture, Launched, Reply, STYLED, SUBMODULE, Script, assert_snapshot, commit, git,
         init_submodules, strip, text, worktree_on_non_utf8_branch,
     };
+    use crate::worktrees;
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
 
@@ -1397,6 +1398,87 @@ uncommitted file. The branch is kept.\n"
         let summary = run(&fixture, &plan, &mut prompt);
 
         assert!(second.join(".git").exists(), "{summary}");
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_review_whose_module_store_gained_a_repository_after_yes_was_asked() {
+        const SECOND: &str = "vendor/second";
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        fixture.commit_submodule(SECOND);
+        let worktree = fixture.worktree("feature");
+        git(
+            &worktree,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+                "-q",
+                "--",
+                SUBMODULE,
+            ],
+        );
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let second = worktree.join(SECOND);
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || {
+                init_submodules(&worktree);
+                git(&second, &["switch", "-q", "-c", "local"]);
+                commit(&second, "local.txt", "local only");
+                git(&second, &["switch", "-q", "--detach", "HEAD~1"]);
+                git(&worktree, &["submodule", "deinit", "-q", "--", SECOND]);
+            },
+        };
+
+        let retained = worktrees::git_dir(&worktree)
+            .unwrap()
+            .join("modules")
+            .join(SECOND);
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert_eq!(
+            git(&retained, &["log", "-1", "--format=%s", "local"]),
+            "local only\n",
+            "{summary}"
+        );
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_review_whose_named_submodule_moved_a_ref_after_yes_was_asked() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        let worktree = fixture.worktree("feature");
+        init_submodules(&worktree);
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let submodule = worktree.join(SUBMODULE);
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || {
+                git(&submodule, &["switch", "-q", "-c", "local"]);
+                commit(&submodule, "local.txt", "local only");
+                git(&submodule, &["switch", "-q", "--detach", "HEAD~1"]);
+            },
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert!(submodule.join(".git").exists(), "{summary}");
         assert_eq!(summary.removed, 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
