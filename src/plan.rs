@@ -640,16 +640,19 @@ impl Unanswered {
                 let Some(first) = self.repositories.first() else {
                     return "check your network, then run balai again".to_owned();
                 };
-                let branch = default_branches.get(first).map_or("", |reference| {
-                    reference
-                        .strip_prefix("refs/remotes/origin/")
-                        .unwrap_or(reference)
-                });
-                let fetch = format!(
-                    "git -C {} fetch origin {branch}",
-                    display::folder(first, home)
-                );
-                format!("check your network, or run {}", fetch.trim_end())
+                let branch = default_branches
+                    .get(first)
+                    .map(|reference| {
+                        let name = reference
+                            .strip_prefix("refs/remotes/origin/")
+                            .unwrap_or(reference);
+                        format!(" {}", display::shell_word(name))
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "check your network, or run git -C {} fetch origin{branch}",
+                    display::shell_folder(first, home)
+                )
             }
             Call::PullRequestLookup => {
                 "run gh pr list in one of them, then run balai again".to_owned()
@@ -1332,6 +1335,23 @@ x pull request lookup: gh got no answer from github.com within 30 s\n    \
 1 repository not looked up: infra\n    \
 hint: run gh pr list in one of them, then run balai again\n"
             )
+        );
+    }
+
+    #[test]
+    fn the_fetch_hint_quotes_a_folder_with_a_space() {
+        let app = PathBuf::from("/Users/dev/team projects/app");
+        let unanswered = Unanswered {
+            call: Call::Fetch,
+            host: "github.com".to_owned(),
+            deadline: Duration::from_secs(30),
+            repositories: vec![app.clone()],
+        };
+        let default_branches = BTreeMap::from([(app, "refs/remotes/origin/main".to_owned())]);
+
+        assert_eq!(
+            unanswered.hint(Path::new("/Users/dev"), &default_branches),
+            "check your network, or run git -C ~/'team projects/app' fetch origin main"
         );
     }
 
