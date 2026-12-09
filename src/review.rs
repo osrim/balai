@@ -379,11 +379,12 @@ impl Render for Card {
         }
         let label_width = details
             .iter()
-            .map(|(label, _)| label.chars().count() + 2)
+            .map(|(label, _)| measure_text_width(label) + 2)
             .max()
             .unwrap_or_default();
         for (label, value) in &details {
-            let lead = format!("  {label:<label_width$}");
+            let padding = label_width - measure_text_width(label);
+            let lead = format!("  {label}{:padding$}", "");
             in_column(f, &lead, 2 + label_width, value, self.width)?;
         }
         file_rows(f, &" ".repeat(2 + label_width + 2), self.uncommitted.iter())?;
@@ -859,6 +860,23 @@ mod tests {
             );
             assert!(
                 shown.lines().all(|line| line.chars().count() <= 48),
+                "{shown}"
+            );
+        }
+
+        #[test]
+        fn the_card_lines_up_values_after_a_wide_default_branch_name() {
+            let mut card = size_lower_bound();
+            card.ahead = Some(("主要開発".to_owned(), 2));
+
+            let shown = Styled::new(&card, Decision::PLAIN).to_string();
+
+            assert!(
+                shown.contains("\n  Ahead of 主要開発  2 commits\n"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains("\n  Pull request       #67 open,"),
                 "{shown}"
             );
         }
