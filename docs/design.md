@@ -53,12 +53,11 @@ attached, so an unattended run never waits for input.
 - balai runs the git calls that act on a whole repository, such as the fetch,
   `git worktree list`, `git worktree prune`, and `git worktree remove`, from
   its main checkout, which it resolves through git's common directory.
-- When a repository's main checkout or bare repository is under a root, balai
-  looks at all of its linked worktrees, wherever they are. When it is outside
-  every root, balai looks only at the linked worktrees under a root after
-  resolving symlinks, never runs `git worktree prune` for it, and lists its
-  stale records under the roots, and each linked worktree whose folder it can't
-  resolve, as skipped.
+- balai resolves symlinks before comparing paths to the configured roots.
+  A main checkout or bare repository under a root brings all its linked
+  worktrees into scope. Otherwise balai considers only linked worktrees under
+  a root, reports unresolvable paths and in-root stale records under Skipped,
+  and skips pruning for that repository.
 - Each root starts with `/` or `~/`, or is `~` alone. When a root has any
   other form, such as `projects` or `~other/projects`, balai stops with an
   error that names the root and the config file, and exits with code 1. It
@@ -94,9 +93,8 @@ attached, so an unattended run never waits for input.
   - `1`: a step failed, such as a failed fetch, a fetch or `gh` call that
     didn't answer in time, or a removal that balai refused. balai also exits
     with 1 when it stops before the plan on a setup error: no config, a
-    config it can't read or parse, no `roots`, a root that isn't `~` and
-    doesn't start with `/` or `~/`, or, outside a dry run, another run that
-    holds the lock or no terminal that can move the cursor.
+    config it can't read or parse, no `roots`, or an invalid root. Outside a
+    dry run, a held lock or no terminal that can move the cursor also gives 1.
   - `2`: the arguments are wrong.
   - `130`: in an interactive run, you pressed Ctrl-C at a question. balai
     prints the summary so far, ends it with `Stopped.`, and removes nothing
@@ -176,8 +174,7 @@ For each idle linked worktree, balai does one of these:
 - **Skips it** when it's locked.
 - **Makes it a review** in every other case. Examples are an open pull
   request, a pull request closed without merging, no pull request, a landed
-  worktree with changes or submodules, and a failed fetch when HEAD isn't the
-  exact commit of a merged pull request. An interactive run asks about each
+  worktree with changes or submodules. An interactive run asks about each
   review. An unattended run keeps it.
 
 For a review, an interactive run shows the last commit, the commits ahead of
@@ -195,9 +192,8 @@ The landed check works like this:
   fetches only when you turn that on in setup, because SSH agents that ask for
   approval could prompt with nobody present. See
   [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
-- After a failed fetch, balai doesn't compare with the default branch, so a
-  worktree has landed only when its HEAD is the exact commit of a merged pull
-  request. The repository's other worktrees become reviews.
+- After a failed fetch, balai skips the default-branch comparison. Only
+  an exact HEAD match to a merged pull request can establish landing.
 - balai fetches the first repository alone, then up to 8 at once.
 - Each fetch passes `--no-auto-maintenance`, so git starts no background
   maintenance, `--no-write-fetch-head`, so git leaves `FETCH_HEAD` as it was,
