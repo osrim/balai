@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::panic;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -16,7 +18,7 @@ const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
 const GITHUB_HOSTS: [&str; 2] = [gh::HOST, "ssh.github.com"];
 
-pub trait PullRequests {
+pub trait PullRequests: Send {
     /// Why pull requests can't be looked up in this run, or `None`.
     fn unavailable_reason(&mut self) -> Option<gh::Unavailable>;
 
@@ -113,6 +115,26 @@ impl<'a> Rule<'a> {
                 Origin::Missing | Origin::NotGitHub => None,
             },
             failures,
+        }
+    }
+
+    /// Runs `work` while another thread asks whether pull requests are available, so the answer
+    /// is ready before the first lookup. When no thread starts, the first lookup asks.
+    pub fn ask_availability_during(&mut self, work: impl FnOnce()) {
+        let pull_requests = &mut *self.pull_requests;
+        let answer = thread::scope(|scope| {
+            let asking = thread::Builder::new()
+                .spawn_scoped(scope, move || pull_requests.unavailable_reason())
+                .ok();
+            work();
+            asking.map(|asking| {
+                asking
+                    .join()
+                    .unwrap_or_else(|panic| panic::resume_unwind(panic))
+            })
+        });
+        if answer.is_some() {
+            self.unavailable = answer;
         }
     }
 
@@ -438,6 +460,21 @@ pub struct Resolution {
 }
 
 impl Resolution {
+    /// Whether `origin` is on GitHub, so the repository's worktrees may need a pull request lookup.
+    pub fn has_github_origin(&self) -> bool {
+        matches!(&self.origin_url, Ok(Some(url)) if github_repository(url).is_some())
+    }
+
+    pub fn fetches_from_origin(&self) -> bool {
+        matches!(
+            self.default_branch,
+            Ok(Some(DefaultBranch {
+                source: Source::Origin { .. },
+                ..
+            }))
+        )
+    }
+
     pub fn default_branch_to_fetch(&mut self) -> Option<&mut DefaultBranch> {
         self.default_branch.as_mut().ok()?.as_mut()
     }

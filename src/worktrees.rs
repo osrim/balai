@@ -90,14 +90,28 @@ fn plan_listings(
         repositories.iter_mut().collect(),
         Repository::resolve_default_branch,
     );
-    landed::fetch_default_branches(
+    let resolutions = || {
         repositories
-            .iter_mut()
-            .filter_map(Repository::default_branch_to_fetch),
-        deadline,
-        progress,
-    );
+            .iter()
+            .filter_map(|repository| repository.default_branch.as_ref())
+    };
+    let asks_during_fetch = resolutions().any(Resolution::fetches_from_origin)
+        && resolutions().any(Resolution::has_github_origin);
     let mut landed_rule = landed::Rule::new(pull_requests);
+    let mut fetch = || {
+        landed::fetch_default_branches(
+            repositories
+                .iter_mut()
+                .filter_map(Repository::default_branch_to_fetch),
+            deadline,
+            progress,
+        );
+    };
+    if asks_during_fetch {
+        landed_rule.ask_availability_during(fetch);
+    } else {
+        fetch();
+    }
     let checked = check_landing(repositories, &mut landed_rule, progress);
     add_to_plan(checked, home, plan);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
@@ -857,8 +871,10 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex};
 
-    use crate::gh::State;
+    use crate::gh::{self, State};
     use crate::progress::{self, Silent};
     use crate::removal::{self, Summary};
     use crate::test_support::{
@@ -1084,6 +1100,123 @@ mod tests {
                 .any(|event| event.starts_with(progress::LOOKING_UP)),
             "{events:?}"
         );
+    }
+
+    /// One log for the fetch and the gh calls. The fetch ends only once gh was asked whether pull
+    /// requests are available, or after `WAIT`; gh is asked once the fetch started, and answers
+    /// once it ended.
+    #[derive(Default)]
+    struct Timeline {
+        events: Mutex<Vec<&'static str>>,
+        changed: Condvar,
+        fetching: AtomicBool,
+    }
+
+    impl Timeline {
+        const WAIT: Duration = Duration::from_secs(2);
+
+        fn record(&self, event: &'static str) {
+            self.events.lock().unwrap().push(event);
+            self.changed.notify_all();
+        }
+
+        fn wait_for(&self, event: &'static str) {
+            let events = self.events.lock().unwrap();
+            drop(
+                self.changed
+                    .wait_timeout_while(events, Self::WAIT, |events| !events.contains(&event))
+                    .unwrap(),
+            );
+        }
+
+        fn events(&self) -> Vec<&'static str> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl Progress for Timeline {
+        fn phase(&self, phase: Phase) {
+            if let Phase::Counted { activity, .. } = phase {
+                self.fetching
+                    .store(activity == progress::FETCHING, Ordering::SeqCst);
+                self.record(activity);
+            }
+        }
+
+        fn started(&self, _: usize) {}
+
+        fn finished(&self, _: usize) {
+            if self.fetching.load(Ordering::SeqCst) {
+                self.wait_for("asked");
+                self.record("fetch ended");
+            }
+        }
+    }
+
+    impl PullRequests for &Timeline {
+        fn unavailable_reason(&mut self) -> Option<gh::Unavailable> {
+            self.wait_for(progress::FETCHING);
+            self.record("asked");
+            self.wait_for("fetch ended");
+            self.record("answered");
+            None
+        }
+
+        fn pull_requests(
+            &mut self,
+            _: &str,
+            lookups: &[landed::Lookup],
+        ) -> Vec<Result<Vec<gh::PullRequest>>> {
+            self.record("lookup");
+            lookups.iter().map(|_| Ok(Vec::new())).collect()
+        }
+    }
+
+    #[test]
+    fn asks_whether_pull_requests_are_available_while_the_fetch_runs_and_answers_before_a_lookup() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let timeline = Timeline::default();
+
+        plan(
+            &[fixture.home.join("projects")],
+            &[],
+            SystemTime::now() + Duration::from_secs(60),
+            &fixture.home,
+            DEADLINE,
+            &mut &timeline,
+            &timeline,
+        )
+        .expect("no --repo value to miss");
+
+        assert_eq!(
+            timeline.events(),
+            [
+                progress::CHECKING,
+                progress::FETCHING,
+                "asked",
+                "fetch ended",
+                "answered",
+                progress::LOOKING_UP,
+                "lookup",
+                progress::MEASURING,
+            ]
+        );
+    }
+
+    #[test]
+    fn asks_gh_nothing_when_no_repository_with_an_idle_worktree_has_a_github_origin() {
+        let fixture = Fixture::cloned("main");
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let mut github = GitHub::default();
+
+        let plan = fixture.plan_with(&mut github);
+
+        assert_eq!(plan.reviews.len(), 1, "{plan}");
+        assert_eq!((github.probes, github.calls.len()), (0, 0));
     }
 
     fn sorted(mut events: Vec<String>) -> Vec<String> {
