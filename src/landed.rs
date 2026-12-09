@@ -10,6 +10,7 @@ use crate::gh::{self, PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
 use crate::plan::{Step, Unanswered};
+use crate::progress::Progress;
 
 const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
@@ -366,6 +367,10 @@ impl Resolution {
     pub fn default_branch_to_fetch(&mut self) -> Option<&mut DefaultBranch> {
         self.default_branch.as_mut().ok()?.as_mut()
     }
+
+    pub fn has_github_origin(&self) -> bool {
+        matches!(&self.origin_url, Ok(Some(url)) if github_repository(url).is_some())
+    }
 }
 
 /// Resolves the branch the repository's worktrees are compared with, without fetching it.
@@ -422,6 +427,7 @@ fn default_branch(
 pub fn fetch_default_branches<'b>(
     branches: impl IntoIterator<Item = &'b mut DefaultBranch>,
     deadline: Duration,
+    progress: &dyn Progress,
 ) {
     let (fetches, results): (Vec<fetch::Fetch>, Vec<&mut Option<Result<()>>>) = branches
         .into_iter()
@@ -443,7 +449,10 @@ pub fn fetch_default_branches<'b>(
             }
         })
         .unzip();
-    for (slot, fetched) in results.into_iter().zip(fetch::run_all(&fetches, deadline)) {
+    for (slot, fetched) in results
+        .into_iter()
+        .zip(fetch::run_all(&fetches, deadline, progress))
+    {
         *slot = fetched;
     }
 }
@@ -548,11 +557,12 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::progress::Silent;
     use crate::test_support::{DEADLINE, Fixture, GitHub, REPOSITORY, commit, git, text};
 
     fn fetched(repo: &Path) -> Resolution {
         let mut resolution = resolve_default_branch(repo);
-        fetch_default_branches(resolution.default_branch_to_fetch(), DEADLINE);
+        fetch_default_branches(resolution.default_branch_to_fetch(), DEADLINE, &Silent);
         resolution
     }
 
@@ -828,7 +838,7 @@ mod tests {
             })
             .collect();
 
-        fetch_default_branches(&mut branches, DEADLINE);
+        fetch_default_branches(&mut branches, DEADLINE, &Silent);
 
         let outcomes: Vec<(String, Option<String>)> = branches
             .into_iter()

@@ -13,6 +13,7 @@ use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
 use crate::landed::{Lookup, PullRequests};
 use crate::plan::Plan;
+use crate::progress::{Progress, Silent};
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
 use crate::screen::{Render, Styled};
 use crate::term::Decision;
@@ -357,6 +358,15 @@ impl Fixture {
 
     /// Plans with `deadline` for each fetch and gh call.
     pub fn plan_within(&self, deadline: Duration, github: &mut GitHub) -> Plan {
+        self.plan_as(deadline, github, &Silent)
+    }
+
+    /// Plans with every worktree idle, reporting to `progress`.
+    pub fn plan_reporting(&self, progress: &dyn Progress) -> Plan {
+        self.plan_as(DEADLINE, &mut GitHub::default(), progress)
+    }
+
+    fn plan_as(&self, deadline: Duration, github: &mut GitHub, progress: &dyn Progress) -> Plan {
         worktrees::plan(
             &[self.home.join("projects")],
             Duration::ZERO,
@@ -364,6 +374,7 @@ impl Fixture {
             &self.home,
             deadline,
             github,
+            progress,
         )
     }
 

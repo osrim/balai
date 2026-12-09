@@ -10,10 +10,12 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 
+use crate::display;
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{self, DefaultBranch, PullRequests, Resolution, Verdict};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
+use crate::progress::{self, Phase, Progress};
 use crate::safety;
 use crate::size::{self, Size};
 use crate::worktree_removal::Refusal;
@@ -35,16 +37,27 @@ pub fn plan(
     home: &Path,
     deadline: Duration,
     pull_requests: &mut dyn PullRequests,
+    progress: &dyn Progress,
 ) -> Plan {
     let cutoff = now
         .checked_sub(idle_period)
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut plan = Plan::default();
-    let mut repositories: Vec<Repository> = find_repositories(roots, &mut plan)
+    let found = find_repositories(roots, &mut plan);
+    start_phase(
+        progress,
+        progress::CHECKING,
+        found.iter().map(|repo| display::folder_name(repo)),
+    );
+    let mut repositories: Vec<Repository> = found
         .into_iter()
-        .map(|repo| {
+        .enumerate()
+        .map(|(item, repo)| {
+            progress.started(item);
             let entries = list(&repo);
-            Repository::new(repo, entries, cutoff)
+            let repository = Repository::new(repo, entries, cutoff);
+            progress.finished(item);
+            repository
         })
         .collect();
     landed::fetch_default_branches(
@@ -52,25 +65,70 @@ pub fn plan(
             .iter_mut()
             .filter_map(Repository::default_branch_to_fetch),
         deadline,
+        progress,
+    );
+    let looked_up = repositories
+        .iter()
+        .filter(|repository| repository.has_github_origin());
+    start_phase(
+        progress,
+        progress::LOOKING_UP,
+        looked_up.map(|repository| display::folder_name(&repository.path)),
     );
     let mut landed_rule = landed::Rule::new(pull_requests);
+    let mut lookups = 0;
     for repository in repositories {
+        let item = repository.has_github_origin().then(|| {
+            lookups += 1;
+            lookups - 1
+        });
+        if let Some(item) = item {
+            progress.started(item);
+        }
         plan_repository(repository, home, &mut landed_rule, &mut plan);
+        if let Some(item) = item {
+            progress.finished(item);
+        }
     }
-    measure_sizes(&mut plan);
+    measure_sizes(&mut plan, progress);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
     plan.unanswered.extend(landed_rule.unanswered());
     plan
 }
 
-fn measure_sizes(plan: &mut Plan) {
-    let paths: Vec<&Path> = plan
+/// Starts a counted phase on the live line, unless it has nothing to count.
+fn start_phase(
+    progress: &dyn Progress,
+    activity: &'static str,
+    items: impl Iterator<Item = String>,
+) {
+    let items: Vec<String> = items.collect();
+    if !items.is_empty() {
+        progress.phase(Phase::Counted { activity, items });
+    }
+}
+
+fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
+    let identities: Vec<&Identity> = plan
         .to_remove
         .iter()
         .chain(plan.reviews.iter().map(|review| &review.candidate))
-        .map(|candidate| candidate.identity.path.as_path())
+        .map(|candidate| &candidate.identity)
         .collect();
-    let sizes = size::measure_each(&paths, drop);
+    start_phase(
+        progress,
+        progress::MEASURING,
+        identities.iter().map(|identity| {
+            let branch = identity.lossy_branch();
+            let branch = display::escaped(display::branch(branch.as_deref()));
+            format!("{} {branch}", display::folder_name(&identity.repo))
+        }),
+    );
+    let paths: Vec<&Path> = identities
+        .iter()
+        .map(|identity| identity.path.as_path())
+        .collect();
+    let sizes = size::measure_each(&paths, |item| progress.finished(item));
     let candidates = plan
         .to_remove
         .iter_mut()
@@ -118,6 +176,14 @@ impl Repository {
 
     fn default_branch_to_fetch(&mut self) -> Option<&mut DefaultBranch> {
         self.default_branch.as_mut()?.default_branch_to_fetch()
+    }
+
+    /// Only a repository whose worktrees are checked and whose origin is on GitHub can look up
+    /// pull requests.
+    fn has_github_origin(&self) -> bool {
+        self.default_branch
+            .as_ref()
+            .is_some_and(Resolution::has_github_origin)
     }
 }
 
@@ -519,6 +585,9 @@ mod tests {
     use super::*;
     use crate::gh::State;
     use crate::removal::{self, Summary};
+    use std::sync::Mutex;
+
+    use crate::progress::{self, Phase, Progress, Silent};
     use crate::test_support::{
         DEADLINE, Fixture, GitHub, Reply, SUBMODULE, Script, commit, git, init_submodules,
     };
@@ -527,7 +596,7 @@ mod tests {
         let mut plan = Plan::default();
         let cutoff = SystemTime::now() + Duration::from_secs(60);
         let mut repository = Repository::new(fixture.repo.clone(), Ok(entries), cutoff);
-        landed::fetch_default_branches(repository.default_branch_to_fetch(), DEADLINE);
+        landed::fetch_default_branches(repository.default_branch_to_fetch(), DEADLINE, &Silent);
         plan_repository(
             repository,
             &fixture.home,
@@ -535,6 +604,87 @@ mod tests {
             &mut plan,
         );
         plan
+    }
+
+    /// Records each progress event as text, phases with their items.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<String>>);
+
+    impl Progress for Recorder {
+        fn phase(&self, phase: Phase) {
+            let text = match phase {
+                Phase::Discovery { roots } => format!("discovery {roots:?}"),
+                Phase::Counted { activity, items } => format!("{activity} {items:?}"),
+            };
+            self.0.lock().unwrap().push(text);
+        }
+
+        fn started(&self, item: usize) {
+            self.0.lock().unwrap().push(format!("started {item}"));
+        }
+
+        fn finished(&self, item: usize) {
+            self.0.lock().unwrap().push(format!("finished {item}"));
+        }
+    }
+
+    #[test]
+    fn reports_each_phase_with_its_items_and_each_item_as_it_starts_and_ends() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        fixture.worktree("landed");
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let recorder = Recorder::default();
+
+        let plan = fixture.plan_reporting(&recorder);
+
+        assert_eq!(
+            (plan.to_remove.len(), plan.reviews.len()),
+            (1, 1),
+            "{plan:?}"
+        );
+        let mut events = recorder.0.into_inner().unwrap();
+        let sizes = events.split_off(events.len() - 2);
+        assert_eq!(
+            events,
+            [
+                r#"Checking repositories ["app"]"#,
+                "started 0",
+                "finished 0",
+                r#"Fetching repositories ["app"]"#,
+                "started 0",
+                "finished 0",
+                r#"Looking up pull requests ["app"]"#,
+                "started 0",
+                "finished 0",
+                r#"Measuring sizes ["app landed", "app work"]"#,
+            ]
+        );
+        assert_eq!(sorted(sizes), ["finished 0", "finished 1"]);
+    }
+
+    #[test]
+    fn counts_only_repositories_with_a_github_origin_as_pull_request_lookups() {
+        let fixture = Fixture::cloned("main");
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let recorder = Recorder::default();
+
+        fixture.plan_reporting(&recorder);
+
+        let events = recorder.0.into_inner().unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.starts_with(progress::LOOKING_UP)),
+            "{events:?}"
+        );
+    }
+
+    fn sorted(mut events: Vec<String>) -> Vec<String> {
+        events.sort();
+        events
     }
 
     #[test]
