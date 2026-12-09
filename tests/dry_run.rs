@@ -2263,11 +2263,11 @@ fn a_repo_value_that_matches_nothing_stops_before_any_fetch_with_exit_2() {
     for (args, error) in [
         (
             &["--repo", "webap", "--repo", "infar"][..],
-            "error: no repository matches `webap` and `infar`",
+            "error: no repository matches webap and infar",
         ),
         (
             &["--repo", "webapp", "--repo", "Infra"],
-            "error: no repository matches `Infra`",
+            "error: no repository matches Infra",
         ),
     ] {
         let output = dry_run_with(&fixture, args);
@@ -2305,7 +2305,7 @@ fn the_no_match_hint_wraps_at_the_width_with_a_hanging_indent() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         text(&output.stderr),
-        "error: no repository matches `webap`\n\
+        "error: no repository matches webap\n\
          hint: balai found these under ~/code: alpha,\n  \
          beta, delta, epsilon, gamma, infra, webapp\n"
     );
@@ -2320,7 +2320,7 @@ fn a_repo_value_with_no_repository_found_points_to_where_balai_looks() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         text(&output.stderr),
-        "error: no repository matches `webapp`\nhint: balai looks one folder below each root\n"
+        "error: no repository matches webapp\nhint: balai looks one folder below each root\n"
     );
 }
 
