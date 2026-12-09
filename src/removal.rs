@@ -157,11 +157,11 @@ fn remove_branch_config(repo: &Path, branch: &str) -> Result<()> {
     let names =
         git::output(git::at(repo).args(["config", "--local", "--name-only", "--list", "-z"]))?;
     let section = format!("branch.{branch}");
-    let key_prefix = format!("{section}.");
-    if names
-        .split(|byte| *byte == 0)
-        .any(|name| name.starts_with(key_prefix.as_bytes()))
-    {
+    if names.split(|byte| *byte == 0).any(|name| {
+        name.rsplitn(2, |byte| *byte == b'.')
+            .nth(1)
+            .is_some_and(|name_section| name_section == section.as_bytes())
+    }) {
         git::output(git::at(repo).args(["config", "--local", "--remove-section", &section]))?;
     }
     Ok(())
@@ -526,6 +526,25 @@ mod tests {
 
         assert!(result.is_err());
         assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn deletes_a_branch_with_config_only_in_a_deeper_subsection() {
+        let fixture = Fixture::new();
+        fixture.worktree("feature");
+        git(
+            &fixture.repo,
+            &["config", "branch.feature.followup.remote", "origin"],
+        );
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(!fixture.has_branch("feature"));
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(
+            git(&fixture.repo, &["config", "--list"]).contains("branch.feature.followup.remote")
+        );
     }
 
     #[test]
