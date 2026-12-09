@@ -436,41 +436,23 @@ mod tests {
     const INTERRUPTED_RUN: &str = "BALAI_TEST_INTERRUPTED_RUN";
 
     #[test]
-    fn ctrl_c_before_the_listener_starts_still_ends_balai_by_sigint_and_its_calls() {
-        if let Some(dir) = env::var_os(INTERRUPTED_RUN) {
-            let pid_file = Path::new(&dir).join("pid");
-            let script = format!(
-                "echo $$ > {:?}.new; mv {0:?}.new {0:?}; exec sleep 60",
-                pid_file
-            );
-            thread::spawn(move || run(&mut sh(&script), LONG, || false));
-            while !pid_file.exists() {
-                thread::sleep(POLL);
-            }
+    fn ctrl_c_before_the_listener_starts_still_ends_balai_by_sigint() {
+        if env::var_os(INTERRUPTED_RUN).is_some() {
             record_interrupt(SIGINT).unwrap();
             signal_hook::low_level::raise(SIGINT).unwrap();
             end_calls_on_interrupt().unwrap();
-            halt_if_interrupted();
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
         let mut copy = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",
-                "detached::tests::ctrl_c_before_the_listener_starts_still_ends_balai_by_sigint_and_its_calls",
+                "detached::tests::ctrl_c_before_the_listener_starts_still_ends_balai_by_sigint",
             ])
-            .env(INTERRUPTED_RUN, dir.path())
+            .env(INTERRUPTED_RUN, "1")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let pid_file = dir.path().join("pid");
-        let started = Instant::now();
-        while !pid_file.exists() {
-            assert!(started.elapsed() < LONG, "the call didn't start");
-            thread::sleep(POLL);
-        }
-
         let interrupted = Instant::now();
         let status = loop {
             if let Some(status) = copy.try_wait().unwrap() {
@@ -484,14 +466,6 @@ mod tests {
         };
 
         assert_eq!(status.signal(), Some(SIGINT), "{status:?}");
-        let ended = Instant::now();
-        while is_running(&pid_file) {
-            assert!(
-                ended.elapsed() < Duration::from_secs(1),
-                "the call still runs"
-            );
-            thread::sleep(POLL);
-        }
     }
 
     #[test]

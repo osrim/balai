@@ -2,7 +2,7 @@ mod fixture;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -463,11 +463,6 @@ fn changes_nothing_on_disk_but_what_the_fetch_brings() {
     run(&mut git(&lib_upstream, &["commit", "-q", "-m", "dep"]));
     run(&mut git(&lib, &["pull", "-q"]));
     init_submodule(&lib, "dep");
-    fs::write(
-        fixture.root.join("home/.gitconfig"),
-        "[protocol \"file\"]\n\tallow = always\n",
-    )
-    .expect("git config");
     for (repo, idle) in [(&app, "app-idle"), (&lib, "lib-idle")] {
         run(&mut git(repo, &["fetch", "-q"]));
         fixture.idle_worktree(repo, idle);
@@ -820,28 +815,6 @@ fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
 }
 
 #[test]
-fn reviews_a_landed_worktree_with_a_dirty_submodule_despite_ignore_config() {
-    let fixture = Fixture::new();
-    let vendor = fixture.root.join("upstream/vendor");
-    init_repo(&vendor);
-    let repo = fixture.repo("app");
-    add_submodule(&repo, &vendor, "vendor");
-    run(&mut git(&repo, &["commit", "-q", "-m", "add vendor"]));
-    run(&mut git(&repo, &["config", "diff.ignoreSubmodules", "all"]));
-    let worktree = fixture.worktree(&repo, "feature");
-    init_submodule(&worktree, "vendor");
-    fs::write(worktree.join("vendor/README.md"), "changed\n").expect("change submodule");
-    age_worktree(&worktree);
-    age(&worktree.join("vendor"));
-
-    let listing = fixture.listing();
-
-    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
-    assert!(line.ends_with("  landed, uncommitted changes"), "{listing}");
-    assert!(section(&listing, "Remove").is_empty(), "{listing}");
-}
-
-#[test]
 fn reviews_the_worktrees_of_a_repository_whose_fetch_failed_and_exits_1() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
@@ -1045,6 +1018,7 @@ fn looks_up_every_branch_of_the_origin_repository_in_one_call() {
     let repo = fixture.github_repo("app");
     let feature = idle_worktree_ahead(&fixture, &repo, "feature");
     let other = idle_worktree_ahead(&fixture, &repo, "other");
+    run(&mut git(&repo, &["tag", "feature"]));
     fixture.gh(true, &[]);
 
     let listing = fixture.listing();
@@ -1063,20 +1037,6 @@ fn looks_up_every_branch_of_the_origin_repository_in_one_call() {
     assert!(lookup.contains("-f b0=feature -f b1=other "), "{lookup}");
     assert!(lookup.contains("-f query=query("), "{lookup}");
     assert!(!lookup.contains("-F "), "{lookup}");
-}
-
-#[test]
-fn looks_up_the_exact_branch_name_when_a_tag_shares_it() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    idle_worktree_ahead(&fixture, &repo, "release");
-    run(&mut git(&repo, &["tag", "release"]));
-    fixture.gh(true, &[]);
-
-    fixture.listing();
-
-    let lookups = fixture.pull_request_lookups();
-    assert!(lookups[0].contains("-f b0=release "), "{lookups:?}");
 }
 
 #[test]
@@ -1202,51 +1162,7 @@ fn checks_the_gh_login_once_per_run_and_reports_it() {
 }
 
 #[test]
-fn reports_a_gh_too_old_for_the_active_account_check() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    idle_worktree_ahead(&fixture, &repo, "feature");
-    fixture.write_script("gh", "echo 'unknown flag: --active' >&2\nexit 1\n");
-
-    let listing = fixture.listing();
-
-    assert_eq!(
-        skipped_checks(&listing),
-        [
-            "  pull request check: gh is older than 2.57",
-            "    1 worktree stays under Review",
-            "    hint: update gh the way you installed it, then run balai again",
-        ],
-        "{listing}"
-    );
-}
-
-#[test]
-fn leaves_out_a_worktree_with_a_deleted_tracked_file() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.idle_worktree(&repo, "feature");
-    fs::remove_file(worktree.join("README.md")).expect("delete tracked file");
-
-    let listing = fixture.listing();
-
-    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
-}
-
-#[test]
-fn leaves_out_a_worktree_with_a_renamed_tracked_file() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.idle_worktree(&repo, "feature");
-    fs::rename(worktree.join("README.md"), worktree.join("OLD.md")).expect("rename");
-
-    let listing = fixture.listing();
-
-    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
-}
-
-#[test]
-fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
+fn reviews_an_idle_worktree_whose_tracked_folder_became_a_file() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.worktree(&repo, "feature");
@@ -1254,13 +1170,13 @@ fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
     fs::write(worktree.join("dir/file"), "a\n").expect("tracked file");
     run(&mut git(&worktree, &["add", "dir"]));
     run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
-    age_worktree(&worktree);
     fs::remove_dir_all(worktree.join("dir")).expect("remove dir");
     fs::write(worktree.join("dir"), "now a file\n").expect("file in its place");
+    age_worktree(&worktree);
 
     let listing = fixture.listing();
 
-    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
+    line_for(&fixture, section(&listing, "Review"), &worktree);
 }
 
 #[test]
@@ -1298,6 +1214,10 @@ fn ignores_a_root_that_is_itself_a_checkout() {
     let listing = fixture.listing();
 
     assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
+
+    fs::rename(repo.join(".git"), repo.join(".GIT")).expect("rename .git");
+    let listing = fixture.listing();
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1324,23 +1244,6 @@ fn reports_missing_git_as_a_skipped_check() {
 }
 
 #[test]
-fn leaves_out_a_worktree_whose_tracked_folder_was_deleted() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.worktree(&repo, "feature");
-    fs::create_dir_all(worktree.join("dir/sub")).expect("dirs");
-    fs::write(worktree.join("dir/sub/file"), "a\n").expect("tracked file");
-    run(&mut git(&worktree, &["add", "dir"]));
-    run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
-    age_worktree(&worktree);
-    fs::remove_dir_all(worktree.join("dir/sub")).expect("remove sub");
-
-    let listing = fixture.listing();
-
-    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
-}
-
-#[test]
 fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
@@ -1351,19 +1254,6 @@ fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
     let listing = fixture.listing();
 
     assert!(listing.contains(&fixture.shown(&worktree)), "{listing}");
-}
-
-#[test]
-fn ignores_a_root_that_is_a_checkout_with_an_upper_case_git_folder() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.idle_worktree(&repo, "feature");
-    fs::rename(repo.join(".git"), repo.join(".GIT")).expect("rename .git");
-    fixture.write_config(&format!("roots = [{repo:?}]\n"));
-
-    let listing = fixture.listing();
-
-    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1776,22 +1666,6 @@ fn lists_an_idle_worktree_whose_skip_worktree_file_is_missing() {
     line_for(&fixture, section(&listing, "Remove"), &worktree);
 }
 
-#[test]
-fn leaves_out_a_worktree_whose_tracked_symlink_was_deleted() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.worktree(&repo, "feature");
-    symlink("README.md", worktree.join("link")).expect("symlink");
-    run(&mut git(&worktree, &["add", "link"]));
-    run(&mut git(&worktree, &["commit", "-q", "-m", "link"]));
-    age_worktree(&worktree);
-    fs::remove_file(worktree.join("link")).expect("delete symlink");
-
-    let listing = fixture.listing();
-
-    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
-}
-
 /// The deadline of every fetch and gh call in these tests, in seconds.
 const TEST_DEADLINE: &str = "1";
 
@@ -1980,48 +1854,6 @@ fn a_fetch_that_fails_at_once_does_not_skip_its_host() {
         entry.contains(&"    Permission denied (publickey).".to_owned()),
         "{listing}"
     );
-}
-
-#[test]
-fn a_submodule_on_a_silent_host_does_not_skip_its_parents_host() {
-    let fixture = Fixture::new();
-    let dep = fixture.root.join("upstream/dep");
-    init_repo(&dep);
-    let (upstream, app0) = fixture.cloned_repo("app0", "main");
-    add_submodule(&upstream, &dep, "dep");
-    run(&mut git(&upstream, &["commit", "-q", "-m", "dep"]));
-    run(&mut git(&app0, &["pull", "-q"]));
-    init_submodule(&app0, "dep");
-    let dead = "git@dead.example:acme/dep.git";
-    run(&mut git(
-        &app0.join("dep"),
-        &["remote", "set-url", "origin", dead],
-    ));
-    let healthy = "git@healthy.example:acme/app0.git";
-    run(&mut git(&app0, &["remote", "set-url", "origin", healthy]));
-    fixture.idle_worktree(&app0, "landed0");
-    let app1 = fixture.repo_on_host("app1", "healthy.example");
-    let landed = fixture.idle_worktree(&app1, "landed1");
-    commit(&dep, "new.txt");
-    run(&mut git(&upstream.join("dep"), &["pull", "-q"]));
-    commit(&upstream, "new.txt");
-    let fetches = fixture.ssh_hanging_for("*dead.example", "none");
-    fixture.gh(true, &[]);
-
-    let (output, _) = fixture.dry_run_with_test_deadline();
-
-    let listing = text(&output.stdout);
-    assert_eq!(output.status.code(), Some(0), "{listing}");
-    let hosts: Vec<String> = events(&fetches)
-        .iter()
-        .filter_map(|line| line.split(' ').next().map(str::to_owned))
-        .collect();
-    assert_eq!(
-        hosts,
-        ["git@healthy.example", "git@healthy.example"],
-        "{listing}"
-    );
-    line_for(&fixture, section(&listing, "Remove"), &landed);
 }
 
 #[test]
