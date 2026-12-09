@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 
 use crate::gh::{self, PullRequest, State};
 use crate::git;
+use crate::identity::Identity;
 
 const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
@@ -39,11 +40,6 @@ pub fn fetched_default_branch(repo: &Path) -> Result<Option<DefaultBranch>> {
     }))
 }
 
-pub fn has_commits(worktree: &Path) -> Result<bool> {
-    let commit = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
-    Ok(commit.is_some())
-}
-
 pub fn is_default_branch(branch: &str, default_branch: Option<&str>) -> bool {
     DEFAULT_BRANCH_NAMES.contains(&branch)
         || default_branch.is_some_and(|reference| {
@@ -52,9 +48,9 @@ pub fn is_default_branch(branch: &str, default_branch: Option<&str>) -> bool {
         })
 }
 
-pub fn head_is_in(worktree: &Path, reference: &str) -> Result<bool> {
+pub fn commit_is_in(worktree: &Path, commit: &str, reference: &str) -> Result<bool> {
     let answer =
-        git::query(git::at(worktree).args(["merge-base", "--is-ancestor", "HEAD", reference]))?;
+        git::query(git::at(worktree).args(["merge-base", "--is-ancestor", commit, reference]))?;
     Ok(answer.is_some())
 }
 
@@ -86,10 +82,10 @@ pub struct PullRequestRule {
 impl PullRequestRule {
     pub fn pull_request(
         &mut self,
-        worktree: &Path,
+        identity: &Identity,
         origin: &Origin,
     ) -> Result<Option<PullRequest>> {
-        let Some(branch) = branch(worktree)? else {
+        let (Some(head), Some(branch)) = (&identity.head, identity.branch_utf8()) else {
             return Ok(None);
         };
         let repository = match origin {
@@ -97,16 +93,18 @@ impl PullRequestRule {
             Origin::NotGitHub => return Ok(self.skip("remote isn't GitHub")),
             Origin::GitHub(repository) => repository,
         };
+        let Ok(branch) = branch else {
+            return Ok(self.skip("branch name isn't valid UTF-8"));
+        };
         if let Some(reason) = *self
             .gh_unavailable
             .get_or_insert_with(gh::unavailable_reason)
         {
             return Ok(self.skip(reason));
         }
-        let head = head(worktree)?;
-        Ok(gh::pull_requests(repository, &branch)?
+        Ok(gh::pull_requests(repository, branch)?
             .into_iter()
-            .filter(|pull_request| pull_request.head == head)
+            .filter(|pull_request| pull_request.head == *head)
             .max_by_key(|pull_request| precedence(pull_request.state)))
     }
 
@@ -129,20 +127,6 @@ fn precedence(state: State) -> u8 {
         State::Open => 1,
         State::Closed => 0,
     }
-}
-
-fn branch(worktree: &Path) -> Result<Option<String>> {
-    let reference = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
-    Ok(reference.and_then(|reference| {
-        String::from_utf8_lossy(reference.trim_ascii_end())
-            .strip_prefix("refs/heads/")
-            .map(str::to_owned)
-    }))
-}
-
-fn head(worktree: &Path) -> Result<String> {
-    let head = git::output(git::at(worktree).args(["rev-parse", "HEAD"]))?;
-    Ok(String::from_utf8_lossy(head.trim_ascii_end()).into_owned())
 }
 
 fn github_repository(url: &str) -> Option<String> {
@@ -220,6 +204,26 @@ mod tests {
             Some("refs/remotes/origin/trunk")
         ));
         assert!(!is_default_branch("origin/trunk", Some("refs/heads/trunk")));
+    }
+
+    #[test]
+    fn a_remote_that_is_not_github_is_reported_before_a_branch_name_that_is_not_utf8() {
+        let identity = Identity {
+            path: "/worktrees/feature".into(),
+            repo: "/projects/app".into(),
+            head: Some("abc".to_owned()),
+            reference: Some(b"refs/heads/feature-\xff".to_vec()),
+        };
+        let mut rule = PullRequestRule::default();
+
+        assert_eq!(
+            rule.pull_request(&identity, &Origin::NotGitHub).unwrap(),
+            None
+        );
+        assert_eq!(
+            rule.skipped_checks().collect::<Vec<_>>(),
+            ["pull request check: remote isn't GitHub (1 worktree)"]
+        );
     }
 
     #[test]

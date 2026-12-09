@@ -1,4 +1,6 @@
+use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -34,14 +36,15 @@ pub fn ask_each(
         let heading = Heading {
             number: index + 1,
             total: plan.reviews.len(),
-            repository: display::repository(&review.candidate.repo, &repositories, home),
-            branch: display::branch(review.candidate.branch.as_deref()).to_owned(),
+            repository: display::repository(&review.candidate.identity.repo, &repositories, home),
+            branch: display::branch(review.candidate.identity.display_branch().as_deref())
+                .to_owned(),
         };
         let card = match card(review, heading, home) {
             Ok(card) => card,
             Err(error) => {
                 summary.failures.push(Failure {
-                    path: review.candidate.path.clone(),
+                    path: review.candidate.identity.path.clone(),
                     error,
                 });
                 continue;
@@ -106,10 +109,10 @@ fn opener(review: &Review, choice: Choice) -> Option<Command> {
             .as_ref()
             .map(|pull_request| open(pull_request.url.as_ref())),
         Choice::OpenBranch => {
-            let (None, Some(repository), Some(branch)) = (
+            let (None, Some(repository), Some(Ok(branch))) = (
                 &review.pull_request,
                 &review.github_repository,
-                &review.candidate.branch,
+                review.candidate.identity.branch_utf8(),
             ) else {
                 return None;
             };
@@ -117,24 +120,27 @@ fn opener(review: &Review, choice: Choice) -> Option<Command> {
             command.args(["browse", "--repo", repository, "--branch", branch]);
             Some(command)
         }
-        Choice::OpenFolder => Some(open(review.candidate.path.as_ref())),
+        Choice::OpenFolder => Some(open(review.candidate.identity.path.as_ref())),
         Choice::Delete | Choice::Keep => None,
     }
 }
 
 /// What an open showed: gh computes the branch page's address, so it is named, not quoted.
 fn target(review: &Review, choice: Choice, home: &Path) -> String {
-    let candidate = &review.candidate;
+    let identity = &review.candidate.identity;
     match (choice, &review.pull_request) {
         (Choice::OpenPullRequest, Some(pull_request)) => pull_request.url.clone(),
         (Choice::OpenBranch, _) => {
-            format!("{} on GitHub", display::branch(candidate.branch.as_deref()))
+            format!(
+                "{} on GitHub",
+                display::branch(identity.display_branch().as_deref())
+            )
         }
-        _ => display::folder(&candidate.path, home),
+        _ => display::folder(&identity.path, home),
     }
 }
 
-fn open(target: &std::ffi::OsStr) -> Command {
+fn open(target: &OsStr) -> Command {
     let mut command = Command::new("open");
     command.arg(target);
     command
@@ -149,11 +155,12 @@ fn delete(
     summary: &mut Summary,
 ) -> Result<bool> {
     let candidate = &review.candidate;
-    let losses = match Losses::read(&candidate.path) {
+    let identity = &candidate.identity;
+    let losses = match Losses::read(&identity.path) {
         Ok(losses) => losses,
         Err(error) => {
             summary.failures.push(Failure {
-                path: candidate.path.clone(),
+                path: identity.path.clone(),
                 error: error
                     .context("can't read what deleting would discard, so balai kept this worktree"),
             });
@@ -165,7 +172,7 @@ fn delete(
         uncommitted: changes(&losses.status).len(),
         in_no_branch: card.in_no_branch(),
         submodules: losses.submodules,
-        branch: candidate.branch.as_deref(),
+        branch: identity.display_branch().as_deref(),
     });
     if !prompt.confirm(DELETE_QUESTION)? {
         return Ok(false);
@@ -202,9 +209,10 @@ impl Losses {
 }
 
 fn remove(candidate: &Candidate, confirmed: &Losses, home: &Path) -> Result<()> {
-    let path = safety::removable(&candidate.path, home)?;
-    removal::ensure_unchanged_since_plan(&path, candidate)?;
-    let mut remove = git::at(&candidate.repo);
+    let identity = &candidate.identity;
+    let path = safety::removable(&identity.path, home)?;
+    removal::ensure_unchanged_since_plan(&path, identity)?;
+    let mut remove = git::at(&identity.repo);
     remove.args(["worktree", "remove"]);
     if confirmed.need_force() {
         if status(&path)? != confirmed.status {
@@ -296,9 +304,8 @@ impl Card {
 }
 
 fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
-    let candidate = &review.candidate;
-    let worktree = &candidate.path;
-    let branch = candidate.branch.as_deref();
+    let identity = &review.candidate.identity;
+    let worktree = &identity.path;
     let mut card = Card {
         heading,
         folder: display::folder(worktree, home),
@@ -308,15 +315,15 @@ fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
         pull_request: review.pull_request.as_ref().map(pull_request),
         uncommitted: changes(&status(worktree)?),
         only_here: 0,
-        detached: branch.is_none(),
+        detached: identity.branch_bytes().is_none(),
     };
-    if !candidate.is_unborn() {
+    if identity.head.is_some() {
         card.last_commit = Some(last_commit(worktree)?);
         if let Some(default_branch) = &review.default_branch {
             let ahead = commits(worktree, &[&format!("{default_branch}..HEAD")])?;
             card.ahead = Some((short_name(default_branch).to_owned(), ahead));
         }
-        card.only_here = only_here(worktree, branch)?;
+        card.only_here = only_here(worktree, identity.branch_bytes())?;
     }
     Ok(card)
 }
@@ -482,21 +489,15 @@ fn last_commit(worktree: &Path) -> Result<String> {
 }
 
 /// Commits on no remote and in no other local branch, or in no branch for a detached HEAD.
-fn only_here(worktree: &Path, branch: Option<&str>) -> Result<usize> {
-    let not_elsewhere = ["HEAD", "--not", "--remotes"];
-    match branch {
-        Some(branch) => {
-            let exclude = format!("--exclude={branch}");
-            commits(
-                worktree,
-                &[&not_elsewhere[..], &[&exclude, "--branches"]].concat(),
-            )
-        }
-        None => commits(worktree, &[&not_elsewhere[..], &["--branches"]].concat()),
-    }
+fn only_here(worktree: &Path, branch: Option<&[u8]>) -> Result<usize> {
+    let exclude = branch.map(|branch| OsString::from_vec([b"--exclude=", branch].concat()));
+    let mut range: Vec<&OsStr> = ["HEAD", "--not", "--remotes"].map(OsStr::new).to_vec();
+    range.extend(exclude.as_deref());
+    range.push(OsStr::new("--branches"));
+    commits(worktree, &range)
 }
 
-fn commits(worktree: &Path, range: &[&str]) -> Result<usize> {
+fn commits<S: AsRef<OsStr>>(worktree: &Path, range: &[S]) -> Result<usize> {
     let output = git::output(git::at(worktree).args(["rev-list", "--count"]).args(range))?;
     String::from_utf8_lossy(output.trim_ascii_end())
         .parse()
@@ -512,7 +513,7 @@ mod tests {
     use crate::screen::Styled;
     use crate::test_support::{
         Fixture, Launched, Reply, STYLED, Script, assert_snapshot, commit, git, init_submodules,
-        strip, text,
+        strip, text, worktree_on_non_utf8_branch,
     };
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
@@ -928,7 +929,7 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             .iter()
             .enumerate()
             .map(|(index, review)| {
-                let branch = review.candidate.branch.as_deref().unwrap();
+                let branch = review.candidate.identity.display_branch().unwrap();
                 format!("Review {} of 2: app {branch}", index + 1)
             })
             .collect();
@@ -1016,6 +1017,24 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
         );
         assert!(
             shown.contains("  ! Warning: 1 commit is in no branch\n"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn warns_about_commits_only_in_a_branch_whose_name_is_not_utf8() {
+        let Some((fixture, worktree)) = worktree_on_non_utf8_branch() else {
+            return;
+        };
+        commit(&worktree, "work.txt", "work");
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(
+            shown.contains("  ! Warning: 1 commit exists only in this worktree's branch\n"),
             "{shown}"
         );
     }
@@ -1500,6 +1519,24 @@ uncommitted file. The branch is kept.\n"
             script.shown
         );
         assert!(!script.offered[0].contains(&Choice::OpenPullRequest));
+    }
+
+    #[test]
+    fn offers_no_branch_page_for_a_branch_name_that_is_not_utf8() {
+        let Some((fixture, worktree)) = worktree_on_non_utf8_branch() else {
+            return;
+        };
+        commit(&worktree, "work.txt", "work");
+        let mut plan = fixture.plan();
+        plan.reviews[0].github_repository = Some("acme/app".to_owned());
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        assert_eq!(
+            script.offered[0],
+            [Choice::Keep, Choice::OpenFolder, Choice::Delete]
+        );
     }
 
     #[test]

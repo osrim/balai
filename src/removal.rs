@@ -9,6 +9,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::display::count;
 use crate::git;
+use crate::identity::Identity;
+use crate::landed;
 use crate::plan::{Candidate, Failure, Plan};
 use crate::prompt::Prompt;
 use crate::safety;
@@ -44,13 +46,16 @@ pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summ
 
 fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
     for candidate in &plan.to_remove {
-        if summary.record_removal(candidate, remove_worktree(candidate, home))
-            && candidate.delete_branch
-            && let Some(reference) = &candidate.reference
-            && let Err(error) = delete_branch_at(&candidate.repo, reference, &candidate.head)
+        let identity = &candidate.identity;
+        let default_branch = plan.default_branches.get(&identity.repo);
+        if summary.record_removal(candidate, remove_worktree(identity, home))
+            && let Some(branch) = identity.display_branch()
+            && !landed::is_default_branch(&branch, default_branch.map(String::as_str))
+            && let (Some(reference), Some(head)) = (&identity.reference, &identity.head)
+            && let Err(error) = delete_branch_at(&identity.repo, reference, head)
         {
             summary.failures.push(Failure {
-                path: candidate.path.clone(),
+                path: identity.path.clone(),
                 error: error.context("removed the worktree"),
             });
         }
@@ -87,28 +92,24 @@ fn question(plan: &Plan, repositories_to_prune: usize) -> Option<String> {
     }
 }
 
-fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
-    let path = safety::removable(&candidate.path, home)?;
-    ensure_unchanged_since_plan(&path, candidate)?;
+fn remove_worktree(identity: &Identity, home: &Path) -> Result<()> {
+    let path = safety::removable(&identity.path, home)?;
+    ensure_unchanged_since_plan(&path, identity)?;
     git::output(
-        git::at(&candidate.repo)
+        git::at(&identity.repo)
             .args(["worktree", "remove"])
             .arg(&path),
     )?;
     Ok(())
 }
 
-pub fn ensure_unchanged_since_plan(worktree: &Path, candidate: &Candidate) -> Result<()> {
+pub fn ensure_unchanged_since_plan(worktree: &Path, identity: &Identity) -> Result<()> {
     let head = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
-    let same_head = match head {
-        Some(head) => head.trim_ascii_end() == candidate.head.as_bytes(),
-        None => candidate.is_unborn(),
-    };
-    if !same_head {
+    if head.as_deref().map(<[u8]>::trim_ascii_end) != identity.head.as_deref().map(str::as_bytes) {
         bail!("HEAD moved since the plan, so balai kept this worktree");
     }
     let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
-    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != candidate.reference.as_deref() {
+    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != identity.reference.as_deref() {
         bail!("the checked-out branch changed since the plan, so balai kept this worktree");
     }
     Ok(())
@@ -236,7 +237,7 @@ impl Summary {
             }
             Err(error) => {
                 self.failures.push(Failure {
-                    path: candidate.path.clone(),
+                    path: candidate.identity.path.clone(),
                     error,
                 });
                 false
@@ -287,8 +288,8 @@ mod tests {
 
     use crate::plan::StaleRecord;
     use crate::test_support::{
-        Fixture, Reply, SUBMODULE, Script, commit, git, git_command, init_submodules, sgr_codes,
-        strip, styled, text,
+        Fixture, NON_UTF8_REF, Reply, SUBMODULE, Script, commit, git, git_command, init_submodules,
+        sgr_codes, strip, styled, text, worktree_on_non_utf8_branch,
     };
 
     fn finished_with_a_failure() -> Summary {
@@ -544,7 +545,7 @@ mod tests {
         let review = plan.reviews.remove(0);
         assert_eq!(review.reasons, ["fetch failed"]);
         assert_eq!(review.default_branch, None);
-        assert!(!review.candidate.delete_branch);
+        assert!(plan.default_branches.contains_key(&fixture.repo), "{plan}");
         // Unit tests have no gh stub, so this stands in for the merged pull request that lands it.
         plan.to_remove.push(review.candidate);
 
@@ -840,24 +841,6 @@ mod tests {
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
-    }
-
-    const NON_UTF8_REF: &[u8] = b"refs/heads/feature-\xff";
-
-    /// Returns `None` when this git can't store a non-UTF-8 ref.
-    fn worktree_on_non_utf8_branch() -> Option<(Fixture, PathBuf)> {
-        let Some(fixture) = Fixture::reftable() else {
-            eprintln!("skipped: a non-UTF-8 ref needs the reftable backend of git 2.46+");
-            return None;
-        };
-        let path = fixture.home.join("worktrees/feature");
-        let added = git_command(&fixture.repo, &["worktree", "add", "-q", "-b"])
-            .arg(OsStr::from_bytes(b"feature-\xff"))
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(added.success());
-        Some((fixture, path))
     }
 
     fn has_ref(repo: &Path, reference: &[u8]) -> bool {
