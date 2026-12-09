@@ -119,6 +119,24 @@ fn hint(lines: &[String]) -> Option<&str> {
 }
 
 #[test]
+fn a_dry_run_reports_a_closed_stdout_pipe() {
+    let (reader, writer) = std::io::pipe().expect("stdout pipe");
+    drop(reader);
+    let output = Env::with_config("roots = []")
+        .command()
+        .args(["clean", "--dry-run"])
+        .stdout(writer)
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("error: Broken pipe"),
+        "{output:?}"
+    );
+}
+
+#[test]
 fn a_missing_config_names_its_path_and_hints_at_an_example() {
     let output = Env::new().balai(&["clean", "--dry-run"]);
 
