@@ -44,7 +44,7 @@ impl Env {
         self.term.as_deref().is_some_and(|term| !term.is_empty())
     }
 
-    /// The terminal's columns when stdout is one, else a positive `COLUMNS`, else 80.
+    /// Positive terminal columns if provided, else a positive `COLUMNS`, else 80.
     pub fn width(&self, terminal_columns: Option<u16>) -> usize {
         terminal_columns
             .filter(|&columns| columns > 0)

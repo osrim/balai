@@ -1,5 +1,4 @@
 mod pty;
-mod sgr;
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -8,7 +7,6 @@ use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 use pty::Pty;
-use sgr::sgr_codes;
 
 struct Env {
     home: TempDir,
@@ -116,6 +114,24 @@ fn error_lines(output: &Output) -> Vec<String> {
 
 fn hint(lines: &[String]) -> Option<&str> {
     lines.iter().find_map(|line| line.strip_prefix("hint: "))
+}
+
+#[test]
+fn a_dry_run_reports_a_closed_stdout_pipe() {
+    let (reader, writer) = std::io::pipe().expect("stdout pipe");
+    drop(reader);
+    let output = Env::with_config("roots = []")
+        .command()
+        .args(["clean", "--dry-run"])
+        .stdout(writer)
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("error: Broken pipe"),
+        "{output:?}"
+    );
 }
 
 #[test]
@@ -314,12 +330,8 @@ fn help_on_a_terminal_styles_headings_and_literals_bold() {
     assert!(help.contains("\x1b[1mUsage:\x1b[0m"), "{help:?}");
     assert!(help.contains("\x1b[1mCommands:\x1b[0m"), "{help:?}");
     assert!(help.contains("\x1b[1mclean\x1b[0m"), "{help:?}");
-    assert!(
-        sgr_codes(&help)
-            .iter()
-            .all(|code| ["1", "0"].contains(code)),
-        "{help:?}"
-    );
+    let plain = help.replace("\x1b[1m", "").replace("\x1b[0m", "");
+    assert!(!plain.contains('\x1b'), "{help:?}");
 }
 
 #[test]

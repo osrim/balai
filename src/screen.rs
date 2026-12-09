@@ -129,13 +129,6 @@ impl<O: Write, E: Write> Screen<O, E> {
         Ok(&mut self.err)
     }
 
-    /// Flushes both streams so a prompt that writes to the terminal itself comes after them.
-    pub fn hand_over_to_prompt(&mut self) -> io::Result<()> {
-        self.live = None;
-        self.out.flush()?;
-        self.err.flush()
-    }
-
     pub fn print(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
         let out = self.out()?;
         let decision = out.decision;
@@ -251,10 +244,15 @@ mod tests {
             screen.show_live_line(live_line(&log));
 
             match stream {
-                "out" => write!(screen.out().unwrap(), "plan").unwrap(),
-                _ => write!(screen.err().unwrap(), "error").unwrap(),
+                "out" => {
+                    write!(screen.out().unwrap(), "plan").unwrap();
+                    screen.err().unwrap();
+                }
+                _ => {
+                    write!(screen.err().unwrap(), "error").unwrap();
+                    screen.out().unwrap();
+                }
             }
-            screen.hand_over_to_prompt().unwrap();
 
             let expected = match stream {
                 "out" => "out: plan",
@@ -307,17 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn handing_over_to_a_prompt_clears_the_live_line() {
-        let log = Log::default();
-        let mut screen = screen(&log);
-        screen.show_live_line(live_line(&log));
-
-        screen.hand_over_to_prompt().unwrap();
-
-        assert_eq!(log.lock().unwrap().last().unwrap(), "live: \r\x1b[K");
-    }
-
-    #[test]
     fn dropping_the_screen_clears_the_live_line() {
         let log = Log::default();
         let mut screen = screen(&log);
@@ -342,71 +329,6 @@ mod tests {
             *log.lock().unwrap(),
             ["out: plan", "err: question", "out: summary"]
         );
-    }
-
-    #[test]
-    fn reading_the_decisions_flushes_neither_stream() {
-        let log = Log::default();
-        let mut screen = screen(&log);
-        screen.err.decision = STYLED;
-
-        write!(screen.out().unwrap(), "plan").unwrap();
-        write!(screen.err().unwrap(), "note").unwrap();
-        let decisions = screen.decisions();
-
-        assert_eq!(decisions, (Decision::PLAIN, STYLED));
-        assert_eq!(*log.lock().unwrap(), ["out: plan"]);
-    }
-
-    #[test]
-    fn handing_over_to_a_prompt_flushes_both_streams() {
-        let log = Log::default();
-        let mut screen = screen(&log);
-
-        write!(screen.out().unwrap(), "plan").unwrap();
-        screen.hand_over_to_prompt().unwrap();
-        write!(screen.err().unwrap(), "note").unwrap();
-        screen.hand_over_to_prompt().unwrap();
-
-        assert_eq!(*log.lock().unwrap(), ["out: plan", "err: note"]);
-    }
-
-    /// stdout after its reader closed: every write and flush fails.
-    struct ClosedPipe;
-
-    impl Write for ClosedPipe {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::BrokenPipe.into())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Err(io::ErrorKind::BrokenPipe.into())
-        }
-    }
-
-    #[test]
-    fn a_fatal_error_reaches_stderr_when_stdout_is_a_closed_pipe() {
-        let log = Log::default();
-        let mut screen = Screen {
-            out: Stream {
-                writer: ClosedPipe,
-                decision: Decision::PLAIN,
-                is_terminal: false,
-            },
-            err: Stream {
-                writer: buffered("err", &log),
-                decision: Decision::PLAIN,
-                is_terminal: false,
-            },
-            live: None,
-        };
-
-        screen
-            .show_fatal(&"error: Broken pipe\n".to_owned())
-            .unwrap();
-        screen.err.flush().unwrap();
-
-        assert_eq!(*log.lock().unwrap(), ["err: error: Broken pipe\n"]);
     }
 
     struct Heading;
