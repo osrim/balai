@@ -26,8 +26,8 @@ pub enum Authorization<'a> {
 #[derive(Debug)]
 pub enum Outcome {
     Removed,
-    /// The worktree is gone, but its landed branch stayed, for the reason given.
-    RemovedKeepingBranch(anyhow::Error),
+    /// The worktree is gone, but deleting its landed branch failed, for the reason given.
+    RemovedWithBranchError(anyhow::Error),
     /// Nothing changed on disk, for the reason given.
     Kept(anyhow::Error),
 }
@@ -273,7 +273,7 @@ pub fn remove(planned: &Identity, authorization: Authorization<'_>, home: &Path)
         Authorization::Landed { default_branch } => {
             match delete_landed_branch(planned, default_branch) {
                 Ok(()) => Outcome::Removed,
-                Err(error) => Outcome::RemovedKeepingBranch(error),
+                Err(error) => Outcome::RemovedWithBranchError(error),
             }
         }
     }
@@ -495,10 +495,10 @@ mod tests {
         status.success()
     }
 
-    fn kept_branch(outcome: Outcome) -> String {
+    fn branch_error(outcome: Outcome) -> String {
         match outcome {
-            Outcome::RemovedKeepingBranch(error) => format!("{error:#}"),
-            outcome => panic!("expected a removal that kept the branch, got {outcome:?}"),
+            Outcome::RemovedWithBranchError(error) => format!("{error:#}"),
+            outcome => panic!("expected a removal with a branch error, got {outcome:?}"),
         }
     }
 
@@ -631,7 +631,7 @@ mod tests {
         commit(&fixture.repo, "later.txt", "later");
         while_the_branch_check_waits(&fixture, &["branch", "-f", "feature", "main"]);
 
-        let error = kept_branch(remove(&identity, LANDED, &fixture.home));
+        let error = branch_error(remove(&identity, LANDED, &fixture.home));
 
         assert!(error.contains("kept the branch feature"), "{error}");
         assert!(!worktree.exists());
@@ -642,12 +642,32 @@ mod tests {
     }
 
     #[test]
+    fn reports_a_deleted_branch_whose_config_stayed() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        git(
+            &fixture.repo,
+            &["config", "branch.feature.remote", "origin"],
+        );
+        fs::write(fixture.repo.join(".git/config.lock"), "").unwrap();
+
+        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+
+        assert!(
+            error.contains("deleted the branch feature, but kept its config"),
+            "{error}"
+        );
+        assert!(!worktree.exists());
+        assert!(!fixture.has_branch("feature"));
+    }
+
+    #[test]
     fn keeps_a_branch_checked_out_in_another_worktree() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
         let other = share_branch(&fixture, &worktree, "other");
 
-        let error = kept_branch(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
 
         assert!(error.contains("checked out in"), "{error}");
         assert!(error.contains(&text(&other)), "{error}");
@@ -668,7 +688,7 @@ mod tests {
             .unwrap();
         assert!(added.success());
 
-        let error = kept_branch(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
 
         assert!(error.contains("checked out in"), "{error}");
         assert!(!worktree.exists());
@@ -700,7 +720,7 @@ mod tests {
         let rebasing = share_branch(&fixture, &worktree, "rebasing");
         pause_rebase(&rebasing, &["HEAD~1"]);
 
-        let error = kept_branch(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
 
         assert!(error.contains("rebase or bisect"), "{error}");
         assert!(fixture.has_branch("feature"));
@@ -727,7 +747,7 @@ mod tests {
             ],
         );
 
-        let error = kept_branch(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
 
         assert!(error.contains("rebase or bisect"), "{error}");
         assert!(fixture.has_branch("feature"));
@@ -742,7 +762,7 @@ mod tests {
         let bisecting = share_branch(&fixture, &worktree, "bisecting");
         git(&bisecting, &["bisect", "start", "HEAD", "HEAD~2"]);
 
-        let error = kept_branch(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
 
         assert!(error.contains("rebase or bisect"), "{error}");
         assert!(fixture.has_branch("feature"));
