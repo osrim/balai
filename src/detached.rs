@@ -1,8 +1,10 @@
 use std::env;
+use std::ffi::c_int;
 use std::fmt;
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
@@ -18,16 +20,13 @@ const DEADLINE: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(10);
 
-/// The process groups of the calls still running, ended when balai is interrupted.
-static RUNNING: Mutex<Running> = Mutex::new(Running {
-    groups: Vec::new(),
-    interrupted: false,
-});
+const INTERRUPTS: [c_int; 3] = [SIGINT, SIGTERM, SIGHUP];
 
-struct Running {
-    groups: Vec<Pid>,
-    interrupted: bool,
-}
+/// Set by the signal handler, so the thread the signal lands on knows before it runs on.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// The process groups of the calls still running, ended when balai is interrupted.
+static RUNNING: Mutex<Vec<Pid>> = Mutex::new(Vec::new());
 
 /// The deadline of each call: 30 s, or `BALAI_TEST_DEADLINE` seconds in a debug build.
 pub fn deadline() -> Duration {
@@ -65,7 +64,10 @@ pub fn seconds(duration: Duration) -> String {
 /// On Ctrl-C, SIGTERM or SIGHUP, kills every running call, then lets the signal end balai.
 /// The calls run in their own sessions, so the terminal's signals no longer reach them.
 pub fn end_calls_on_interrupt() -> io::Result<()> {
-    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
+    for signal in INTERRUPTS {
+        signal_hook::flag::register(signal, &INTERRUPTED)?;
+    }
+    let mut signals = Signals::new(INTERRUPTS)?;
     thread::Builder::new()
         .name("interrupt".to_owned())
         .spawn(move || {
@@ -78,14 +80,20 @@ pub fn end_calls_on_interrupt() -> io::Result<()> {
 }
 
 fn kill_all() {
-    let mut running = running();
-    running.interrupted = true;
-    for group in &running.groups {
+    for group in running().iter() {
         let _ = kill_process_group(*group, Signal::KILL);
     }
 }
 
-fn running() -> MutexGuard<'static, Running> {
+/// Once balai is interrupted, never returns: the interrupt thread ends balai by the signal,
+/// so nothing that the signal cut short is reported.
+pub fn halt_if_interrupted() {
+    while INTERRUPTED.load(Ordering::SeqCst) {
+        thread::park();
+    }
+}
+
+fn running() -> MutexGuard<'static, Vec<Pid>> {
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -141,10 +149,10 @@ impl Call {
         let mut running = running();
         let child = command.spawn()?;
         let group = Pid::from_child(&child);
-        if running.interrupted {
+        if INTERRUPTED.load(Ordering::SeqCst) {
             let _ = kill_process_group(group, Signal::KILL);
         }
-        running.groups.push(group);
+        running.push(group);
         Ok(Self {
             child,
             group,
@@ -174,7 +182,7 @@ impl Call {
     }
 
     fn reap(&mut self) -> io::Result<ExitStatus> {
-        running().groups.retain(|group| *group != self.group);
+        running().retain(|group| *group != self.group);
         self.reaped = true;
         self.child.wait()
     }

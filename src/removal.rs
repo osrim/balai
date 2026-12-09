@@ -63,10 +63,7 @@ fn remove_landed(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mu
             ));
         }
         let landed = Authorization::Landed {
-            default_branch: plan
-                .default_branches
-                .get(&identity.repo)
-                .map(String::as_str),
+            keeps_branch: plan.kept_branch(candidate).is_some(),
         };
         let outcome = worktree_removal::remove(identity, landed, home);
         prompt.progress().finished(index);
@@ -950,6 +947,29 @@ Pruned 1 stale record.\nKept 1 review.\n"
         assert!(!path.exists());
         assert!(fixture.has_branch("main"));
         assert!(fixture.has_branch("kept"));
+        assert!(summary.deleted_branches.is_empty(), "{summary}");
+    }
+
+    #[test]
+    fn keeps_the_branch_the_plan_keeps_after_its_other_checkout_switched_away() {
+        let fixture = Fixture::new();
+        let landed = fixture.worktree("shared");
+        let other = fixture.home.join("worktrees/other");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", "--force", &text(&other), "shared"],
+        );
+        fs::write(other.join("notes.txt"), "work in progress\n").unwrap();
+        let plan = fixture.plan();
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
+        assert_eq!(plan.reviews.len(), 1, "{plan}");
+        git(&other, &["switch", "-q", "--detach"]);
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!landed.exists());
+        assert!(fixture.has_branch("shared"));
+        assert!(summary.failures.is_empty(), "{summary}");
         assert!(summary.deleted_branches.is_empty(), "{summary}");
     }
 

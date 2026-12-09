@@ -11,15 +11,14 @@ use anyhow::{Context, Result, bail};
 
 use crate::git;
 use crate::identity::{Change, Identity};
-use crate::landed;
 use crate::safety;
 use crate::worktrees;
 
 /// What allowed the removal. It decides whether git may force it and what happens to the branch.
 #[derive(Clone, Copy)]
 pub enum Authorization<'a> {
-    /// Never forced; deletes the branch unless it is protected (D35) or moved since the plan.
-    Landed { default_branch: Option<&'a str> },
+    /// Never forced; deletes the branch unless the plan keeps it, or it moved or is in use since.
+    Landed { keeps_branch: bool },
     /// Keeps the branch; forced only when the person confirmed discarding files or submodules.
     Reviewed { confirmed: &'a Losses },
 }
@@ -271,13 +270,15 @@ pub fn remove(planned: &Identity, authorization: Authorization<'_>, home: &Path)
         return Outcome::Kept(error);
     }
     match authorization {
-        Authorization::Reviewed { .. } => Outcome::Removed {
-            deleted_branch: None,
+        Authorization::Landed {
+            keeps_branch: false,
+        } => match delete_landed_branch(planned) {
+            Ok(deleted_branch) => Outcome::Removed { deleted_branch },
+            Err(error) => Outcome::RemovedWithBranchError(error),
         },
-        Authorization::Landed { default_branch } => {
-            match delete_landed_branch(planned, default_branch) {
-                Ok(deleted_branch) => Outcome::Removed { deleted_branch },
-                Err(error) => Outcome::RemovedWithBranchError(error),
+        Authorization::Landed { keeps_branch: true } | Authorization::Reviewed { .. } => {
+            Outcome::Removed {
+                deleted_branch: None,
             }
         }
     }
@@ -328,15 +329,9 @@ impl fmt::Display for ChangedSincePlan {
 
 impl std::error::Error for ChangedSincePlan {}
 
-/// The name of the branch deleted, or `None` for a detached worktree or a protected branch.
-fn delete_landed_branch(
-    planned: &Identity,
-    default_branch: Option<&str>,
-) -> Result<Option<String>> {
-    if let Some(branch) = planned.lossy_branch()
-        && !landed::is_default_branch(&branch, default_branch)
-        && let (Some(reference), Some(head)) = (&planned.reference, &planned.head)
-    {
+/// The name of the branch deleted, or `None` for a detached worktree.
+fn delete_landed_branch(planned: &Identity) -> Result<Option<String>> {
+    if let (Some(reference), Some(head)) = (&planned.reference, &planned.head) {
         return delete_branch_at(&planned.repo, reference, head).map(Some);
     }
     Ok(None)
@@ -472,7 +467,7 @@ mod tests {
     };
 
     const LANDED: Authorization<'static> = Authorization::Landed {
-        default_branch: None,
+        keeps_branch: false,
     };
 
     /// The identity `git worktree list` gives `worktree` now.
@@ -582,12 +577,10 @@ mod tests {
     }
 
     #[test]
-    fn landed_removal_keeps_the_branch_the_repository_compares_with() {
+    fn landed_removal_keeps_a_branch_the_plan_keeps() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("trunk");
-        let landed = Authorization::Landed {
-            default_branch: Some("refs/remotes/origin/trunk"),
-        };
+        let landed = Authorization::Landed { keeps_branch: true };
 
         let outcome = remove(&planned(&fixture, &worktree), landed, &fixture.home);
 

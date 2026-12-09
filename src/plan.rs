@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::detached;
 use crate::display::{self, count, join_and, plural};
-use crate::gh::{PullRequest, Unavailable};
+use crate::gh::{self, PullRequest, Unavailable};
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{self, PullRequestSkip};
@@ -159,15 +159,23 @@ pub enum Step {
 }
 
 impl Failure {
-    /// The step's message, and git's own output when git failed.
+    /// The step's message, and the tool's own output when git or gh failed.
     fn message(&self) -> (String, Option<&str>) {
         let mut messages = Vec::new();
         for cause in self.error.chain() {
-            if let Some(failed) = cause.downcast_ref::<git::Failed>() {
+            let failed = match (
+                cause.downcast_ref::<git::Failed>(),
+                cause.downcast_ref::<gh::Failed>(),
+            ) {
+                (Some(failed), _) => Some(("git failed", &failed.stderr)),
+                (None, Some(failed)) => Some(("gh failed", &failed.stderr)),
+                (None, None) => None,
+            };
+            if let Some((tool_failed, output)) = failed {
                 if messages.is_empty() {
-                    messages.push("git failed".to_owned());
+                    messages.push(tool_failed.to_owned());
                 }
-                return (messages.join(": "), Some(&failed.stderr));
+                return (messages.join(": "), Some(output));
             }
             messages.push(cause.to_string());
         }
@@ -640,16 +648,19 @@ impl Unanswered {
                 let Some(first) = self.repositories.first() else {
                     return "check your network, then run balai again".to_owned();
                 };
-                let branch = default_branches.get(first).map_or("", |reference| {
-                    reference
-                        .strip_prefix("refs/remotes/origin/")
-                        .unwrap_or(reference)
-                });
-                let fetch = format!(
-                    "git -C {} fetch origin {branch}",
-                    display::folder(first, home)
-                );
-                format!("check your network, or run {}", fetch.trim_end())
+                let branch = default_branches
+                    .get(first)
+                    .map(|reference| {
+                        let name = reference
+                            .strip_prefix("refs/remotes/origin/")
+                            .unwrap_or(reference);
+                        format!(" {}", display::shell_word(name))
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "check your network, or run git -C {} fetch origin{branch}",
+                    display::shell_folder(first, home)
+                )
             }
             Call::PullRequestLookup => {
                 "run gh pr list in one of them, then run balai again".to_owned()
@@ -1332,6 +1343,23 @@ x pull request lookup: gh got no answer from github.com within 30 s\n    \
 1 repository not looked up: infra\n    \
 hint: run gh pr list in one of them, then run balai again\n"
             )
+        );
+    }
+
+    #[test]
+    fn the_fetch_hint_quotes_a_folder_with_a_space() {
+        let app = PathBuf::from("/Users/dev/team projects/app");
+        let unanswered = Unanswered {
+            call: Call::Fetch,
+            host: "github.com".to_owned(),
+            deadline: Duration::from_secs(30),
+            repositories: vec![app.clone()],
+        };
+        let default_branches = BTreeMap::from([(app, "refs/remotes/origin/main".to_owned())]);
+
+        assert_eq!(
+            unanswered.hint(Path::new("/Users/dev"), &default_branches),
+            "check your network, or run git -C ~/'team projects/app' fetch origin main"
         );
     }
 

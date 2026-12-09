@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use console::measure_text_width;
+
 pub fn count(n: usize, noun: &str) -> String {
     plural(n, noun, &format!("{noun}s"))
 }
@@ -21,7 +23,7 @@ pub fn join_and(items: &[String]) -> String {
     }
 }
 
-/// Lines of at most `width` characters, broken at spaces; a longer word keeps a line to itself.
+/// Lines of at most `width` terminal columns, broken at spaces; a longer word keeps a line to itself.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     wrap_hanging(text, width, 0)
 }
@@ -31,7 +33,7 @@ pub fn wrap_hanging(text: &str, width: usize, indent: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split(' ').filter(|word| !word.is_empty()) {
         match lines.last_mut() {
-            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+            Some(line) if measure_text_width(line) + 1 + measure_text_width(word) <= width => {
                 line.push(' ');
                 line.push_str(word);
             }
@@ -47,6 +49,25 @@ pub fn folder(path: &Path, home: &Path) -> String {
         Ok(inside) if !inside.as_os_str().is_empty() => format!("~/{}", inside.display()),
         _ => path.display().to_string(),
     })
+}
+
+/// `folder` as one word that a POSIX shell reads back as the path.
+pub fn shell_folder(path: &Path, home: &Path) -> String {
+    let folder = folder(path, home);
+    match folder.strip_prefix("~/") {
+        Some(inside) => format!("~/{}", shell_word(inside)),
+        None => shell_word(&folder),
+    }
+}
+
+/// `text` as one POSIX shell word, single-quoted unless every character is plain.
+pub fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// Writes control characters as escapes, so a name with a line break stays on one row.
@@ -142,6 +163,11 @@ mod tests {
     }
 
     #[test]
+    fn wraps_wide_characters_by_terminal_columns() {
+        assert_eq!(wrap("修正 機能 ab", 9), ["修正 機能", "ab"]);
+    }
+
+    #[test]
     fn keeps_a_word_longer_than_the_width_whole() {
         assert_eq!(wrap("a verylongword b", 4), ["a", "verylongword", "b"]);
     }
@@ -175,6 +201,32 @@ mod tests {
         assert_eq!(
             folder(path, Path::new(HOME)),
             "~/new\\nline\\tfolder\\u{1b}[31m"
+        );
+    }
+
+    #[test]
+    fn a_shell_reads_a_folder_written_as_a_shell_word_back_as_the_path() {
+        for path in [
+            "/Users/dev/projects/infra",
+            "/Users/dev/team projects/o'brien app",
+            "/Users/dev/café/$HOME `id`",
+            "/Volumes/my work/app",
+        ] {
+            let shell = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "printf %s {}",
+                    shell_folder(Path::new(path), Path::new(HOME))
+                ))
+                .env("HOME", HOME)
+                .output()
+                .unwrap();
+
+            assert_eq!(String::from_utf8_lossy(&shell.stdout), path);
+        }
+        assert_eq!(
+            shell_folder(Path::new("/Users/dev/team projects/app"), Path::new(HOME)),
+            "~/'team projects/app'"
         );
     }
 
