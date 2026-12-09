@@ -209,10 +209,15 @@ fn fetched_default_branch(repo: &Path, has_origin: bool) -> Result<Option<Defaul
     };
     let tracking = format!("refs/remotes/{REMOTE}/{branch}");
     let refspec = format!("+refs/heads/{branch}:{tracking}");
-    let fetch =
-        git::output(git::at(repo).args(["fetch", "--no-auto-maintenance", REMOTE, &refspec]))
-            .map(drop)
-            .with_context(|| format!("can't fetch {branch} from {REMOTE}"));
+    let fetch = git::output(git::at(repo).args([
+        "fetch",
+        "--no-auto-maintenance",
+        "--no-recurse-submodules",
+        REMOTE,
+        &refspec,
+    ]))
+    .map(drop)
+    .with_context(|| format!("can't fetch {branch} from {REMOTE}"));
     Ok(Some(DefaultBranch {
         reference: tracking,
         fetch,
