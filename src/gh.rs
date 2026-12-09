@@ -46,11 +46,6 @@ impl PullRequests for Cli {
         match run(["auth", "status", "--active", "--hostname", HOST]) {
             Err(error) if error.kind() == ErrorKind::NotFound => Some("gh isn't installed"),
             Err(_) => Some("gh can't run"),
-            Ok(output)
-                if String::from_utf8_lossy(&output.stderr).contains("unknown flag: --active") =>
-            {
-                Some("gh is older than 2.57")
-            }
             Ok(output) if !output.status.success() => Some("gh isn't logged in"),
             Ok(_) => None,
         }
