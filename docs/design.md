@@ -114,8 +114,10 @@ A worktree has **landed** when one of these is true:
 
 balai looks only at linked worktrees that are idle. The main checkout is never
 a candidate. A linked worktree is idle when neither its files nor its git
-state changed within its idle period, which defaults to 3 days. balai checks
-the git state first and does not inspect a recently used worktree further.
+state changed within its idle period, which defaults to 3 days. When balai
+reads the git folder from the worktree's `.git` file, it checks the git state
+first and does not inspect a recently used worktree further. Otherwise it lists
+the files first.
 
 For each idle linked worktree, balai does one of these:
 

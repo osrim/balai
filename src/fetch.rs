@@ -26,6 +26,7 @@ fn run(fetch: &Fetch) -> Result<()> {
     git::output(git::at(fetch.repo).args([
         "fetch",
         "--no-auto-maintenance",
+        "--no-recurse-submodules",
         fetch.remote,
         &fetch.refspec,
     ]))
