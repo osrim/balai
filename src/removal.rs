@@ -543,6 +543,19 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_non_utf8_branch_checked_out_in_another_worktree() {
+        let Some((fixture, path)) = worktree_on_non_utf8_branch() else {
+            return;
+        };
+        let head = git(&path, &["rev-parse", "HEAD"]);
+
+        let result = delete_branch_at(&fixture.repo, NON_UTF8_REF, head.trim());
+
+        assert!(result.is_err());
+        assert!(has_ref(&fixture.repo, NON_UTF8_REF));
+    }
+
+    #[test]
     fn deletes_a_symbolic_ref_without_deleting_its_target() {
         let fixture = Fixture::new();
         git(
