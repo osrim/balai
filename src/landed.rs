@@ -85,53 +85,25 @@ impl<'a> Rule<'a> {
         }
     }
 
-    /// Checks the worktrees against the resolved default branch, which `fetch_default_branches` has fetched.
+    /// Judges the worktrees from what their commits show, looking up pull requests where those
+    /// leave the verdict open.
     pub fn check<'w>(
         &mut self,
-        repo: &Path,
-        resolution: Resolution,
-        worktrees: impl IntoIterator<Item = &'w Identity>,
+        comparison: Comparison,
+        worktrees: impl IntoIterator<Item = (&'w Identity, Result<Commits>)>,
     ) -> RepositoryCheck {
-        let mut failures = Vec::new();
-        let Resolution {
-            origin_url,
+        let Comparison {
+            repo,
             default_branch,
-        } = resolution;
-        let failure = |step: fn(PathBuf) -> Step, error| Failure {
-            step: step(repo.to_owned()),
-            error,
-        };
-        let (default_branch, failed) = match default_branch {
-            Ok(Some(DefaultBranch {
-                reference, source, ..
-            })) => (
-                Some(reference),
-                source
-                    .into_fetch_result()
-                    .err()
-                    .map(|error| failure(Step::Fetch, error)),
-            ),
-            Ok(None) => (None, None),
-            Err(error) => (None, Some(failure(Step::Repository, error))),
-        };
-        let compared_with = match failed {
-            None => default_branch.clone().ok_or("default branch not found"),
-            Some(failed) => {
-                match failed.error.downcast_ref::<NoAnswer>() {
-                    Some(NoAnswer {
-                        host: Some(host),
-                        deadline,
-                    }) => self.record_unanswered(Call::Fetch, host, *deadline, repo),
-                    _ => failures.push(failed),
-                }
-                Err("fetch failed")
-            }
-        };
-        let origin = origin_url.map(origin).unwrap_or_else(|error| {
-            failures.push(failure(Step::Repository, error));
-            Origin::Missing
-        });
-        let verdicts = self.verdicts(repo, worktrees, &compared_with, &origin);
+            compared_with,
+            origin,
+            failures,
+            unanswered_fetch,
+        } = comparison;
+        if let Some((host, deadline)) = unanswered_fetch {
+            self.record_unanswered(Call::Fetch, &host, deadline, &repo);
+        }
+        let verdicts = self.verdicts(&repo, worktrees, &compared_with, &origin);
         RepositoryCheck {
             verdicts,
             default_branch,
@@ -158,13 +130,13 @@ impl<'a> Rule<'a> {
     fn verdicts<'w>(
         &mut self,
         repo: &Path,
-        worktrees: impl IntoIterator<Item = &'w Identity>,
+        worktrees: impl IntoIterator<Item = (&'w Identity, Result<Commits>)>,
         compared_with: &Result<String, &'static str>,
         origin: &Origin,
     ) -> Vec<Result<Verdict>> {
         let local: Vec<Result<Local<'w>>> = worktrees
             .into_iter()
-            .map(|identity| self.local_verdict(identity, compared_with, origin))
+            .map(|(identity, commits)| Ok(self.local_verdict(identity, commits?, origin)))
             .collect();
         let lookups: Vec<Lookup> = local
             .iter()
@@ -233,33 +205,23 @@ impl<'a> Rule<'a> {
             .collect()
     }
 
-    /// What the worktree's own commits show, and whether its pull requests still need a lookup.
+    /// Whether the worktree's pull requests still need a lookup after what its commits show.
     fn local_verdict<'w>(
         &mut self,
         identity: &'w Identity,
-        compared_with: &Result<String, &'static str>,
+        commits: Commits,
         origin: &Origin,
-    ) -> Result<Local<'w>> {
-        let mut reasons = Vec::new();
-        let in_default_branch = match (compared_with, &identity.head) {
-            (Ok(_), None) => {
-                reasons.push("no commits");
-                false
-            }
-            (Ok(reference), Some(head)) => commit_is_in(&identity.path, head, reference)?,
-            (Err(reason), _) => {
-                reasons.push(*reason);
-                false
-            }
-        };
+    ) -> Local<'w> {
         let pull_request = match &identity.head {
-            Some(head) if !in_default_branch => self.pull_request_check(identity, head, origin),
+            Some(head) if !commits.in_default_branch => {
+                self.pull_request_check(identity, head, origin)
+            }
             _ => PullRequestCheck::NotNeeded,
         };
-        Ok(Local {
-            reasons,
+        Local {
+            reasons: commits.reasons,
             pull_request,
-        })
+        }
     }
 
     fn pull_request_check<'w>(
@@ -318,6 +280,102 @@ impl<'a> Rule<'a> {
     }
 }
 
+/// What a repository's worktrees are compared with after the fetch, read without git.
+pub struct Comparison {
+    repo: PathBuf,
+    default_branch: Option<String>,
+    compared_with: Result<String, &'static str>,
+    origin: Origin,
+    failures: Vec<Failure>,
+    /// The host the fetch got no answer from, and the deadline it waited.
+    unanswered_fetch: Option<(String, Duration)>,
+}
+
+impl Comparison {
+    /// `resolution` is the repository's, after `fetch_default_branches`.
+    pub fn new(repo: &Path, resolution: Resolution) -> Self {
+        let mut failures = Vec::new();
+        let mut unanswered_fetch = None;
+        let Resolution {
+            origin_url,
+            default_branch,
+        } = resolution;
+        let failure = |step: fn(PathBuf) -> Step, error| Failure {
+            step: step(repo.to_owned()),
+            error,
+        };
+        let (default_branch, failed) = match default_branch {
+            Ok(Some(DefaultBranch {
+                reference, source, ..
+            })) => (
+                Some(reference),
+                source
+                    .into_fetch_result()
+                    .err()
+                    .map(|error| failure(Step::Fetch, error)),
+            ),
+            Ok(None) => (None, None),
+            Err(error) => (None, Some(failure(Step::Repository, error))),
+        };
+        let compared_with = match failed {
+            None => default_branch.clone().ok_or("default branch not found"),
+            Some(failed) => {
+                match failed.error.downcast_ref::<NoAnswer>() {
+                    Some(NoAnswer {
+                        host: Some(host),
+                        deadline,
+                    }) => unanswered_fetch = Some((host.clone(), *deadline)),
+                    _ => failures.push(failed),
+                }
+                Err("fetch failed")
+            }
+        };
+        let origin = origin_url.map(origin).unwrap_or_else(|error| {
+            failures.push(failure(Step::Repository, error));
+            Origin::Missing
+        });
+        Self {
+            repo: repo.to_owned(),
+            default_branch,
+            compared_with,
+            origin,
+            failures,
+            unanswered_fetch,
+        }
+    }
+
+    /// Only a repository whose origin is on GitHub can look up pull requests.
+    pub fn has_github_origin(&self) -> bool {
+        matches!(self.origin, Origin::GitHub(_))
+    }
+
+    /// What the worktree's own commits show; several worktrees can be checked at once.
+    pub fn commits(&self, identity: &Identity) -> Result<Commits> {
+        let mut reasons = Vec::new();
+        let in_default_branch = match (&self.compared_with, &identity.head) {
+            (Ok(_), None) => {
+                reasons.push("no commits");
+                false
+            }
+            (Ok(reference), Some(head)) => commit_is_in(&identity.path, head, reference)?,
+            (Err(reason), _) => {
+                reasons.push(*reason);
+                false
+            }
+        };
+        Ok(Commits {
+            reasons,
+            in_default_branch,
+        })
+    }
+}
+
+/// A worktree's verdict from its commits alone.
+pub struct Commits {
+    reasons: Vec<&'static str>,
+    in_default_branch: bool,
+}
+
 /// A worktree's verdict before its pull request lookup.
 struct Local<'w> {
     reasons: Vec<&'static str>,
@@ -341,7 +399,7 @@ pub fn is_default_branch(branch: &str, default_branch: Option<&str>) -> bool {
         })
 }
 
-/// A repository's default branch, resolved in repository order and fetched later on the pool.
+/// A repository's default branch, resolved before the fetch, which runs on the pool.
 pub struct DefaultBranch {
     repo: PathBuf,
     reference: String,
@@ -382,10 +440,6 @@ pub struct Resolution {
 impl Resolution {
     pub fn default_branch_to_fetch(&mut self) -> Option<&mut DefaultBranch> {
         self.default_branch.as_mut().ok()?.as_mut()
-    }
-
-    pub fn has_github_origin(&self) -> bool {
-        matches!(&self.origin_url, Ok(Some(url)) if github_repository(url).is_some())
     }
 }
 
@@ -582,12 +636,32 @@ mod tests {
         resolution
     }
 
+    /// Runs the stages planning runs on the pool and in order, one after the other.
+    fn check_with<'w>(
+        rule: &mut Rule,
+        repo: &Path,
+        resolution: Resolution,
+        worktrees: impl IntoIterator<Item = &'w Identity>,
+    ) -> RepositoryCheck {
+        let comparison = Comparison::new(repo, resolution);
+        let worktrees: Vec<(&Identity, Result<Commits>)> = worktrees
+            .into_iter()
+            .map(|identity| (identity, comparison.commits(identity)))
+            .collect();
+        rule.check(comparison, worktrees)
+    }
+
     fn check(fixture: &Fixture, github: &mut GitHub, worktrees: &[&Path]) -> RepositoryCheck {
         let identities: Vec<Identity> = worktrees
             .iter()
             .map(|worktree| fixture.identity(worktree))
             .collect();
-        Rule::new(github).check(&fixture.repo, fetched(&fixture.repo), &identities)
+        check_with(
+            &mut Rule::new(github),
+            &fixture.repo,
+            fetched(&fixture.repo),
+            &identities,
+        )
     }
 
     fn verdict(fixture: &Fixture, github: &mut GitHub, worktree: &Path) -> Verdict {
@@ -810,7 +884,8 @@ mod tests {
         let worktree = fixture.worktree("feature");
         let unfetched = resolve_default_branch(&fixture.repo);
 
-        let check = Rule::new(&mut GitHub::default()).check(
+        let check = check_with(
+            &mut Rule::new(&mut GitHub::default()),
             &fixture.repo,
             unfetched,
             [&fixture.identity(&worktree)],
@@ -1125,8 +1200,9 @@ mod tests {
         let mut github = GitHub::silent();
         let mut rule = Rule::new(&mut github);
 
-        let checks = [fetched(&fixture.repo), fetched(&fixture.repo)]
-            .map(|default_branch| rule.check(&fixture.repo, default_branch, &identities));
+        let checks = [fetched(&fixture.repo), fetched(&fixture.repo)].map(|default_branch| {
+            check_with(&mut rule, &fixture.repo, default_branch, &identities)
+        });
 
         let unanswered: Vec<Unanswered> = rule.unanswered().collect();
         assert_eq!(github.calls.len(), 1);
@@ -1174,7 +1250,12 @@ mod tests {
         let mut rule = Rule::new(&mut github);
 
         let identities = [&one, &two, &landed_worktree].map(|path| fixture.identity(path));
-        rule.check(&fixture.repo, fetched(&fixture.repo), &identities);
+        check_with(
+            &mut rule,
+            &fixture.repo,
+            fetched(&fixture.repo),
+            &identities,
+        );
 
         assert_eq!(
             rule.skipped_checks().collect::<Vec<_>>(),
@@ -1195,8 +1276,8 @@ mod tests {
         let mut github = GitHub::unavailable(gh::Unavailable::LoginUnconfirmed);
         let mut rule = Rule::new(&mut github);
 
-        rule.check(&fixture.repo, fetched(&fixture.repo), [&one]);
-        rule.check(&fixture.repo, fetched(&fixture.repo), [&two]);
+        check_with(&mut rule, &fixture.repo, fetched(&fixture.repo), [&one]);
+        check_with(&mut rule, &fixture.repo, fetched(&fixture.repo), [&two]);
 
         assert_eq!(
             rule.skipped_checks().collect::<Vec<_>>(),
@@ -1216,7 +1297,12 @@ mod tests {
         let mut github = GitHub::default();
         let mut rule = Rule::new(&mut github);
 
-        let check = rule.check(&fixture.repo, fetched(&fixture.repo), [&worktree]);
+        let check = check_with(
+            &mut rule,
+            &fixture.repo,
+            fetched(&fixture.repo),
+            [&worktree],
+        );
 
         assert_eq!(check.github_repository, None);
         assert_eq!(
@@ -1241,7 +1327,12 @@ mod tests {
         let mut github = GitHub::default();
         let mut rule = Rule::new(&mut github);
 
-        rule.check(&fixture.repo, fetched(&fixture.repo), [&worktree]);
+        check_with(
+            &mut rule,
+            &fixture.repo,
+            fetched(&fixture.repo),
+            [&worktree],
+        );
 
         assert_eq!(rule.skipped_checks().count(), 0);
         drop(rule);
@@ -1273,7 +1364,8 @@ mod tests {
         let mut github = GitHub::default().with("detached", State::Merged, &head(&worktree));
         let mut rule = Rule::new(&mut github);
 
-        let check = rule.check(
+        let check = check_with(
+            &mut rule,
             &fixture.repo,
             fetched(&fixture.repo),
             [&fixture.identity(&worktree)],
@@ -1304,7 +1396,8 @@ mod tests {
         let mut github = GitHub::default();
         let mut rule = Rule::new(&mut github);
 
-        let check = rule.check(
+        let check = check_with(
+            &mut rule,
             &fixture.repo,
             fetched(&fixture.repo),
             [&fixture.identity(&worktree)],
@@ -1331,7 +1424,8 @@ mod tests {
         let mut github = GitHub::unavailable(gh::Unavailable::NotFound);
         let mut rule = Rule::new(&mut github);
 
-        rule.check(
+        check_with(
+            &mut rule,
             &fixture.repo,
             fetched(&fixture.repo),
             [&fixture.identity(&worktree)],
@@ -1350,7 +1444,8 @@ mod tests {
         let mut github = GitHub::default();
         let mut rule = Rule::new(&mut github);
 
-        let check = rule.check(
+        let check = check_with(
+            &mut rule,
             &fixture.repo,
             fetched(&fixture.repo),
             [&fixture.identity(&worktree)],
@@ -1372,7 +1467,8 @@ mod tests {
         let mut github = GitHub::default();
         let mut rule = Rule::new(&mut github);
 
-        rule.check(
+        check_with(
+            &mut rule,
             &fixture.repo,
             fetched(&fixture.repo),
             [&fixture.identity(&worktree)],

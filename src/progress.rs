@@ -8,7 +8,7 @@ use console::{measure_text_width, truncate_str};
 use crate::style;
 use crate::term::Decision;
 
-pub const CHECKING: &str = "Checking repositories";
+pub const CHECKING: &str = "Checking worktrees";
 pub const FETCHING: &str = "Fetching repositories";
 pub const LOOKING_UP: &str = "Looking up pull requests";
 pub const MEASURING: &str = "Measuring sizes";
@@ -674,7 +674,7 @@ mod tests {
         let text = written.text();
         assert!(text.contains("\r⠙ "), "{text:?}");
         assert!(
-            text.contains(" Checking repositories, 0 of 1: api\x1b[K"),
+            text.contains(" Checking worktrees, 0 of 1: api\x1b[K"),
             "{text:?}"
         );
     }

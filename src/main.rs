@@ -10,6 +10,7 @@ mod identity;
 mod landed;
 mod lock;
 mod plan;
+mod pool;
 mod progress;
 mod prompt;
 mod removal;
