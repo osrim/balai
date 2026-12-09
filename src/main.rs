@@ -101,7 +101,13 @@ fn remove_then_review(
 
 fn build_plan(config: &Config, home: &Path) -> Plan {
     let idle_period = DAY * config.worktrees.idle_days;
-    worktrees::plan(&config.roots, idle_period, SystemTime::now(), home)
+    worktrees::plan(
+        &config.roots,
+        idle_period,
+        SystemTime::now(),
+        home,
+        &mut gh::Cli,
+    )
 }
 
 fn exit_code(succeeded: bool) -> ExitCode {

@@ -4,6 +4,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::landed::PullRequests;
+
 pub const HOST: &str = "github.com";
 const PULL_REQUEST_LIMIT: &str = "1000";
 const PULL_REQUEST_FIELDS: &str = ".[] | [.state, .headRefOid, .url] | @tsv";
@@ -15,7 +17,7 @@ pub enum State {
     Merged,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PullRequest {
     pub state: State,
     pub head: String,
@@ -32,42 +34,47 @@ impl fmt::Display for State {
     }
 }
 
-pub fn unavailable_reason() -> Option<&'static str> {
-    match Command::new("gh")
-        .args(["auth", "status", "--active", "--hostname", HOST])
-        .output()
-    {
-        Err(error) if error.kind() == ErrorKind::NotFound => Some("gh isn't installed"),
-        Err(_) => Some("gh can't run"),
-        Ok(output)
-            if String::from_utf8_lossy(&output.stderr).contains("unknown flag: --active") =>
-        {
-            Some("gh is older than 2.57")
-        }
-        Ok(output) if !output.status.success() => Some("gh isn't logged in"),
-        Ok(_) => None,
-    }
-}
+/// Looks up pull requests by running the `gh` found on PATH.
+pub struct Cli;
 
-pub fn pull_requests(repository: &str, branch: &str) -> Result<Vec<PullRequest>> {
-    let output = Command::new("gh")
-        .args(["pr", "list", "--repo", &format!("{HOST}/{repository}")])
-        .args(["--head", branch, "--state", "all"])
-        .args(["--limit", PULL_REQUEST_LIMIT])
-        .args(["--json", "state,headRefOid,url"])
-        .args(["--jq", PULL_REQUEST_FIELDS])
-        .output()
-        .context("can't run gh")?;
-    if !output.status.success() {
-        bail!(
-            "gh failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+impl PullRequests for Cli {
+    fn unavailable_reason(&mut self) -> Option<&'static str> {
+        match Command::new("gh")
+            .args(["auth", "status", "--active", "--hostname", HOST])
+            .output()
+        {
+            Err(error) if error.kind() == ErrorKind::NotFound => Some("gh isn't installed"),
+            Err(_) => Some("gh can't run"),
+            Ok(output)
+                if String::from_utf8_lossy(&output.stderr).contains("unknown flag: --active") =>
+            {
+                Some("gh is older than 2.57")
+            }
+            Ok(output) if !output.status.success() => Some("gh isn't logged in"),
+            Ok(_) => None,
+        }
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(parse_pull_request)
-        .collect()
+
+    fn pull_requests(&mut self, repository: &str, branch: &str) -> Result<Vec<PullRequest>> {
+        let output = Command::new("gh")
+            .args(["pr", "list", "--repo", &format!("{HOST}/{repository}")])
+            .args(["--head", branch, "--state", "all"])
+            .args(["--limit", PULL_REQUEST_LIMIT])
+            .args(["--json", "state,headRefOid,url"])
+            .args(["--jq", PULL_REQUEST_FIELDS])
+            .output()
+            .context("can't run gh")?;
+        if !output.status.success() {
+            bail!(
+                "gh failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(parse_pull_request)
+            .collect()
+    }
 }
 
 fn parse_pull_request(line: &str) -> Result<PullRequest> {
