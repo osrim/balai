@@ -55,7 +55,7 @@ impl NoMatch {
         let misses: Vec<String> = self
             .misses
             .iter()
-            .map(|miss| format!("`{}`", display::escaped(&miss.to_string_lossy())))
+            .map(|miss| display::shell_word(&display::escaped(&miss.to_string_lossy())))
             .collect();
         let message = format!("no repository matches {}", join_and(&misses));
         if self.found.is_empty() {
@@ -181,8 +181,21 @@ mod tests {
 
         assert_eq!(
             Styled::new(&Report(&error), Decision::PLAIN).to_string(),
-            "error: no repository matches `webap`\n\
+            "error: no repository matches webap\n\
              hint: balai found these under ~/projects: alpha, webapp\n"
+        );
+    }
+
+    #[test]
+    fn the_error_writes_each_miss_as_the_shell_word_typed() {
+        let (_dir, found) = found(&["alpha"]);
+        let error = select(&found, &values(&["gamma", "my app", "a\nb"])).unwrap_err();
+
+        let error = error.error(&[], Path::new("/Users/dev"), 80);
+
+        assert_eq!(
+            error.to_string(),
+            r"no repository matches gamma, 'my app' and 'a\nb'"
         );
     }
 }
