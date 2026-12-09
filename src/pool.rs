@@ -63,10 +63,11 @@ fn on_workers<T: Send, R: Send>(
         let handles: Vec<_> = (0..workers.min(count))
             .filter_map(|_| thread::Builder::new().spawn_scoped(scope, worker).ok())
             .collect();
-        handles
+        let panics: Vec<Panic> = handles
             .into_iter()
             .filter_map(|handle| handle.join().err())
-            .next()
+            .collect();
+        panics.into_iter().next()
     });
     let results = results
         .into_iter()
@@ -156,6 +157,23 @@ mod tests {
         let expected: Vec<Option<usize>> = items
             .iter()
             .map(|item| (![0, 5].contains(item)).then_some(*item))
+            .collect();
+        assert_eq!(results, expected);
+    }
+
+    #[test]
+    fn two_items_whose_workers_panic_at_once_have_no_result_and_the_others_still_run() {
+        let failing = [3, 5];
+        let items: Vec<usize> = (0..12).collect();
+
+        let results = first_alone_then_pooled(items.clone(), |item| {
+            assert!(!failing.contains(&item), "worker failed on {item}");
+            item
+        });
+
+        let expected: Vec<Option<usize>> = items
+            .iter()
+            .map(|item| (!failing.contains(item)).then_some(*item))
             .collect();
         assert_eq!(results, expected);
     }
