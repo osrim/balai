@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::detached;
 use crate::display::{self, count, join_and, plural};
-use crate::gh::{PullRequest, Unavailable};
+use crate::gh::{self, PullRequest, Unavailable};
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{self, PullRequestSkip};
@@ -159,15 +159,23 @@ pub enum Step {
 }
 
 impl Failure {
-    /// The step's message, and git's own output when git failed.
+    /// The step's message, and the tool's own output when git or gh failed.
     fn message(&self) -> (String, Option<&str>) {
         let mut messages = Vec::new();
         for cause in self.error.chain() {
-            if let Some(failed) = cause.downcast_ref::<git::Failed>() {
+            let failed = match (
+                cause.downcast_ref::<git::Failed>(),
+                cause.downcast_ref::<gh::Failed>(),
+            ) {
+                (Some(failed), _) => Some(("git failed", &failed.stderr)),
+                (None, Some(failed)) => Some(("gh failed", &failed.stderr)),
+                (None, None) => None,
+            };
+            if let Some((tool_failed, output)) = failed {
                 if messages.is_empty() {
-                    messages.push("git failed".to_owned());
+                    messages.push(tool_failed.to_owned());
                 }
-                return (messages.join(": "), Some(&failed.stderr));
+                return (messages.join(": "), Some(output));
             }
             messages.push(cause.to_string());
         }
