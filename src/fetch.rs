@@ -51,6 +51,7 @@ fn run(fetch: &Fetch, deadline: Duration, silent_hosts: &Mutex<HashSet<Host>>) -
         "fetch",
         "--no-auto-maintenance",
         "--no-write-fetch-head",
+        "--no-recurse-submodules",
         fetch.remote,
         &fetch.refspec,
     ]);

@@ -3,7 +3,8 @@
 balai looks up the pull requests of a repository's worktrees with one
 read-only GraphQL query, which it sends through `gh api graphql`. The query
 has one aliased `pullRequests(headRefName:)` field per branch, for at most 50
-branches per call, and calls run one at a time. Branch names, the repository,
+branches per call, and calls run one at a time; a branch with over 100 pull
+requests can need follow-up calls. Branch names, the repository,
 and page cursors travel as `-f` string variables and never enter the query
 text. `gh` still owns the login, so balai stores no credential, as
 [ADR 0001](0001-run-git-and-gh-clis.md) requires. One `gh pr list` per branch
