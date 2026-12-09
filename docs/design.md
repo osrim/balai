@@ -163,8 +163,9 @@ attached, so an unattended run never waits for input.
   calls on Ctrl-C, with `tempfile` for tests.
 - The code is one crate, organized by concern: command line, config,
   worktrees, the `git` and `gh` runners, and the report. Each run builds a
-  plan, then applies it, so a dry run stops after the plan. A `Target` trait
-  comes when the second target does.
+  plan, then applies it, so a dry run stops after the plan. Each target
+  implements the `Target` trait, which plans, lists the plan, applies it, and
+  sums up the outcome. Worktrees are its first implementation.
 
 ## Worktree removal
 

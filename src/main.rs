@@ -21,6 +21,7 @@ mod scope;
 mod screen;
 mod size;
 mod style;
+mod target;
 mod term;
 mod worktree_removal;
 mod worktrees;
@@ -29,28 +30,23 @@ mod worktrees;
 mod test_support;
 
 use std::env;
-use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 use cli::{CleanArgs, Command};
-use config::Config;
 use console::{Key, Term};
 use error::{Hinted, Report};
-use plan::{DryRunFooter, Listing, Plan};
 use progress::{Phase, Progress};
-use prompt::{Choice, Interrupted, Launch, Prompt};
+use prompt::{Choice, Interrupted, Prompt};
 use question::{Field, List, Pressed, YesNo};
-use removal::Summary;
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
+use target::{Target, View};
 use term::Decision;
 
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const WRONG_ARGUMENTS: u8 = 2;
 const STOPPED_BY_CTRL_C: u8 = 130;
 
@@ -77,61 +73,42 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         .then(|| termios::tcgetwinsize(io::stdout()).ok())
         .flatten()
         .map(|size| size.ws_col);
-    let width = env.width(stdout_columns);
-    let listing = |plan| Listing {
-        plan,
-        home: &home,
-        roots: &config.roots,
-        config: &config_path,
-        idle_days: config.worktrees.idle_days,
-        width,
+    let view = View {
+        width: env.width(stdout_columns),
         dry_run: args.dry_run,
         verbose: args.verbose,
     };
+    let target: &mut dyn Target =
+        &mut target::worktrees::Worktrees::new(&config, &config_path, &args.repos, &home);
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
         let width = env.width(stderr_columns());
         screen.show_fatal(&Report(&no_match.error(&config.roots, &home, width)))?;
         anyhow::Ok(ExitCode::from(WRONG_ARGUMENTS))
     };
     if args.dry_run {
-        let plan = match build_plan(&config, &args.repos, &home, env, screen) {
-            Ok(plan) => plan,
-            Err(no_match) => return wrong_repos(no_match, screen),
-        };
-        screen.print(&listing(&plan))?;
-        screen.show(&DryRunFooter {
-            plan: &plan,
-            repos: &args.repos,
-            verbose: args.verbose,
-            width,
-        })?;
-        return Ok(exit_code(!plan.has_failed_steps()));
+        if let Err(no_match) = plan(target, &config.roots, &home, env, screen) {
+            return wrong_repos(no_match, screen);
+        }
+        screen.print(&*target.listing(view))?;
+        screen.show(&*target.dry_run_note(view))?;
+        return Ok(exit_code(!target.has_failed_steps()));
     }
     require_terminal(io::stdin().is_terminal() && io::stderr().is_terminal(), env)?;
     let _lock = lock::acquire(&home)?;
-    let plan = match build_plan(&config, &args.repos, &home, env, screen) {
-        Ok(plan) => plan,
-        Err(no_match) => return wrong_repos(no_match, screen),
-    };
-    screen.print(&listing(&plan))?;
-    let summary = remove_then_review(
-        &plan,
-        &home,
-        &mut Terminal { screen, env },
-        &mut prompt::System,
-    )?;
-    screen.print(&removal::Report {
-        summary: &summary,
-        repositories: &plan.repositories(),
-        home: &home,
-        width,
-    })?;
-    if summary.interrupted {
+    if let Err(no_match) = plan(target, &config.roots, &home, env, screen) {
+        return wrong_repos(no_match, screen);
+    }
+    screen.print(&*target.listing(view))?;
+    let applied = target.apply(&mut Terminal { screen, env }, &mut prompt::System);
+    let stopped = matches!(&applied, Err(error) if error.is::<Interrupted>());
+    if !stopped {
+        applied?;
+    }
+    screen.print(&*target.outcome(view))?;
+    if stopped {
         return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
     }
-    Ok(exit_code(
-        !plan.has_failed_steps() && summary.failures.is_empty(),
-    ))
+    Ok(exit_code(!target.has_failed_steps()))
 }
 
 const DRY_RUN_HINT: &str = "run balai clean --dry-run to see the plan";
@@ -159,49 +136,20 @@ fn require_terminal(has_terminal: bool, env: &term::Env) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn remove_then_review(
-    plan: &Plan,
-    home: &Path,
-    prompt: &mut dyn Prompt,
-    launch: &mut dyn Launch,
-) -> anyhow::Result<Summary> {
-    let mut summary = Summary::for_plan(plan);
-    let answered = removal::run(plan, home, prompt, &mut summary)
-        .and_then(|()| review::ask_each(plan, home, prompt, launch, &mut summary));
-    match answered {
-        Err(error) if error.is::<Interrupted>() => summary.interrupted = true,
-        answered => answered?,
-    }
-    Ok(summary)
-}
-
 /// Plans with the live line on screen, which the first write after it clears.
-fn build_plan(
-    config: &Config,
-    repos: &[OsString],
+fn plan(
+    target: &mut dyn Target,
+    roots: &[PathBuf],
     home: &Path,
     env: &term::Env,
     screen: &mut Screen,
-) -> Result<Plan, NoMatch> {
-    let roots = config
-        .roots
+) -> Result<(), NoMatch> {
+    let roots = roots
         .iter()
         .map(|root| display::folder(root, home))
         .collect();
     screen.start_progress(env, Phase::Discovery { roots });
-    let cutoff = SystemTime::now()
-        .checked_sub(DAY * config.worktrees.idle_days)
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    let deadline = detached::deadline();
-    worktrees::plan(
-        &config.roots,
-        repos,
-        cutoff,
-        home,
-        deadline,
-        &mut gh::Cli { deadline },
-        screen.progress(),
-    )
+    target.plan(screen.progress())
 }
 
 fn stderr_columns() -> Option<u16> {
