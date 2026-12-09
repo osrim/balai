@@ -1,0 +1,178 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+use crate::display::{self, plural};
+use crate::plan::{Failed, Failure, Step};
+use crate::progress::Phase;
+use crate::prompt::{Interrupted, Prompt};
+use crate::safety;
+use crate::screen::Render;
+use crate::size::Size;
+use crate::style;
+use crate::term::Decision;
+
+/// How a target counts the files and folders it removes, such as "2 Worktrunk trash entries".
+pub struct Noun {
+    pub one: String,
+    pub many: String,
+}
+
+impl Noun {
+    pub fn count(&self, n: usize) -> String {
+        plural(n, &self.one, &self.many)
+    }
+}
+
+/// One question for all of a target's files and folders, the removals after a yes, and what
+/// they removed and kept.
+#[derive(Debug, Default)]
+pub struct Removal {
+    asked: bool,
+    interrupted: bool,
+    removed: usize,
+    kept: usize,
+    freed: Size,
+    failures: Vec<Failure>,
+}
+
+/// What one run of the removals works through.
+pub struct Batch<'a> {
+    pub noun: &'a Noun,
+    pub entries: Vec<(&'a Path, Size)>,
+    /// How the live line names each entry while it goes.
+    pub activity: &'static str,
+    pub items: Vec<String>,
+    pub home: &'a Path,
+}
+
+impl Removal {
+    /// Asks once to remove every entry and removes them on yes; asks nothing without entries.
+    pub fn ask(&mut self, prompt: &mut dyn Prompt, batch: Batch) -> Result<()> {
+        if batch.entries.is_empty() {
+            return Ok(());
+        }
+        self.asked = true;
+        self.kept = batch.entries.len();
+        prompt.show(&"\n".to_owned());
+        let total: Size = batch.entries.iter().map(|(_, size)| *size).sum();
+        let question = format!("Remove {} ({total})?", batch.noun.count(self.kept));
+        match prompt.confirm(&question) {
+            Ok(true) => {
+                self.kept = 0;
+                self.remove_each(prompt, batch);
+                Ok(())
+            }
+            Ok(false) => Ok(()),
+            Err(error) => {
+                self.interrupted = error.is::<Interrupted>();
+                Err(error)
+            }
+        }
+    }
+
+    fn remove_each(&mut self, prompt: &mut dyn Prompt, batch: Batch) {
+        prompt.start_progress(Phase::Counted {
+            activity: batch.activity,
+            items: batch.items,
+        });
+        for (index, (path, size)) in batch.entries.into_iter().enumerate() {
+            prompt.progress().started(index);
+            match remove(path, batch.home) {
+                Ok(()) => {
+                    self.removed += 1;
+                    self.freed = self.freed + size;
+                }
+                Err(error) => self.failures.push(Failure {
+                    step: Step::Path(path.to_owned()),
+                    error,
+                }),
+            }
+            prompt.progress().finished(index);
+        }
+    }
+
+    pub fn has_failed_steps(&self) -> bool {
+        !self.failures.is_empty()
+    }
+
+    /// What the run removed and kept, after the questions; empty when it asked nothing.
+    pub fn outcome<'a>(&'a self, noun: &'a Noun, home: &'a Path, width: usize) -> Outcome<'a> {
+        Outcome {
+            removal: self,
+            noun,
+            home,
+            width,
+        }
+    }
+}
+
+/// Removes the entry itself, never what a symlink entry points at.
+fn remove(path: &Path, home: &Path) -> Result<()> {
+    let path = safety::removable_entry(path, home)?;
+    let metadata = fs::symlink_metadata(&path).context("can't read the entry")?;
+    if metadata.is_dir() {
+        fs::remove_dir_all(&path)
+    } else {
+        fs::remove_file(&path)
+    }
+    .context("can't remove the entry")
+}
+
+/// The Failed section for steps that name a path.
+pub fn failed<'a>(failures: &'a [Failure], home: &'a Path) -> Failed<'a> {
+    Failed {
+        unanswered: &[],
+        default_branches: &EMPTY,
+        failures,
+        repositories: &[],
+        home,
+    }
+}
+
+static EMPTY: BTreeMap<PathBuf, String> = BTreeMap::new();
+
+pub struct Outcome<'a> {
+    removal: &'a Removal,
+    noun: &'a Noun,
+    home: &'a Path,
+    width: usize,
+}
+
+impl Render for Outcome<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let removal = self.removal;
+        if !removal.asked {
+            return Ok(());
+        }
+        writeln!(f)?;
+        if removal.removed > 0 {
+            let heading = decision.style(style::HEADING);
+            let result = format!(
+                "Removed {}. Freed {}.",
+                self.noun.count(removal.removed),
+                removal.freed
+            );
+            for line in display::wrap_hanging(&result, self.width, 2) {
+                writeln!(f, "{heading}{line}{heading:#}")?;
+            }
+        }
+        if removal.kept > 0 {
+            writeln!(f, "Kept {}.", self.noun.count(removal.kept))?;
+        }
+        if removal.removed == 0 && removal.kept == 0 {
+            writeln!(f, "Nothing removed.")?;
+        }
+        if !removal.failures.is_empty() {
+            writeln!(f)?;
+            failed(&removal.failures, self.home).render(f, decision)?;
+        }
+        if removal.interrupted {
+            writeln!(f, "Stopped.")?;
+        }
+        Ok(())
+    }
+}

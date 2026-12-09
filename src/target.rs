@@ -1,3 +1,4 @@
+pub mod entries;
 pub mod worktrees;
 pub mod worktrunk_trash;
 

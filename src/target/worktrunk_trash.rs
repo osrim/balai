@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
@@ -8,12 +7,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
+use super::entries::{self, Batch, Noun, Removal};
 use super::{Target, View};
-use crate::display::{self, plural};
-use crate::plan::{self, Failed, Failure, Step};
+use crate::display;
+use crate::plan::{self, Failure, Step};
 use crate::progress::{self, Phase, Progress};
-use crate::prompt::{Interrupted, Launch, Prompt};
-use crate::safety;
+use crate::prompt::{Launch, Prompt};
 use crate::screen::Render;
 use crate::size::{self, Size};
 use crate::style;
@@ -32,7 +31,8 @@ pub struct WorktrunkTrash<'a> {
     entries: Vec<Entry>,
     /// Trash folders balai couldn't read.
     failures: Vec<Failure>,
-    summary: Summary,
+    noun: Noun,
+    removal: Removal,
 }
 
 #[derive(Debug)]
@@ -43,16 +43,6 @@ struct Entry {
     size: Size,
 }
 
-#[derive(Debug, Default)]
-struct Summary {
-    asked: bool,
-    interrupted: bool,
-    removed: usize,
-    kept: usize,
-    freed: Size,
-    failures: Vec<Failure>,
-}
-
 impl<'a> WorktrunkTrash<'a> {
     pub fn new(repositories: Vec<Found>, home: &'a Path) -> Self {
         Self {
@@ -60,16 +50,16 @@ impl<'a> WorktrunkTrash<'a> {
             home,
             entries: Vec::new(),
             failures: Vec::new(),
-            summary: Summary::default(),
+            noun: Noun {
+                one: "Worktrunk trash entry".to_owned(),
+                many: "Worktrunk trash entries".to_owned(),
+            },
+            removal: Removal::default(),
         }
     }
 
     fn total(&self) -> Size {
         self.entries.iter().map(|entry| entry.size).sum()
-    }
-
-    fn entries_noun(n: usize) -> String {
-        plural(n, "Worktrunk trash entry", "Worktrunk trash entries")
     }
 
     /// The repository column of each entry, which tells apart two repositories with one name.
@@ -93,27 +83,6 @@ impl<'a> WorktrunkTrash<'a> {
     fn entry_name(entry: &Entry) -> String {
         let name = entry.path.file_name().unwrap_or(entry.path.as_os_str());
         display::escaped(&name.to_string_lossy())
-    }
-
-    fn remove_each(&mut self, prompt: &mut dyn Prompt) {
-        prompt.start_progress(Phase::Counted {
-            activity: REMOVING,
-            items: self.items(),
-        });
-        for (index, entry) in self.entries.iter().enumerate() {
-            prompt.progress().started(index);
-            match remove(&entry.path, self.home) {
-                Ok(()) => {
-                    self.summary.removed += 1;
-                    self.summary.freed = self.summary.freed + entry.size;
-                }
-                Err(error) => self.summary.failures.push(Failure {
-                    step: Step::Path(entry.path.clone()),
-                    error,
-                }),
-            }
-            prompt.progress().finished(index);
-        }
     }
 }
 
@@ -169,44 +138,30 @@ impl Target for WorktrunkTrash<'_> {
         if self.entries.is_empty() {
             return Vec::new();
         }
-        vec![format!("remove {}", Self::entries_noun(self.entries.len()))]
+        vec![format!("remove {}", self.noun.count(self.entries.len()))]
     }
 
     fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        if self.entries.is_empty() {
-            return Ok(());
-        }
-        self.summary.asked = true;
-        self.summary.kept = self.entries.len();
-        prompt.show(&"\n".to_owned());
-        let question = format!(
-            "Remove {} ({})?",
-            Self::entries_noun(self.entries.len()),
-            self.total()
-        );
-        match prompt.confirm(&question) {
-            Ok(true) => {
-                self.summary.kept = 0;
-                self.remove_each(prompt);
-                Ok(())
-            }
-            Ok(false) => Ok(()),
-            Err(error) => {
-                self.summary.interrupted = error.is::<Interrupted>();
-                Err(error)
-            }
-        }
+        let batch = Batch {
+            noun: &self.noun,
+            entries: self
+                .entries
+                .iter()
+                .map(|entry| (&*entry.path, entry.size))
+                .collect(),
+            activity: REMOVING,
+            items: self.items(),
+            home: self.home,
+        };
+        self.removal.ask(prompt, batch)
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Outcome {
-            trash: self,
-            width: view.width,
-        })
+        Box::new(self.removal.outcome(&self.noun, self.home, view.width))
     }
 
     fn has_failed_steps(&self) -> bool {
-        !self.failures.is_empty() || !self.summary.failures.is_empty()
+        !self.failures.is_empty() || self.removal.has_failed_steps()
     }
 }
 
@@ -245,18 +200,6 @@ fn staging_time(name: &OsStr) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::from_secs(seconds.parse().ok()?))
 }
 
-/// Removes the entry itself, never what a symlink entry points at.
-fn remove(path: &Path, home: &Path) -> Result<()> {
-    let path = safety::removable_entry(path, home)?;
-    let metadata = fs::symlink_metadata(&path).context("can't read the entry")?;
-    if metadata.is_dir() {
-        fs::remove_dir_all(&path)
-    } else {
-        fs::remove_file(&path)
-    }
-    .context("can't remove the entry")
-}
-
 /// The plan's section for the trash, and the trash folders balai couldn't read.
 struct Listing<'a> {
     trash: &'a WorktrunkTrash<'a>,
@@ -273,10 +216,7 @@ impl Render for Listing<'_> {
                 decision,
                 self.width,
                 (style::DONE_MARK, style::DONE),
-                &format!(
-                    "Remove {}",
-                    WorktrunkTrash::entries_noun(trash.entries.len())
-                ),
+                &format!("Remove {}", trash.noun.count(trash.entries.len())),
                 &trash.total().to_string(),
             )?;
             let repositories = trash.repository_names();
@@ -310,60 +250,7 @@ impl Render for Listing<'_> {
         }
         if !trash.failures.is_empty() {
             writeln!(f)?;
-            failed(&trash.failures, trash.home).render(f, decision)?;
-        }
-        Ok(())
-    }
-}
-
-fn failed<'a>(failures: &'a [Failure], home: &'a Path) -> Failed<'a> {
-    Failed {
-        unanswered: &[],
-        default_branches: &EMPTY,
-        failures,
-        repositories: &[],
-        home,
-    }
-}
-
-static EMPTY: BTreeMap<PathBuf, String> = BTreeMap::new();
-
-/// What the run removed and kept from the trash, after the questions.
-struct Outcome<'a> {
-    trash: &'a WorktrunkTrash<'a>,
-    width: usize,
-}
-
-impl Render for Outcome<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let summary = &self.trash.summary;
-        if !summary.asked {
-            return Ok(());
-        }
-        writeln!(f)?;
-        if summary.removed > 0 {
-            let heading = decision.style(style::HEADING);
-            let result = format!(
-                "Removed {}. Freed {}.",
-                WorktrunkTrash::entries_noun(summary.removed),
-                summary.freed
-            );
-            for line in display::wrap_hanging(&result, self.width, 2) {
-                writeln!(f, "{heading}{line}{heading:#}")?;
-            }
-        }
-        if summary.kept > 0 {
-            writeln!(f, "Kept {}.", WorktrunkTrash::entries_noun(summary.kept))?;
-        }
-        if summary.removed == 0 && summary.kept == 0 {
-            writeln!(f, "Nothing removed.")?;
-        }
-        if !summary.failures.is_empty() {
-            writeln!(f)?;
-            failed(&summary.failures, self.trash.home).render(f, decision)?;
-        }
-        if summary.interrupted {
-            writeln!(f, "Stopped.")?;
+            entries::failed(&trash.failures, trash.home).render(f, decision)?;
         }
         Ok(())
     }
@@ -376,6 +263,7 @@ mod tests {
 
     use super::*;
     use crate::progress::Silent;
+    use crate::prompt::Interrupted;
     use crate::screen::Styled;
     use crate::test_support::{Launched, Reply, Script};
 
