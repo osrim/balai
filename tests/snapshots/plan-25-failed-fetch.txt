@@ -1,15 +1,11 @@
-Remove 1 landed worktree (42.0 MB) and delete 1 branch
-  webapp
-    fix/login-redirect  42.0 MB
-      ~/.cursor/worktrees/webapp/k3f9x
+Clean worktrees  dry run
 
-Review 2 worktrees
-  infra
-    feat/alerts-v2       401.4 kB  fetch failed
-      ~/worktrees/infra/t3-5a6b7c8d-1e2f3a4b5c6d7e8f
-    spike/eks-karpenter  475.1 kB  fetch failed, pull request #74 closed without
-                                   merging
-      ~/worktrees/infra/t3-0f4e5d6c-2a1b9e8d7c6f5a43
+✓ Remove 1 landed worktree  42.0 MB · deletes 1 branch
+  in webapp
+
+? Review 2 worktrees  876.5 kB
+  ✗ fetch failed  infra  feat/alerts-v2       401.4 kB
+  ✗ fetch failed  infra  spike/eks-karpenter  475.1 kB  PR #74 closed
 
 Failed
   ✗ infra: can't fetch main from origin
@@ -19,5 +15,5 @@ Failed
     and the repository exists.
     hint: check the URL of origin and your network, then run balai again
 
-Dry run: nothing removed. Run balai clean to remove 1 worktree and review 2
-worktrees.
+Dry run, nothing removed. Run balai clean to remove 1 worktree and review 2.
+--verbose lists every worktree and its folder.

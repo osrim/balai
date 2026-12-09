@@ -1,32 +1,13 @@
-Remove 4 landed worktrees (44.9 MB) and delete 4 branches
-  balai
-    feat/deliver-mvp-milestone-issues    2.2 MB
-      ~/worktrees/balai/t3-9d360a56-fe4ff326ff0aa0e8
-  infra
-    feat/alerts-v2                     401.4 kB
-      ~/worktrees/infra/t3-5a6b7c8d-1e2f3a4b5c6d7e8f
-    chore/bump-terraform-1.9           319.5 kB
-      ~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01
-  webapp
-    fix/login-redirect                  42.0 MB
-      ~/.cursor/worktrees/webapp/k3f9x
+Clean worktrees  dry run
 
-Review 5 worktrees
-  balai
-    feat/start-balai-cli    1.9 MB  landed, uncommitted changes
-      ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35
-    fix/size-lower-bound    2.0 MB  pull request #67 open
-      ~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54
-  infra
-    spike/eks-karpenter   475.1 kB  pull request #74 closed without merging
-      ~/worktrees/infra/t3-0f4e5d6c-2a1b9e8d7c6f5a43
-  webapp
-    (detached HEAD)        40.0 MB  not in the default branch
-      ~/.codex/worktrees/8c1e/webapp
-    oscar/checkout-v2      39.4 MB  pull request #64 open, uncommitted changes
-      ~/conductor/workspaces/webapp/lisbon
++ Remove 4 landed worktrees  44.9 MB · deletes 4 branches
+  in balai, infra (2) and webapp
 
-Skipped 1 worktree
-  balai
-    chore/inquire-switch  locked (t3code session)
-      ~/worktrees/balai/t3-c0ffee12-88aa7d3e5f19b260
+? Review 5 worktrees  83.8 MB
+  * uncommitted  balai   feat/start-balai-cli    1.9 MB  landed
+  * uncommitted  webapp  oscar/checkout-v2      39.4 MB  PR #64 open
+  o not landed   webapp  (detached HEAD)        40.0 MB
+  > PR open      balai   fix/size-lower-bound    2.0 MB  #67
+  x PR closed    infra   spike/eks-karpenter   475.1 kB  #74
+
+Not listed: 1 skipped

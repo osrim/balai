@@ -72,6 +72,7 @@ pub fn plan(
         &mut plan,
     );
     measure_sizes(&mut plan, progress);
+    plan.sort_reviews();
     Ok(plan)
 }
 
@@ -1272,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn plans_each_section_in_repository_then_worktree_order() {
+    fn plans_each_section_in_repository_then_worktree_order_with_uncommitted_reviews_first() {
         let fixture = Fixture::new();
         let zeta = fixture.home.join("projects/zeta");
         fs::create_dir_all(&zeta).unwrap();
@@ -1337,7 +1338,7 @@ mod tests {
                     .map(|review| &review.candidate.identity)
                     .collect()
             ),
-            [&app[1], &app[3], &app[5], &zeta_worktrees[1]].map(PathBuf::clone)
+            [&app[3], &app[1], &app[5], &zeta_worktrees[1]].map(PathBuf::clone)
         );
         let failed: Vec<PathBuf> = plan
             .failures

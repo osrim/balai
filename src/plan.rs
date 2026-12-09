@@ -13,7 +13,9 @@ use crate::landed::{self, PullRequestSkip, UncheckedOrigin};
 use crate::scope::Scope;
 use crate::screen::Render;
 use crate::size::Size;
-use crate::style;
+use anstyle::Style;
+
+use crate::style::{self, Glyph};
 use crate::term::Decision;
 
 #[derive(Debug, Default)]
@@ -229,6 +231,125 @@ impl Review {
             .collect();
         worded.join(", ")
     }
+
+    fn concerns(&self) -> Vec<Concern> {
+        let mut concerns: Vec<Concern> =
+            self.reasons.iter().filter_map(|r| Concern::of(r)).collect();
+        concerns.sort();
+        concerns
+    }
+
+    /// The row's tag names what deleting would put most at risk.
+    fn tag(&self) -> Tag {
+        match self.concerns().first() {
+            Some(concern) => concern.tag(),
+            None => Tag {
+                mark: style::EMPTY_MARK,
+                role: Style::new(),
+                label: "review".to_owned(),
+            },
+        }
+    }
+
+    /// What the tag leaves out: the pull request number, the other reasons, a skipped check.
+    fn detail(&self) -> String {
+        let number = self.pull_request.as_ref().and_then(PullRequest::number);
+        let mut parts = Vec::new();
+        let mut concerns = self.concerns().into_iter();
+        if let Some(first) = concerns.next()
+            && first.is_pull_request()
+            && let Some(number) = number
+        {
+            parts.push(format!("#{number}"));
+        }
+        if self.is_landed() {
+            parts.push("landed".to_owned());
+        }
+        for concern in concerns {
+            match number {
+                Some(number) if concern == Concern::PullRequestOpen => {
+                    parts.push(format!("PR #{number} open"));
+                }
+                Some(number) if concern == Concern::PullRequestClosed => {
+                    parts.push(format!("PR #{number} closed"));
+                }
+                _ => parts.push(concern.label().to_owned()),
+            }
+        }
+        parts.extend(
+            self.reasons
+                .iter()
+                .filter(|reason| Concern::of(reason).is_none())
+                .map(|reason| (*reason).to_owned()),
+        );
+        if let Some(origin) = &self.unchecked_origin {
+            let host = origin.host.as_deref().map(display::escaped);
+            parts.push(match host {
+                Some(host) => format!("no PR check for {host}"),
+                None => "no PR check, local origin".to_owned(),
+            });
+        }
+        parts.join(" · ")
+    }
+}
+
+/// What deleting a reviewed worktree would lose, most at risk first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Concern {
+    Changes,
+    Submodules,
+    NotLanded,
+    FetchFailed,
+    PullRequestOpen,
+    NoCommits,
+    PullRequestClosed,
+}
+
+impl Concern {
+    fn of(reason: &str) -> Option<Self> {
+        Some(match reason {
+            CHANGES => Self::Changes,
+            "has submodules" => Self::Submodules,
+            "not in the default branch" => Self::NotLanded,
+            "fetch failed" => Self::FetchFailed,
+            "pull request open" => Self::PullRequestOpen,
+            "no commits" => Self::NoCommits,
+            "pull request closed without merging" => Self::PullRequestClosed,
+            _ => return None,
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Changes => "uncommitted",
+            Self::Submodules => "submodules",
+            Self::NotLanded => "not landed",
+            Self::FetchFailed => "fetch failed",
+            Self::PullRequestOpen => "PR open",
+            Self::NoCommits => "no commits",
+            Self::PullRequestClosed => "PR closed",
+        }
+    }
+
+    fn is_pull_request(self) -> bool {
+        matches!(self, Self::PullRequestOpen | Self::PullRequestClosed)
+    }
+
+    fn tag(self) -> Tag {
+        let (mark, role) = match self {
+            Self::Changes | Self::Submodules => (style::CHANGES_MARK, style::WARN),
+            Self::NotLanded => (style::EMPTY_MARK, Style::new()),
+            Self::FetchFailed => (style::FAIL_MARK, style::FAIL),
+            Self::PullRequestOpen => (style::OPEN_MARK, style::OPEN),
+            Self::NoCommits => (style::EMPTY_MARK, style::MUTED),
+            Self::PullRequestClosed => (style::CLOSED_MARK, style::CLOSED),
+        };
+        Tag {
+            mark,
+            role,
+            label: self.label().to_owned(),
+        }
+    }
 }
 
 impl Plan {
@@ -289,6 +410,14 @@ impl Plan {
         self.seen.repositories += seen.repositories;
         self.seen.worktrees += seen.worktrees;
         self.seen.active += seen.active;
+    }
+
+    /// Puts the reviews whose deletion would lose the most first, so the plan and the questions agree.
+    pub fn sort_reviews(&mut self) {
+        self.reviews.sort_by_key(|review| {
+            let risk = review.concerns().first().copied();
+            (risk.is_none(), risk)
+        });
     }
 
     pub fn has_failed_steps(&self) -> bool {
@@ -376,8 +505,12 @@ impl Plan {
             ));
         }
         parts.extend(self.prune_clause());
-        if !self.reviews.is_empty() {
-            parts.push(format!("review {}", count(self.reviews.len(), "worktree")));
+        match self.reviews.len() {
+            0 => {}
+            n if self.to_remove.is_empty() => {
+                parts.push(format!("review {}", count(n, "worktree")))
+            }
+            n => parts.push(format!("review {n}")),
         }
         if parts.is_empty() {
             return None;
@@ -403,6 +536,9 @@ pub struct Listing<'a> {
     pub config: &'a Path,
     pub idle_days: u32,
     pub width: usize,
+    pub dry_run: bool,
+    /// Lists every worktree, each with its folder.
+    pub verbose: bool,
 }
 
 /// The note after a dry run's plan, for stderr; empty when `balai clean` would do nothing.
@@ -410,117 +546,102 @@ pub struct DryRunFooter<'a> {
     pub plan: &'a Plan,
     /// The `--repo` values, which the command it suggests repeats.
     pub repos: &'a [OsString],
+    pub verbose: bool,
     pub width: usize,
 }
 
 const BRANCH_WIDTH_LIMIT: usize = 40;
-const ROW_INDENT: usize = 4;
-const GAP: usize = 2;
+const GAP: &str = "  ";
+const SMALL: u64 = 1_000_000;
+const LARGE: u64 = 100_000_000;
 
-struct Row<'a> {
-    identity: &'a Identity,
+/// A worktree's line in the plan, and its folder under `--verbose`.
+struct Row {
+    tag: Option<Tag>,
+    repository: String,
+    branch: String,
     size: Option<Size>,
-    reason: String,
-    unchecked_origin: Option<&'a UncheckedOrigin>,
+    detail: String,
+    folder: String,
+}
+
+/// A row's mark and label, in one colour.
+struct Tag {
+    mark: Glyph,
+    role: Style,
+    label: String,
 }
 
 impl Render for Listing<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let plan = self.plan;
-        let heading = decision.style(style::HEADING);
-        let repo_style = decision.style(style::REPO);
-        let mut sections = Sections::default();
         let has_rows =
             plan.remove_heading().is_some() || !plan.reviews.is_empty() || !plan.skipped.is_empty();
-        if let Some(scope) = &plan.scope
-            && has_rows
-        {
+        self.write_title(f, decision, has_rows)?;
+        let mut sections = Sections { started: true };
+        if plan.remove_heading().is_some() {
             sections.start(f)?;
-            let lead = format!(
-                "Limited to {} of {}:",
-                scope.selected.len(),
-                plural(scope.found, "repository", "repositories")
-            );
-            let names = display::comma_separated(&self.scope_names(scope));
-            let units = lead.split(' ').chain(names.iter().map(String::as_str));
-            for line in display::wrap_units(units, self.width, 0) {
-                writeln!(f, "{line}")?;
-            }
-        }
-        if let Some(remove) = plan.remove_heading() {
-            sections.start(f)?;
-            for line in display::wrap(&remove, self.width) {
-                writeln!(f, "{heading}{line}{heading:#}")?;
-            }
-            let rows: Vec<Row> = plan
-                .to_remove
-                .iter()
-                .map(|candidate| Row {
-                    identity: &candidate.identity,
-                    size: Some(candidate.size),
-                    reason: plan
-                        .kept_branch(candidate)
-                        .map(|why| format!("keeps the branch ({why})"))
-                        .unwrap_or_default(),
-                    unchecked_origin: None,
-                })
-                .collect();
-            self.write_rows(f, decision, &rows)?;
-            if !plan.records_to_prune.is_empty() {
-                writeln!(f, "  Stale records")?;
-                for repo in plan.repositories_with_stale_records() {
-                    writeln!(f, "    {repo_style}{}{repo_style:#}", self.repository(repo))?;
-                    for record in plan
-                        .records_to_prune
-                        .iter()
-                        .filter(|record| record.repo == repo)
-                    {
-                        writeln!(f, "      {}", display::folder(&record.path, self.home))?;
-                    }
-                }
-            }
+            self.write_remove(f, decision)?;
         }
         if !plan.reviews.is_empty() {
             sections.start(f)?;
-            let reviews = count(plan.reviews.len(), "worktree");
-            writeln!(f, "{heading}Review {reviews}{heading:#}")?;
+            let total: Size = plan
+                .reviews
+                .iter()
+                .map(|review| review.candidate.size)
+                .sum();
+            write_heading(
+                f,
+                decision,
+                self.width,
+                (style::QUESTION_MARK, style::WARN),
+                &format!("Review {}", count(plan.reviews.len(), "worktree")),
+                &total.to_string(),
+            )?;
             let rows: Vec<Row> = plan
                 .reviews
                 .iter()
-                .map(|review| Row {
-                    identity: &review.candidate.identity,
-                    size: Some(review.candidate.size),
-                    reason: review.reason(),
-                    unchecked_origin: review.unchecked_origin.as_ref(),
+                .map(|review| {
+                    self.row(
+                        &review.candidate.identity,
+                        Some(review.tag()),
+                        Some(review.candidate.size),
+                        review.detail(),
+                    )
                 })
                 .collect();
             self.write_rows(f, decision, &rows)?;
         }
-        if !plan.skipped.is_empty() {
+        if self.verbose && !plan.skipped.is_empty() {
             sections.start(f)?;
-            let skipped = count(plan.skipped.len(), "worktree");
-            writeln!(f, "{heading}Skipped {skipped}{heading:#}")?;
+            write_heading(
+                f,
+                decision,
+                self.width,
+                (style::SKIP_MARK, style::MUTED),
+                &format!("Skip {}", count(plan.skipped.len(), "worktree")),
+                "",
+            )?;
             let rows: Vec<Row> = plan
                 .skipped
                 .iter()
-                .map(|skipped| Row {
-                    identity: &skipped.identity,
-                    size: None,
-                    reason: skipped.reason.clone(),
-                    unchecked_origin: None,
-                })
+                .map(|skipped| self.row(&skipped.identity, None, None, skipped.reason.clone()))
                 .collect();
             self.write_rows(f, decision, &rows)?;
         }
         if !has_rows {
             sections.start(f)?;
             self.write_nothing_to_clean(f)?;
-        } else if plan.seen.active > 0 {
+        } else if let Some(not_listed) = self.not_listed() {
             sections.start(f)?;
-            self.write_not_listed(f)?;
+            let muted = decision.style(style::MUTED);
+            for line in display::wrap(&not_listed, self.width) {
+                writeln!(f, "{muted}{line}{muted:#}")?;
+            }
         }
         if !plan.skipped_checks.is_empty() {
             sections.start(f)?;
+            let heading = decision.style(style::HEADING);
             writeln!(f, "{heading}Skipped checks{heading:#}")?;
             let (pull_requests, others): (Vec<_>, Vec<_>) = plan
                 .skipped_checks
@@ -552,6 +673,38 @@ impl Render for Listing<'_> {
         }
         Ok(())
     }
+}
+
+/// A section's first line: its mark, its bold heading, and faint details after it.
+/// Details that don't fit after the heading go on the lines under it.
+fn write_heading(
+    f: &mut fmt::Formatter<'_>,
+    decision: Decision,
+    width: usize,
+    (mark, role): (Glyph, Style),
+    heading: &str,
+    details: &str,
+) -> fmt::Result {
+    let role = decision.style(role);
+    let bold = decision.style(style::HEADING);
+    let muted = decision.style(style::MUTED);
+    write!(
+        f,
+        "{role}{}{role:#} {bold}{heading}{bold:#}",
+        decision.glyph(mark)
+    )?;
+    if details.is_empty() {
+        return writeln!(f);
+    }
+    let length = 2 + heading.chars().count() + GAP.len() + details.chars().count();
+    if length <= width {
+        return writeln!(f, "{GAP}{muted}{details}{muted:#}");
+    }
+    writeln!(f)?;
+    for line in display::wrap(details, width.saturating_sub(GAP.len())) {
+        writeln!(f, "{GAP}{muted}{line}{muted:#}")?;
+    }
+    Ok(())
 }
 
 /// The Failed section of the plan and of the summary.
@@ -766,7 +919,150 @@ impl Listing<'_> {
         ))
     }
 
-    /// Rows under their repository lines, with columns sized for the whole section.
+    fn write_title(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        decision: Decision,
+        has_rows: bool,
+    ) -> fmt::Result {
+        let title = decision.style(style::TITLE);
+        let muted = decision.style(style::MUTED);
+        write!(f, "{title}Clean worktrees{title:#}")?;
+        if self.dry_run {
+            write!(f, "{GAP}{muted}dry run{muted:#}")?;
+        }
+        writeln!(f)?;
+        if let Some(scope) = &self.plan.scope
+            && has_rows
+        {
+            let lead = format!(
+                "Limited to {} of {}:",
+                scope.selected.len(),
+                plural(scope.found, "repository", "repositories")
+            );
+            let names = display::comma_separated(&self.scope_names(scope));
+            let units = lead.split(' ').chain(names.iter().map(String::as_str));
+            for line in display::wrap_units(units, self.width, 0) {
+                writeln!(f, "{muted}{line}{muted:#}")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The landed worktrees and stale records; a dry run sums them up unless `--verbose`.
+    fn write_remove(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let plan = self.plan;
+        let stale = plan.repositories_with_stale_records();
+        let in_stale = format!("in {}", plural(stale.len(), "repository", "repositories"));
+        let mut details = Vec::new();
+        let heading = if plan.to_remove.is_empty() {
+            format!("Prune stale records {in_stale}")
+        } else {
+            let total: Size = plan.to_remove.iter().map(|candidate| candidate.size).sum();
+            details.push(total.to_string());
+            let branches = plan.branches_to_delete();
+            if branches > 0 {
+                details.push(format!(
+                    "deletes {}",
+                    plural(branches, "branch", "branches")
+                ));
+            }
+            if !stale.is_empty() {
+                details.push(format!("prunes stale records {in_stale}"));
+            }
+            format!("Remove {}", count(plan.to_remove.len(), "landed worktree"))
+        };
+        write_heading(
+            f,
+            decision,
+            self.width,
+            (style::DONE_MARK, style::DONE),
+            &heading,
+            &details.join(" · "),
+        )?;
+        if self.dry_run && !self.verbose {
+            let muted = decision.style(style::MUTED);
+            let identities: Vec<&Identity> = plan
+                .to_remove
+                .iter()
+                .map(|candidate| &candidate.identity)
+                .collect();
+            if !identities.is_empty() {
+                let line = format!("in {}", self.spread(&identities));
+                for line in display::wrap(&line, self.width.saturating_sub(2)) {
+                    writeln!(f, "  {muted}{line}{muted:#}")?;
+                }
+            }
+            return Ok(());
+        }
+        let rows: Vec<Row> = plan
+            .to_remove
+            .iter()
+            .map(|candidate| {
+                let kept = plan
+                    .kept_branch(candidate)
+                    .map(|why| format!("keeps the branch ({why})"))
+                    .unwrap_or_default();
+                self.row(&candidate.identity, None, Some(candidate.size), kept)
+            })
+            .collect();
+        self.write_rows(f, decision, &rows)?;
+        if !plan.records_to_prune.is_empty() {
+            let repo_style = decision.style(style::REPO);
+            let muted = decision.style(style::MUTED);
+            writeln!(f, "  Stale records")?;
+            for repo in stale {
+                writeln!(f, "    {repo_style}{}{repo_style:#}", self.repository(repo))?;
+                for record in plan
+                    .records_to_prune
+                    .iter()
+                    .filter(|record| record.repo == repo)
+                {
+                    let folder = display::folder(&record.path, self.home);
+                    writeln!(f, "      {muted}{folder}{muted:#}")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `balai, infra (2) and webapp`: each repository once, in plan order, with its count.
+    fn spread(&self, identities: &[&Identity]) -> String {
+        let mut counts: Vec<(&Path, usize)> = Vec::new();
+        for identity in identities {
+            match counts.iter_mut().find(|(repo, _)| *repo == identity.repo) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((&identity.repo, 1)),
+            }
+        }
+        let names: Vec<String> = counts
+            .into_iter()
+            .map(|(repo, n)| match n {
+                1 => self.repository(repo),
+                n => format!("{} ({n})", self.repository(repo)),
+            })
+            .collect();
+        join_and(&names)
+    }
+
+    fn row(
+        &self,
+        identity: &Identity,
+        tag: Option<Tag>,
+        size: Option<Size>,
+        detail: String,
+    ) -> Row {
+        Row {
+            tag,
+            repository: self.repository(&identity.repo),
+            branch: display::escaped(display::branch(identity.lossy_branch().as_deref())),
+            size,
+            detail,
+            folder: display::folder(&identity.path, self.home),
+        }
+    }
+
+    /// One line per row in columns sized for the section, and each folder under `--verbose`.
     fn write_rows(
         &self,
         f: &mut fmt::Formatter<'_>,
@@ -774,67 +1070,48 @@ impl Listing<'_> {
         rows: &[Row],
     ) -> fmt::Result {
         let repo_style = decision.style(style::REPO);
-        let branches: Vec<String> = rows
-            .iter()
-            .map(|row| display::escaped(display::branch(row.identity.lossy_branch().as_deref())))
-            .collect();
+        let muted = decision.style(style::MUTED);
+        let widest = |width: fn(&Row) -> Option<usize>| rows.iter().filter_map(width).max();
+        let label = widest(|row| row.tag.as_ref().map(|tag| tag.label.chars().count()));
+        let repository = widest(|row| Some(row.repository.chars().count())).unwrap_or(0);
+        let branch = widest(|row| Some(row.branch.chars().count()))
+            .unwrap_or(0)
+            .min(BRANCH_WIDTH_LIMIT);
         let sizes: Vec<Option<String>> = rows
             .iter()
             .map(|row| row.size.map(|size| size.to_string()))
             .collect();
-        let columns = Columns {
-            branch: branches
-                .iter()
-                .map(|branch| branch.chars().count())
-                .max()
-                .unwrap_or(0)
-                .min(BRANCH_WIDTH_LIMIT),
-            size: sizes
-                .iter()
-                .flatten()
-                .map(|size| size.chars().count())
-                .max(),
-            width: self.width,
-        };
-        let mut repositories: Vec<&Path> = Vec::new();
-        for row in rows {
-            if !repositories.contains(&row.identity.repo.as_path()) {
-                repositories.push(&row.identity.repo);
+        let size = sizes
+            .iter()
+            .flatten()
+            .map(|size| size.chars().count())
+            .max();
+        let folder_indent = 2 + label.map_or(0, |label| label + 2 + GAP.len());
+        for (row, row_size) in rows.iter().zip(&sizes) {
+            let mut line = String::from(GAP);
+            if let (Some(tag), Some(label)) = (&row.tag, label) {
+                let role = decision.style(tag.role);
+                line.push_str(&format!(
+                    "{role}{} {:<label$}{role:#}{GAP}",
+                    decision.glyph(tag.mark),
+                    tag.label
+                ));
             }
-        }
-        for repo in repositories {
-            let repository = format!("  {repo_style}{}{repo_style:#}", self.repository(repo));
-            let unchecked_origin = rows
-                .iter()
-                .filter(|row| row.identity.repo == repo)
-                .find_map(|row| row.unchecked_origin);
-            match unchecked_origin {
-                None => writeln!(f, "{repository}")?,
-                Some(origin) => {
-                    let host = origin.host.as_deref().map(display::escaped);
-                    let clause = format!(
-                        "no pull request check for {}",
-                        host.as_deref().unwrap_or("a local origin")
-                    );
-                    let lead = format!("{repository} ");
-                    let units = [lead.as_str()].into_iter().chain(clause.split(' '));
-                    for line in display::wrap_units(units, self.width, ROW_INDENT) {
-                        writeln!(f, "{}", line.trim_end())?;
-                    }
-                }
+            line.push_str(&format!(
+                "{repo_style}{:<repository$}{repo_style:#}{GAP}{:<branch$}",
+                row.repository, row.branch
+            ));
+            if let Some(size) = size {
+                let text = row_size.as_deref().unwrap_or_default();
+                let role = decision.style(size_role(row.size));
+                line.push_str(&format!("{GAP}{role}{text:>size$}{role:#}"));
             }
-            for (index, row) in rows.iter().enumerate() {
-                if row.identity.repo != repo {
-                    continue;
-                }
-                for line in columns.lines(&branches[index], sizes[index].as_deref(), &row.reason) {
-                    writeln!(f, "{line}")?;
-                }
-                writeln!(
-                    f,
-                    "      {}",
-                    display::folder(&row.identity.path, self.home)
-                )?;
+            if !row.detail.is_empty() {
+                line.push_str(&format!("{GAP}{muted}{}{muted:#}", row.detail));
+            }
+            writeln!(f, "{}", line.trim_end())?;
+            if self.verbose {
+                writeln!(f, "{:folder_indent$}{muted}{}{muted:#}", "", row.folder)?;
             }
         }
         Ok(())
@@ -844,18 +1121,22 @@ impl Listing<'_> {
         count(usize::try_from(self.idle_days).unwrap_or(usize::MAX), "day")
     }
 
-    fn write_not_listed(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let active = self.plan.seen.active;
-        let line = format!(
-            "{} changed less than {} ago and {} not listed.",
-            count(active, "worktree"),
-            self.idle_period(),
-            if active == 1 { "is" } else { "are" }
-        );
-        for line in display::wrap(&line, self.width) {
-            writeln!(f, "{line}")?;
+    /// What the listing leaves out: skipped worktrees unless `--verbose`, and recent ones.
+    fn not_listed(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        let skipped = self.plan.skipped.len();
+        if !self.verbose && skipped > 0 {
+            parts.push(format!("{skipped} skipped"));
         }
-        Ok(())
+        let active = self.plan.seen.active;
+        if active > 0 {
+            let period = match self.idle_days {
+                1 => "day".to_owned(),
+                _ => self.idle_period(),
+            };
+            parts.push(format!("{active} changed in the last {period}"));
+        }
+        (!parts.is_empty()).then(|| format!("Not listed: {}", parts.join(", ")))
     }
 
     fn write_nothing_to_clean(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -904,56 +1185,21 @@ impl Listing<'_> {
     }
 }
 
-/// The widths of a section's branch and size columns, and the width reasons wrap at.
-struct Columns {
-    branch: usize,
-    size: Option<usize>,
-    width: usize,
-}
-
-impl Columns {
-    fn lines(&self, branch: &str, size: Option<&str>, reason: &str) -> Vec<String> {
-        let size_column = ROW_INDENT + self.branch + GAP;
-        let reason_column = size_column + self.size.map_or(0, |width| width + GAP);
-        let mut lines = Vec::new();
-        let mut line = if branch.chars().count() > self.branch {
-            lines.push(format!("{:ROW_INDENT$}{branch}", ""));
-            " ".repeat(size_column)
-        } else {
-            format!(
-                "{:ROW_INDENT$}{branch:<width$}",
-                "",
-                width = self.branch + GAP
-            )
-        };
-        if let (Some(size), Some(width)) = (size, self.size) {
-            line.push_str(&format!("{size:>width$}{:GAP$}", ""));
-        }
-        let mut reason_lines =
-            display::wrap(reason, self.width.saturating_sub(reason_column)).into_iter();
-        line.push_str(&reason_lines.next().unwrap_or_default());
-        lines.push(line);
-        lines.extend(reason_lines.map(|text| format!("{:reason_column$}{text}", "")));
-        lines.retain(|line| !line.trim().is_empty());
-        for line in &mut lines {
-            line.truncate(line.trim_end().len());
-        }
-        lines
-    }
-}
-
 impl Render for DryRunFooter<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let Some(work) = self.plan.dry_run_work() else {
             return Ok(());
         };
+        let command_style = decision.style(style::COMMAND);
+        let muted = decision.style(style::MUTED);
         let mut command = String::from("balai clean");
         for repo in self.repos {
             let value = display::shell_word(&repo.to_string_lossy());
             command.push_str(&format!(" --repo {}", display::escaped(&value)));
         }
+        let command = format!("{command_style}{command}{command_style:#}");
         let work = format!("to {work}.");
-        let units = "Dry run: nothing removed. Run"
+        let units = "Dry run, nothing removed. Run"
             .split(' ')
             .chain([command.as_str()])
             .chain(work.split(' '));
@@ -961,7 +1207,21 @@ impl Render for DryRunFooter<'_> {
         for line in display::wrap_units(units, self.width, 0) {
             writeln!(f, "{line}")?;
         }
+        if !self.verbose {
+            writeln!(
+                f,
+                "{muted}--verbose lists every worktree and its folder.{muted:#}"
+            )?;
+        }
         Ok(())
+    }
+}
+
+fn size_role(size: Option<Size>) -> Style {
+    match size.map(|size| size.bytes) {
+        Some(bytes) if bytes < SMALL => style::MUTED,
+        Some(bytes) if bytes >= LARGE => style::STRONG,
+        _ => Style::new(),
     }
 }
 
@@ -1055,7 +1315,7 @@ mod tests {
 
     /// The UX-4 rich fixture of SPEC section 10: three repositories, ten worktrees.
     fn rich() -> Plan {
-        Plan {
+        let mut plan = Plan {
             to_remove: landed_rows(),
             reviews: vec![
                 review(
@@ -1108,7 +1368,9 @@ mod tests {
                 reason: "locked (t3code session)".to_owned(),
             }],
             ..Plan::default()
-        }
+        };
+        plan.sort_reviews();
+        plan
     }
 
     /// Screen 25: a failed fetch, a wrapped reason, and the Failed section.
@@ -1152,7 +1414,7 @@ correct access rights\nand the repository exists."
         }
     }
 
-    fn listing(plan: &Plan, decision: Decision) -> String {
+    fn show(plan: &Plan, decision: Decision, dry_run: bool, verbose: bool) -> String {
         let roots = [PathBuf::from("/Users/dev/projects")];
         let listing = Listing {
             plan,
@@ -1161,12 +1423,28 @@ correct access rights\nand the repository exists."
             config: Path::new(CONFIG),
             idle_days: 3,
             width: 80,
+            dry_run,
+            verbose,
         };
         Styled::new(&listing, decision).to_string()
     }
 
+    /// A dry run's plan.
+    fn listing(plan: &Plan, decision: Decision) -> String {
+        show(plan, decision, true, false)
+    }
+
     fn plain(plan: &Plan) -> String {
         listing(plan, Decision::PLAIN)
+    }
+
+    fn verbose(plan: &Plan) -> String {
+        show(plan, Decision::PLAIN, true, true)
+    }
+
+    /// The plan before the landed question.
+    fn interactive(plan: &Plan) -> String {
+        show(plan, Decision::PLAIN, false, false)
     }
 
     fn failed(failures: &[Failure], repositories: &[&Path], decision: Decision) -> String {
@@ -1180,10 +1458,13 @@ correct access rights\nand the repository exists."
         Styled::new(&failed, decision).to_string()
     }
 
+    const VERBOSE_HINT: &str = "--verbose lists every worktree and its folder.\n";
+
     fn footer(plan: &Plan) -> String {
         let footer = DryRunFooter {
             plan,
             repos: &[],
+            verbose: false,
             width: 80,
         };
         Styled::new(&footer, Decision::PLAIN).to_string()
@@ -1196,7 +1477,8 @@ correct access rights\nand the repository exists."
         assert_snapshot(name, screen);
         assert_eq!(strip(&listing(plan, STYLED)), listing(plan, UNICODE_PLAIN));
         for line in screen.lines().take_while(|line| *line != "Failed") {
-            let is_folder = line.starts_with("      ~/") || line.starts_with("      /");
+            let folder = line.trim_start();
+            let is_folder = folder.starts_with("~/") || folder.starts_with('/');
             assert!(
                 is_folder || line.chars().count() <= 80,
                 "{name}: {line:?} passes 80 columns"
@@ -1216,12 +1498,12 @@ correct access rights\nand the repository exists."
             ..Plan::default()
         };
 
-        let listing = plain(&plan);
+        let listing = verbose(&plan);
 
-        let rows: Vec<&str> = listing.lines().skip(1).collect();
-        assert_eq!(rows[0], "  ap\\np", "{listing}");
-        assert!(rows[1].starts_with("    fix\\tsize  "), "{listing}");
-        assert_eq!(rows[2], "      ~/worktrees/app/one", "{listing}");
+        assert!(
+            listing.contains("\n  ap\\np  fix\\tsize  1.0 kB\n  ~/worktrees/app/one\n"),
+            "{listing}"
+        );
     }
 
     #[test]
@@ -1236,6 +1518,13 @@ correct access rights\nand the repository exists."
     }
 
     #[test]
+    fn renders_screen_10_with_every_worktree_and_its_folder_under_verbose() {
+        let plan = rich();
+
+        assert_screen("plan-10-dry-run-verbose.txt", &plan, &verbose(&plan));
+    }
+
+    #[test]
     fn renders_screen_11_whose_question_is_the_remove_heading() {
         let plan = rich();
         let heading = plan.remove_heading().unwrap();
@@ -1247,7 +1536,7 @@ correct access rights\nand the repository exists."
         assert_screen(
             "plan-11-landed-question.txt",
             &plan,
-            &format!("{}\n? {heading}? (y/N) \n", plain(&plan)),
+            &format!("{}\n? {heading}? (y/N) \n", interactive(&plan)),
         );
     }
 
@@ -1272,10 +1561,7 @@ correct access rights\nand the repository exists."
         plan.skipped = rich().skipped;
         plan.skipped_checks = vec![SkippedCheck::RootNotFound(PathBuf::from("/Users/dev/code"))];
         plan.seen.active = 1;
-        let not_listed = "      ~/worktrees/balai/t3-c0ffee12-88aa7d3e5f19b260\n\
-                          \n\
-                          1 worktree changed less than 3 days ago and is not listed.\n\
-                          \n";
+        let not_listed = "\n\nNot listed: 1 skipped, 1 changed in the last 3 days\n\n";
 
         let shown = plain(&plan);
         assert!(
@@ -1286,6 +1572,11 @@ correct access rights\nand the repository exists."
         plan.skipped_checks.clear();
         let shown = plain(&plan);
         assert!(shown.contains(&format!("{not_listed}Failed\n")), "{shown}");
+        let shown = verbose(&plan);
+        assert!(
+            shown.contains("\n\nNot listed: 1 changed in the last 3 days\n\nFailed\n"),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -1301,19 +1592,21 @@ correct access rights\nand the repository exists."
                 config: Path::new(CONFIG),
                 idle_days: 1,
                 width,
+                dry_run: true,
+                verbose: false,
             };
             Styled::new(&listing, STYLED).to_string()
         };
 
         assert!(
-            listing(80)
-                .ends_with("\n\n83 worktrees changed less than 1 day ago and are not listed.\n"),
+            strip(&listing(80))
+                .ends_with("\n\nNot listed: 1 skipped, 83 changed in the last day\n"),
             "{}",
             listing(80)
         );
         assert!(
-            listing(48)
-                .ends_with("\n\n83 worktrees changed less than 1 day ago and are\nnot listed.\n"),
+            strip(&listing(48))
+                .ends_with("\n\nNot listed: 1 skipped, 83 changed in the last\nday\n"),
             "{}",
             listing(48)
         );
@@ -1336,6 +1629,8 @@ correct access rights\nand the repository exists."
             config: Path::new(config),
             idle_days: 3,
             width: 80,
+            dry_run: true,
+            verbose: false,
         };
         let shown = Styled::new(&listing, decision).to_string();
         let (_, checks) = shown
@@ -1479,67 +1774,28 @@ hint: rename the branch with git branch -m, then run balai again\n"
     }
 
     #[test]
-    fn renders_screen_33_a_review_repository_line_names_an_origin_without_pull_request_checks() {
+    fn renders_screen_33_a_review_row_names_an_origin_without_pull_request_checks() {
         let plan = unchecked_origins();
 
         let shown = plain(&plan);
 
         assert_screen("plan-33-unchecked-origin.txt", &plan, &shown);
         assert!(!shown.contains("Skipped checks"), "{shown}");
-        assert!(shown.contains("\n  alpha\n    fix/typo"), "{shown}");
+        assert!(shown.contains("o not landed  alpha"), "{shown}");
+        assert!(shown.contains("  no PR check for gitlab.com\n"), "{shown}");
+        assert!(shown.contains("  no PR check, local origin\n"), "{shown}");
     }
 
     #[test]
-    fn the_unchecked_origin_clause_is_in_the_default_foreground_after_a_bold_repository() {
+    fn a_review_detail_is_faint_after_its_size() {
         let plan = unchecked_origins();
 
         let shown = listing(&plan, STYLED);
 
         assert!(
-            shown.contains("  \u{1b}[1malpha\u{1b}[0m  no pull request check for gitlab.com\n"),
+            shown.contains("1.2 MB  \u{1b}[2mno PR check for gitlab.com\u{1b}[0m\n"),
             "{shown:?}"
         );
-    }
-
-    #[test]
-    fn the_unchecked_origin_clause_wraps_at_a_space_under_the_rows() {
-        let plan = Plan {
-            reviews: vec![Review {
-                unchecked_origin: Some(UncheckedOrigin {
-                    host: Some("git.internal.example.com".to_owned()),
-                }),
-                ..review(
-                    "payments-service",
-                    Some("feat/refunds"),
-                    "/Users/dev/worktrees/payments/refunds",
-                    1_000,
-                    &["not in the default branch"],
-                    None,
-                )
-            }],
-            ..Plan::default()
-        };
-        let listing = Listing {
-            plan: &plan,
-            home: Path::new(HOME),
-            roots: &[],
-            config: Path::new(CONFIG),
-            idle_days: 3,
-            width: 48,
-        };
-
-        let shown = Styled::new(&listing, Decision::PLAIN).to_string();
-
-        let lines: Vec<&str> = shown.lines().skip(1).take(2).collect();
-        assert_eq!(
-            lines,
-            [
-                "  payments-service  no pull request check for",
-                "    git.internal.example.com",
-            ],
-            "{shown}"
-        );
-        assert_eq!(strip(&Styled::new(&listing, STYLED).to_string()), shown);
     }
 
     #[test]
@@ -1797,7 +2053,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
 
         let shown = plain(&plan);
 
-        assert!(shown.contains("\n  ~/projects/app\n"), "{shown}");
+        assert!(shown.contains("\n  in ~/projects/app\n"), "{shown}");
         assert!(shown.contains("\n  x ~/work/app: broken\n"), "{shown}");
     }
 
@@ -1809,38 +2065,50 @@ x /Volumes/work: Permission denied (os error 13)\n"
     }
 
     #[test]
-    fn headings_and_repositories_are_bold_and_the_failed_heading_bold_red() {
+    fn the_title_is_bold_magenta_headings_bold_and_the_failed_heading_bold_red() {
         let mut plan = rich();
         plan.failures = failed_fetch().failures;
         let styled = listing(&plan, STYLED);
 
-        for bold in [
-            "Remove 4 landed worktrees (44.9 MB) and delete 4 branches\x1b[0m\n",
-            "Review 5 worktrees\x1b[0m\n",
-            "Skipped 1 worktree\x1b[0m\n",
-            "  \x1b[1mbalai\x1b[0m\n",
+        for span in [
+            "\x1b[1m\x1b[35mClean worktrees\x1b[0m  \x1b[2mdry run\x1b[0m\n",
+            "\x1b[32m✓\x1b[0m \x1b[1mRemove 4 landed worktrees\x1b[0m",
+            "\x1b[33m?\x1b[0m \x1b[1mReview 5 worktrees\x1b[0m",
+            "\x1b[33m✎ uncommitted\x1b[0m  \x1b[36mbalai \x1b[0m",
+            "\x1b[34m↗ PR open    \x1b[0m",
         ] {
-            assert!(styled.contains(bold), "{bold:?} not bold in {styled:?}");
+            assert!(styled.contains(span), "{span:?} not in {styled:?}");
         }
         assert!(
             styled.contains("\n\x1b[1m\x1b[31mFailed\x1b[0m\n  \x1b[31m✗\x1b[0m infra: "),
             "{styled:?}"
         );
-        let bold_spans = 3 + 3 + 3 + 1;
-        assert_eq!(
-            sgr_codes(&styled),
-            [
-                &["1", "0"].repeat(bold_spans)[..],
-                &["1", "31", "0"],
-                &["31", "0"],
-                &["2", "0"]
-            ]
-            .concat()
-        );
     }
 
     #[test]
-    fn a_branch_over_40_characters_prints_alone_and_the_columns_stay() {
+    fn a_size_under_1_mb_is_faint_and_one_of_100_mb_or_more_bold() {
+        let plan = Plan {
+            reviews: vec![
+                review("app", Some("small"), "/w/small", 999_000, &[], None),
+                review("app", Some("medium"), "/w/medium", 1_000_000, &[], None),
+                review("app", Some("large"), "/w/large", 100_000_000, &[], None),
+            ],
+            ..Plan::default()
+        };
+
+        let styled = listing(&plan, STYLED);
+
+        for span in [
+            "  \x1b[2m999.0 kB\x1b[0m\n",
+            "medium    1.0 MB\n",
+            "  \x1b[1m100.0 MB\x1b[0m\n",
+        ] {
+            assert!(styled.contains(span), "{span:?} not in {styled:?}");
+        }
+    }
+
+    #[test]
+    fn a_branch_over_40_characters_pushes_its_row_and_the_columns_stay() {
         let long = "feature/a-branch-name-that-is-longer-than-forty";
         let plan = Plan {
             to_remove: vec![
@@ -1850,60 +2118,27 @@ x /Volumes/work: Permission denied (os error 13)\n"
             ..Plan::default()
         };
 
-        let rows: Vec<String> = plain(&plan).lines().skip(2).map(str::to_owned).collect();
-
-        let spaces = " ".repeat(4 + 40 + 2);
-        assert_eq!(
-            rows,
-            [
-                format!("    {long}"),
-                format!("{spaces}  2.2 MB"),
-                "      ~/worktrees/app/long".to_owned(),
-                format!("    {:<42}401.4 kB", "short"),
-                "      ~/worktrees/app/short".to_owned(),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_reason_wraps_at_the_width_onto_the_reason_column() {
-        let plan = failed_fetch();
-
-        let lines: Vec<String> = plain(&plan).lines().map(str::to_owned).collect();
-
-        let row = lines
-            .iter()
-            .position(|line| line.contains("spike"))
-            .unwrap();
-        assert_eq!(
-            lines[row],
-            "    spike/eks-karpenter  475.1 kB  fetch failed, pull request #74 closed without"
-        );
-        assert_eq!(lines[row + 1], format!("{:35}merging", ""));
-    }
-
-    #[test]
-    fn the_remove_heading_wraps_at_spaces_at_48_columns_each_line_bold() {
-        let plan = rich();
-        let roots = [PathBuf::from("/Users/dev/projects")];
-        let listing = Listing {
-            plan: &plan,
-            home: Path::new(HOME),
-            roots: &roots,
-            config: Path::new(CONFIG),
-            idle_days: 3,
-            width: 48,
-        };
-
-        let styled = Styled::new(&listing, STYLED).to_string();
+        let shown = verbose(&plan);
 
         assert!(
-            styled.starts_with(
-                "\x1b[1mRemove 4 landed worktrees (44.9 MB) and delete 4\x1b[0m\n\
-                 \x1b[1mbranches\x1b[0m\n"
-            ),
-            "{styled:?}"
+            shown.contains(&format!("\n  app  {long}    2.2 MB\n")),
+            "{shown}"
         );
+        assert!(
+            shown.contains(&format!("\n  app  {:<40}  401.4 kB\n", "short")),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_review_row_tags_its_riskiest_reason_and_lists_the_rest() {
+        let plan = failed_fetch();
+
+        let shown = plain(&plan);
+
+        let row = shown.lines().find(|line| line.contains("spike")).unwrap();
+        assert!(row.starts_with("  x fetch failed  infra"), "{shown}");
+        assert!(row.ends_with("475.1 kB  PR #74 closed"), "{shown}");
     }
 
     #[test]
@@ -1925,17 +2160,17 @@ x /Volumes/work: Permission denied (os error 13)\n"
             "refs/remotes/origin/trunk".to_owned(),
         );
 
-        let shown = plain(&plan);
+        let shown = verbose(&plan);
 
         assert!(
-            shown.starts_with("Remove 2 landed worktrees (2.6 MB) and delete 1 branch\n"),
+            shown.contains("\n+ Remove 2 landed worktrees  2.6 MB · deletes 1 branch\n"),
             "{shown}"
         );
         assert!(
-            shown.contains("\n    trunk      2.2 MB  keeps the branch (default branch)\n"),
+            shown.contains("\n  app  trunk      2.2 MB  keeps the branch (default branch)\n"),
             "{shown}"
         );
-        assert!(shown.contains("\n    feature  401.4 kB\n"), "{shown}");
+        assert!(shown.contains("\n  app  feature  401.4 kB\n"), "{shown}");
     }
 
     #[test]
@@ -1953,14 +2188,14 @@ x /Volumes/work: Permission denied (os error 13)\n"
             ..Plan::default()
         };
 
-        let shown = plain(&plan);
+        let shown = verbose(&plan);
 
         assert!(
-            shown.starts_with("Remove 1 landed worktree (840 B)\n"),
+            shown.contains("\n+ Remove 1 landed worktree  840 B\n"),
             "{shown}"
         );
         assert!(
-            shown.contains("\n    shared  840 B  keeps the branch (checked out elsewhere)\n"),
+            shown.contains("\n  app  shared  840 B  keeps the branch (checked out elsewhere)\n"),
             "{shown}"
         );
     }
@@ -2000,12 +2235,12 @@ x /Volumes/work: Permission denied (os error 13)\n"
             ..Plan::default()
         };
 
-        let shown = plain(&plan);
+        let shown = verbose(&plan);
 
         assert!(
-            shown.starts_with(
-                "Remove 4 landed worktrees (44.9 MB), delete 4 branches and prune stale \
-records\nin 2 repositories\n"
+            shown.contains(
+                "\n+ Remove 4 landed worktrees\n  \
+44.9 MB · deletes 4 branches · prunes stale records in 2 repositories\n"
             ),
             "{shown}"
         );
@@ -2030,7 +2265,10 @@ records\nin 2 repositories\n"
             plan.remove_heading().unwrap(),
             "Prune stale records in 1 repository"
         );
-        assert!(plain(&plan).starts_with("Prune stale records in 1 repository\n  Stale records\n"));
+        assert!(plain(&plan).ends_with("\n+ Prune stale records in 1 repository\n"));
+        assert!(
+            verbose(&plan).contains("\n+ Prune stale records in 1 repository\n  Stale records\n")
+        );
     }
 
     #[test]
@@ -2074,23 +2312,29 @@ records\nin 2 repositories\n"
 
         assert_eq!(
             footer(&plan),
-            "\nDry run: nothing removed. Run balai clean to remove 4 worktrees, prune stale\n\
-records in 1 repository and review 5 worktrees.\n"
+            format!(
+                "\nDry run, nothing removed. Run balai clean to remove 4 worktrees, prune stale\n\
+records in 1 repository and review 5.\n{VERBOSE_HINT}"
+            )
         );
 
         plan.records_to_prune.clear();
         plan.reviews.truncate(1);
         assert_eq!(
             footer(&plan),
-            "\nDry run: nothing removed. Run balai clean to remove 4 worktrees and review 1\n\
-worktree.\n"
+            format!(
+                "\nDry run, nothing removed. Run balai clean to remove 4 worktrees and review 1.\n\
+{VERBOSE_HINT}"
+            )
         );
 
         plan.to_remove.truncate(1);
         plan.reviews.clear();
         assert_eq!(
             footer(&plan),
-            "\nDry run: nothing removed. Run balai clean to remove 1 worktree.\n"
+            format!(
+                "\nDry run, nothing removed. Run balai clean to remove 1 worktree.\n{VERBOSE_HINT}"
+            )
         );
 
         plan.to_remove.clear();
@@ -2118,11 +2362,15 @@ worktree.\n"
             config: Path::new(CONFIG),
             idle_days: 1,
             width: 80,
+            dry_run: true,
+            verbose: false,
         };
 
         assert_eq!(
             Styled::new(&listing, Decision::PLAIN).to_string(),
-            "Nothing to clean. 1 worktree in 1 repository under ~/projects and /Volumes/work,\n\
+            "Clean worktrees  dry run\n\
+\n\
+Nothing to clean. 1 worktree in 1 repository under ~/projects and /Volumes/work,\n\
 none idle for 1 day.\n"
         );
     }
@@ -2135,6 +2383,8 @@ none idle for 1 day.\n"
             config: Path::new(CONFIG),
             idle_days: 3,
             width: 80,
+            dry_run: true,
+            verbose: false,
         };
         Styled::new(&listing, Decision::PLAIN).to_string()
     }
@@ -2156,7 +2406,7 @@ none idle for 1 day.\n"
         let shown = empty_state(&plan, &roots);
 
         assert_eq!(
-            shown.lines().next(),
+            shown.lines().nth(2),
             Some("No repositories found."),
             "{shown}"
         );
@@ -2182,8 +2432,8 @@ none idle for 1 day.\n"
             let shown = empty_state(&plan, &roots);
 
             assert!(
-                shown.starts_with(
-                    "Nothing to clean. 0 worktrees in 0 repositories under ~/projects,\n"
+                shown.contains(
+                    "\n\nNothing to clean. 0 worktrees in 0 repositories under ~/projects,\n"
                 ),
                 "{shown}"
             );
@@ -2201,8 +2451,10 @@ none idle for 1 day.\n"
 
         let shown = plain(&plan);
 
-        assert!(shown.contains("\n  ~/projects/app\n"), "{shown}");
-        assert!(shown.contains("\n  ~/work/app\n"), "{shown}");
+        assert!(
+            shown.contains("\n  in ~/projects/app and ~/work/app\n"),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -2228,16 +2480,20 @@ none idle for 1 day.\n"
             config: Path::new(CONFIG),
             idle_days: 3,
             width: 48,
+            dry_run: true,
+            verbose: false,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();
 
         assert!(
             shown.starts_with(
-                "Limited to 3 of 38 repositories: ~/projects/app,\n\
+                "Clean worktrees  dry run\n\
+                 Limited to 3 of 38 repositories: ~/projects/app,\n\
                  ~/work/app, infrastructure\n\
                  \n\
-                 Remove 1 landed worktree (1.0 kB) and delete 1\n"
+                 + Remove 1 landed worktree\n  \
+                 1.0 kB · deletes 1 branch\n"
             ),
             "{shown}"
         );
@@ -2261,6 +2517,7 @@ none idle for 1 day.\n"
             let footer = DryRunFooter {
                 plan: &plan,
                 repos: &repos,
+                verbose: false,
                 width,
             };
             Styled::new(&footer, Decision::PLAIN).to_string()
@@ -2268,15 +2525,19 @@ none idle for 1 day.\n"
 
         assert_eq!(
             footer(48),
-            "\nDry run: nothing removed. Run\n\
-             balai clean --repo 'my app' --repo infra to\n\
-             review 1 worktree.\n"
+            format!(
+                "\nDry run, nothing removed. Run\n\
+                 balai clean --repo 'my app' --repo infra to\n\
+                 review 1 worktree.\n{VERBOSE_HINT}"
+            )
         );
         assert_eq!(
             footer(30),
-            "\nDry run: nothing removed. Run\n\
-             balai clean --repo 'my app' --repo infra\n\
-             to review 1 worktree.\n"
+            format!(
+                "\nDry run, nothing removed. Run\n\
+                 balai clean --repo 'my app' --repo infra\n\
+                 to review 1 worktree.\n{VERBOSE_HINT}"
+            )
         );
     }
 }

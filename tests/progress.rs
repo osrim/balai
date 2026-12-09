@@ -65,7 +65,9 @@ fn assert_no_live_line_left(ended: &Ended) {
     });
     assert_eq!(residue, None, "{}", lines.join("\n"));
     assert!(
-        lines.first().is_some_and(|line| line.starts_with("Remove")),
+        lines
+            .first()
+            .is_some_and(|line| line.starts_with("Clean worktrees")),
         "{}",
         lines.join("\n")
     );
@@ -148,13 +150,13 @@ fn a_plan_written_to_a_pipe_keeps_the_live_line_on_the_terminal() {
     );
     assert!(
         ended.output.ends_with(
-            "\r\x1b[K\r\nDry run: nothing removed. Run balai clean to remove 1 worktree.\r\n"
+            "\r\x1b[K\r\nDry run, nothing removed. Run \x1b[1m\x1b[36mbalai clean\x1b[0m to remove 1 worktree.\r\n"
         ),
         "{:?}",
         ended.output
     );
     let plan = fs::read_to_string(plan).expect("plan");
-    assert!(plan.starts_with("Remove"), "{plan:?}");
+    assert!(plan.starts_with("Clean worktrees"), "{plan:?}");
     assert!(!plan.contains(['\x1b', '\r']), "{plan:?}");
 }
 
@@ -171,7 +173,7 @@ fn with_stderr_off_the_terminal_no_live_line_is_written() {
     assert!(ended.status.success(), "{:?}", ended.output);
     assert_eq!(
         fs::read_to_string(errors).expect("errors"),
-        "\nDry run: nothing removed. Run balai clean to remove 1 worktree.\n"
+        "\nDry run, nothing removed. Run balai clean to remove 1 worktree.\n"
     );
     assert!(ended.output.contains("Remove"), "{:?}", ended.output);
     assert!(!ended.output.contains("Finding"), "{:?}", ended.output);
@@ -252,6 +254,10 @@ fn a_dumb_terminal_gets_no_live_line() {
     let ended = pty.spawn(command).finish();
 
     assert!(ended.status.success(), "{:?}", ended.output);
-    assert!(ended.output.starts_with("Remove"), "{:?}", ended.output);
+    assert!(
+        ended.output.starts_with("Clean worktrees"),
+        "{:?}",
+        ended.output
+    );
     assert!(!ended.output.contains("\x1b[K"), "{:?}", ended.output);
 }

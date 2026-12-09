@@ -6,6 +6,9 @@ Options:
   -n, --dry-run
           Print the plan and remove nothing
 
+  -v, --verbose
+          List every worktree in the plan, with its folder
+
       --repo <REPO>
           Look only at this repository, by folder name or path
 

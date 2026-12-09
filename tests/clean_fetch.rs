@@ -42,7 +42,7 @@ fn ssh(fixture: &Fixture, body: &str) -> PathBuf {
 }
 
 fn clean_on(fixture: &Fixture, pty: &Pty, deadline: Option<&str>) -> Command {
-    let mut command = fixture.command(&["clean"]);
+    let mut command = fixture.command(&["clean", "--verbose"]);
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("TERM", "xterm-256color")
@@ -72,8 +72,8 @@ fn quit(mut session: Session) -> String {
 
 /// The plan row above the worktree's folder line.
 fn plan_row<'a>(fixture: &Fixture, output: &'a str, worktree: &Path) -> &'a str {
-    let folder = format!("      {}", fixture.shown(worktree));
-    let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
+    let folder = fixture.shown(worktree);
+    let lines: Vec<&str> = output.lines().map(str::trim).collect();
     lines
         .iter()
         .position(|line| *line == folder)
