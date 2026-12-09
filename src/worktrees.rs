@@ -16,6 +16,7 @@ use crate::landed::{self, Origin, PullRequestRule};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
 use crate::safety;
 use crate::size;
+use crate::worktree_removal::Refusal;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
 
@@ -250,17 +251,22 @@ fn plan_repository(
         plan.default_branches.insert(repo.to_owned(), reference);
     }
     for Idle { identity, git_dir } in idle {
-        let (mut reasons, pull_request) =
-            match review_reasons(&identity, &default_branch, &origin, pull_request_rule) {
-                Ok(review) => review,
-                Err(error) => {
-                    plan.failures.push(Failure {
-                        path: identity.path,
-                        error,
-                    });
-                    continue;
-                }
-            };
+        let (mut reasons, pull_request) = match review_reasons(
+            &identity,
+            &git_dir,
+            &default_branch,
+            &origin,
+            pull_request_rule,
+        ) {
+            Ok(review) => review,
+            Err(error) => {
+                plan.failures.push(Failure {
+                    path: identity.path,
+                    error,
+                });
+                continue;
+            }
+        };
         if reasons.is_empty() {
             if let Err(refusal) = safety::removable(&identity.path, home) {
                 plan.skipped.push(Skipped {
@@ -269,12 +275,12 @@ fn plan_repository(
                 });
                 continue;
             }
-            match has_submodules(&identity.path, &git_dir) {
+            match Refusal::HasSubmodules.applies(&identity.path, &git_dir) {
                 Ok(false) => {
                     plan.to_remove.push(candidate(identity));
                     continue;
                 }
-                Ok(true) => reasons.push("has submodules"),
+                Ok(true) => reasons.push(Refusal::HasSubmodules.reason()),
                 Err(error) => {
                     plan.failures.push(Failure {
                         path: identity.path,
@@ -355,6 +361,7 @@ fn plan_worktree_entry(
 
 fn review_reasons(
     identity: &Identity,
+    git_dir: &Path,
     default_branch: &Result<String, &'static str>,
     origin: &Origin,
     pull_request_rule: &mut PullRequestRule,
@@ -387,62 +394,10 @@ fn review_reasons(
             }
         }
     }
-    if !is_clean(worktree)? {
-        reasons.push("has changes");
+    if Refusal::HasChanges.applies(worktree, git_dir)? {
+        reasons.push(Refusal::HasChanges.reason());
     }
     Ok((reasons, pull_request))
-}
-
-fn is_clean(worktree: &Path) -> Result<bool> {
-    let status = git::output(git::at(worktree).args([
-        "--no-optional-locks",
-        "status",
-        "--porcelain",
-        "--untracked-files=normal",
-        "--ignore-submodules=none",
-    ]))?;
-    Ok(status.is_empty())
-}
-
-/// Mirrors the check behind git refusing `worktree remove` without `--force`.
-pub fn has_submodules(worktree: &Path, git_dir: &Path) -> Result<bool> {
-    Ok(has_module_store(git_dir)?
-        || !initialized_submodules(worktree, &staged(worktree)?)?.is_empty())
-}
-
-/// Whether the worktree's git directory holds submodule repositories.
-pub fn has_module_store(git_dir: &Path) -> Result<bool> {
-    match fs::metadata(git_dir.join("modules")) {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// Every index entry as its mode, object, stage and path.
-pub fn staged(worktree: &Path) -> Result<Vec<u8>> {
-    git::output(git::at(worktree).args(["ls-files", "--stage", "-z"]))
-}
-
-/// The submodules among the `staged` entries whose repository is checked out.
-pub fn initialized_submodules(worktree: &Path, staged: &[u8]) -> Result<Vec<PathBuf>> {
-    let gitlinks = staged
-        .split(|byte| *byte == 0)
-        .filter(|entry| entry.starts_with(b"160000 "))
-        .filter_map(|entry| {
-            let tab = entry.iter().position(|byte| *byte == b'\t')?;
-            Some(worktree.join(OsStr::from_bytes(&entry[tab + 1..])))
-        });
-    let mut initialized = Vec::new();
-    for gitlink in gitlinks {
-        match fs::symlink_metadata(gitlink.join(".git")) {
-            Ok(_) => initialized.push(gitlink),
-            Err(error)
-                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(initialized)
 }
 
 fn lock_reason(reason: &str) -> String {
