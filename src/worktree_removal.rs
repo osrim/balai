@@ -115,7 +115,7 @@ pub struct Losses {
     staged: Vec<u8>,
     contents: u64,
     in_no_branch: usize,
-    module_store: bool,
+    module_store: Option<u64>,
     initialized_submodules: Vec<PathBuf>,
 }
 
@@ -134,7 +134,7 @@ impl Losses {
             contents: contents(worktree, &status)?,
             status,
             in_no_branch,
-            module_store: has_module_store(&git_dir)?,
+            module_store: module_store(&git_dir)?,
             initialized_submodules: initialized_submodules(worktree, &staged)?,
             staged,
         })
@@ -149,7 +149,7 @@ impl Losses {
     }
 
     pub fn submodules(&self) -> bool {
-        self.module_store || !self.initialized_submodules.is_empty()
+        self.module_store.is_some() || !self.initialized_submodules.is_empty()
     }
 
     /// git refuses a plain removal of a worktree with uncommitted files or submodules.
@@ -242,6 +242,40 @@ fn hash_tree(path: &Path, hasher: &mut DefaultHasher) -> Result<()> {
     } else if metadata.is_file() {
         // A pipe, socket or device holds no file data, and opening a pipe can block.
         io::copy(&mut File::open(path)?, &mut HashWriter(hasher))?;
+    }
+    Ok(())
+}
+
+/// Hashes the module store's metadata, never its files, so an added or removed repository or a moved ref shows.
+fn module_store(git_dir: &Path) -> Result<Option<u64>> {
+    if !has_module_store(git_dir)? {
+        return Ok(None);
+    }
+    let mut hasher = DefaultHasher::new();
+    hash_metadata(&git_dir.join("modules"), &mut hasher)?;
+    Ok(Some(hasher.finish()))
+}
+
+fn hash_metadata(folder: &Path, hasher: &mut DefaultHasher) -> Result<()> {
+    let mut children = fs::read_dir(folder)?
+        .map(|child| Ok(child?.path()))
+        .collect::<Result<Vec<_>>>()?;
+    children.sort();
+    for child in children {
+        let metadata = fs::symlink_metadata(&child)?;
+        child.hash(hasher);
+        metadata.mode().hash(hasher);
+        if metadata.is_dir() {
+            hash_metadata(&child, hasher)?;
+        } else {
+            (
+                metadata.ino(),
+                metadata.len(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+            )
+                .hash(hasher);
+        }
     }
     Ok(())
 }
