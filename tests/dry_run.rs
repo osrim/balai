@@ -363,6 +363,17 @@ fn changes_nothing_on_disk_but_what_the_fetch_brings() {
     let fixture = Fixture::new();
     let (_, app) = fixture.cloned_repo("app", "main");
     let (lib_upstream, lib) = fixture.cloned_repo("lib", "main");
+    let dep = fixture.root.join("upstream/dep");
+    init_repo(&dep);
+    add_submodule(&lib_upstream, &dep, "dep");
+    run(&mut git(&lib_upstream, &["commit", "-q", "-m", "dep"]));
+    run(&mut git(&lib, &["pull", "-q"]));
+    init_submodule(&lib, "dep");
+    fs::write(
+        fixture.root.join("home/.gitconfig"),
+        "[protocol \"file\"]\n\tallow = always\n",
+    )
+    .expect("git config");
     for (repo, idle) in [(&app, "app-idle"), (&lib, "lib-idle")] {
         run(&mut git(repo, &["fetch", "-q"]));
         fixture.idle_worktree(repo, idle);
@@ -370,6 +381,8 @@ fn changes_nothing_on_disk_but_what_the_fetch_brings() {
     fixture.worktree(&app, "busy");
     let gone = fixture.idle_worktree(&app, "gone");
     fs::remove_dir_all(&gone).expect("remove worktree folder");
+    commit(&dep, "new.txt");
+    run(&mut git(&lib_upstream.join("dep"), &["pull", "-q"]));
     commit(&lib_upstream, "new.txt");
     let mut before = BTreeMap::new();
     snapshot(&fixture.root, &mut before);

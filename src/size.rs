@@ -154,6 +154,7 @@ impl Pool {
             queue.push(index, &folder, listing.subfolders);
             queue.pending[index] -= 1;
             if queue.pending[index] == 0 {
+                seen[index].forget();
                 let _ = done.send(index);
             }
             queue.busy -= 1;
@@ -245,6 +246,10 @@ impl Seen {
                 .lock()
                 .unwrap()
                 .insert((metadata.dev(), metadata.ino()))
+    }
+
+    fn forget(&self) {
+        *self.0.lock().unwrap() = HashSet::new();
     }
 }
 
@@ -507,5 +512,29 @@ mod tests {
 
         finished.sort_unstable();
         assert_eq!(finished, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn forgets_the_folders_of_a_finished_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        wide_tree(dir.path());
+        let seen = [Seen::default()];
+        let root = read_root(dir.path(), &seen[0]);
+        let mut queue = Queue {
+            batches: Vec::new(),
+            sizes: vec![root.size],
+            pending: vec![0],
+            busy: 0,
+        };
+        queue.push(0, dir.path(), root.subfolders);
+        let pool = Pool {
+            queue: Mutex::new(queue),
+            ready: Condvar::new(),
+        };
+        let (done, _finishing) = mpsc::channel();
+
+        pool.work(&seen, &done);
+
+        assert_eq!(seen[0].0.lock().unwrap().capacity(), 0);
     }
 }
