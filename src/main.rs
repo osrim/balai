@@ -1,6 +1,7 @@
 mod cli;
 mod config;
 mod git;
+mod landed;
 mod plan;
 mod size;
 mod worktrees;

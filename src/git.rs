@@ -1,8 +1,8 @@
 use std::io::{self, ErrorKind};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow};
 
 pub fn at(dir: &Path) -> Command {
     let mut command = Command::new("git");
@@ -11,16 +11,32 @@ pub fn at(dir: &Path) -> Command {
 }
 
 pub fn output(command: &mut Command) -> Result<Vec<u8>> {
-    let output = command
-        .output()
-        .context("can't run git. Is it installed?")?;
+    let output = run(command)?;
     if !output.status.success() {
-        bail!(
-            "git failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        return Err(failure(&output));
     }
     Ok(output.stdout)
+}
+
+/// Runs a git command that answers "no" with exit code 1, such as `merge-base --is-ancestor`.
+pub fn query(command: &mut Command) -> Result<Option<Vec<u8>>> {
+    let output = run(command)?;
+    match output.status.code() {
+        Some(0) => Ok(Some(output.stdout)),
+        Some(1) => Ok(None),
+        _ => Err(failure(&output)),
+    }
+}
+
+fn run(command: &mut Command) -> Result<Output> {
+    command.output().context("can't run git. Is it installed?")
+}
+
+fn failure(output: &Output) -> anyhow::Error {
+    anyhow!(
+        "git failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    )
 }
 
 pub fn is_not_installed(error: &anyhow::Error) -> bool {
