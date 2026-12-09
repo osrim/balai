@@ -165,15 +165,9 @@ impl Repository {
         cutoff: SystemTime,
     ) -> Self {
         let mut found = Plan::default();
-        let scoped = entries
-            .and_then(|entries| listed_from(&path, entries))
-            .and_then(|entries| {
-                let whole_repository = is_under_a_root(&path, roots)
-                    .with_context(|| format!("can't resolve {}", path.display()))?;
-                Ok((whole_repository, entries))
-            });
-        let idle: Vec<Idle> = match scoped {
-            Ok((whole_repository, entries)) => {
+        let idle: Vec<Idle> = match entries.and_then(|entries| listed_from(&path, entries)) {
+            Ok(entries) => {
+                let whole_repository = roots.iter().any(|root| path.starts_with(root));
                 found.seen.repositories += 1;
                 let mut linked = Vec::new();
                 for entry in entries.into_iter().skip(1) {
