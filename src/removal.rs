@@ -147,7 +147,7 @@ fn delete_branch_at(repo: &Path, branch: &str, head: &str) -> Result<()> {
             String::from_utf8_lossy(checked_out_in)
         );
     }
-    git::output(git::at(repo).args(["update-ref", "-d", &reference, head]))
+    git::output(git::at(repo).args(["update-ref", "--no-deref", "-d", &reference, head]))
         .with_context(|| format!("kept the branch {branch}"))?;
     remove_branch_config(repo, branch)
         .with_context(|| format!("deleted the branch {branch}, but kept its config"))
@@ -526,6 +526,20 @@ mod tests {
 
         assert!(result.is_err());
         assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn deletes_a_symbolic_ref_without_deleting_its_target() {
+        let fixture = Fixture::new();
+        git(
+            &fixture.repo,
+            &["symbolic-ref", "refs/heads/feature", "refs/heads/main"],
+        );
+        let head = git(&fixture.repo, &["rev-parse", "main"]);
+
+        delete_branch_at(&fixture.repo, "feature", head.trim()).unwrap();
+
+        assert!(fixture.has_branch("main"));
     }
 
     #[test]
