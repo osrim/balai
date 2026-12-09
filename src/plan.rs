@@ -28,6 +28,8 @@ pub struct Plan {
     pub unanswered: Vec<Unanswered>,
     /// Each repository's resolved default branch, protected even when its fetch failed.
     pub default_branches: BTreeMap<PathBuf, String>,
+    /// What `gh auth status` answered in this run, `None` when it wasn't asked.
+    pub gh_answer: Option<Result<(), Unavailable>>,
     pub seen: Seen,
     /// Set when `--repo` limited the run.
     pub scope: Option<Scope>,
@@ -270,6 +272,7 @@ impl Plan {
             failures,
             unanswered,
             default_branches,
+            gh_answer: _,
             seen,
             scope: _,
         } = other;
@@ -572,7 +575,7 @@ impl Render for Failed<'_> {
         }
         for failure in self.failures {
             let (message, output) = failure.message();
-            let mut message = lines(&message);
+            let mut message = display::lines(&message);
             let first = message.next().unwrap_or_default();
             writeln!(
                 f,
@@ -583,11 +586,12 @@ impl Render for Failed<'_> {
                 Step::Worktree(identity) => Some(display::folder(&identity.path, self.home)),
                 Step::Root(_) | Step::Repository(_) | Step::Fetch(_) => None,
             };
-            for line in message
-                .map(str::to_owned)
-                .chain(folder)
-                .chain(output.into_iter().flat_map(lines).map(str::to_owned))
-            {
+            for line in message.map(str::to_owned).chain(folder).chain(
+                output
+                    .into_iter()
+                    .flat_map(display::lines)
+                    .map(str::to_owned),
+            ) {
                 writeln!(f, "    {line}")?;
             }
             if let Some(hint) = failure.hint() {
@@ -718,13 +722,6 @@ impl Failed<'_> {
             ),
         }
     }
-}
-
-/// The non-blank lines of `text`, without trailing spaces.
-fn lines(text: &str) -> impl Iterator<Item = &str> {
-    text.lines()
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty())
 }
 
 /// Writes the blank line between sections.
