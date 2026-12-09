@@ -213,6 +213,7 @@ fn is_clean(worktree: &Path) -> Result<bool> {
         "status",
         "--porcelain",
         "--untracked-files=normal",
+        "--ignore-submodules=none",
     ]))?;
     Ok(status.is_empty())
 }

@@ -167,9 +167,7 @@ fn age_files_in(dir: &Path) {
 }
 
 fn age(path: &Path) {
-    File::options()
-        .write(true)
-        .open(path)
+    File::open(path)
         .expect("open to age")
         .set_modified(SystemTime::now() - TEN_DAYS)
         .expect("set modified");
@@ -505,6 +503,43 @@ fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
         line_for(review, &untracked).contains("has changes"),
         "{listing}"
     );
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+}
+
+#[test]
+fn reviews_a_landed_worktree_with_a_dirty_submodule_despite_ignore_config() {
+    let fixture = Fixture::new();
+    let vendor = fixture.root.join("upstream/vendor");
+    init_repo(&vendor);
+    let repo = fixture.repo("app");
+    run(git(
+        &repo,
+        &["-c", "protocol.file.allow=always", "submodule", "add", "-q"],
+    )
+    .arg(&vendor)
+    .arg("vendor"));
+    run(&mut git(&repo, &["commit", "-q", "-m", "add vendor"]));
+    run(&mut git(&repo, &["config", "diff.ignoreSubmodules", "all"]));
+    let worktree = fixture.worktree(&repo, "feature");
+    run(&mut git(
+        &worktree,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    ));
+    fs::write(worktree.join("vendor/README.md"), "changed\n").expect("change submodule");
+    age_worktree(&worktree);
+    age(&worktree.join("vendor"));
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("has changes"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
 }
 
