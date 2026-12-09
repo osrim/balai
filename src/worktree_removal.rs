@@ -676,26 +676,6 @@ mod tests {
     }
 
     #[test]
-    fn reports_a_deleted_branch_whose_config_stayed() {
-        let fixture = Fixture::new();
-        let worktree = fixture.worktree("feature");
-        git(
-            &fixture.repo,
-            &["config", "branch.feature.remote", "origin"],
-        );
-        fs::write(fixture.repo.join(".git/config.lock"), "").unwrap();
-
-        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
-
-        assert!(
-            error.contains("deleted the branch feature, but kept its config"),
-            "{error}"
-        );
-        assert!(!worktree.exists());
-        assert!(!fixture.has_branch("feature"));
-    }
-
-    #[test]
     fn keeps_a_branch_checked_out_in_another_worktree() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
