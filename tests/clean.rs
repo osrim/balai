@@ -189,6 +189,31 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
 }
 
 #[test]
+fn yes_on_a_piped_stdin_removes_nothing() {
+    let worktrees = Worktrees::new(true, false);
+    let answer = worktrees.fixture.root.join("answer");
+    fs::write(&answer, "y\n").expect("answer y");
+    let stdout = worktrees.fixture.root.join("stdout");
+    let pty = Pty::open();
+    let mut command = worktrees.fixture.command(&["clean"]);
+    command
+        .env("TERM", "xterm-256color")
+        .stdin(File::open(&answer).expect("answer file"))
+        .stdout(File::create(&stdout).expect("stdout file"))
+        .stderr(pty.stdio());
+
+    let (status, output) = pty.run(command);
+
+    assert_eq!(status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("no flag removes without asking"),
+        "{output}"
+    );
+    assert_eq!(fs::read_to_string(&stdout).expect("stdout"), "");
+    assert!(worktrees.landed().exists());
+}
+
+#[test]
 fn ctrl_c_at_the_landed_question_stops_and_removes_nothing() {
     for rows in [24, 5] {
         let worktrees = Worktrees::new(true, false);

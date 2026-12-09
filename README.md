@@ -80,6 +80,9 @@ Before the first run, [create the config](#config).
    balai prints the plan, and asks once before it removes the landed
    worktrees. Then it asks about each remaining idle worktree.
 
+   `balai clean` needs a terminal, because it asks before it removes. Without
+   one, only the dry run works.
+
 To look at some repositories only, name each one with `--repo`, by its folder
 name or its path:
 
