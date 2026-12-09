@@ -695,7 +695,7 @@ mod tests {
     /// Returns `None` when this git can't store a non-UTF-8 ref.
     fn worktree_on_non_utf8_branch() -> Option<(Fixture, PathBuf)> {
         let Some(fixture) = Fixture::reftable() else {
-            eprintln!("skipped: a non-UTF-8 ref needs the reftable backend, which this git lacks");
+            eprintln!("skipped: a non-UTF-8 ref needs the reftable backend of git 2.46+");
             return None;
         };
         let path = fixture.home.join("worktrees/feature");
