@@ -837,7 +837,7 @@ fn keeps_the_fetch_failure_beside_an_open_pull_request() {
 }
 
 #[test]
-fn lists_an_idle_worktree_whose_tracked_folder_became_a_file() {
+fn reviews_an_idle_worktree_whose_tracked_folder_became_a_file() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.worktree(&repo, "feature");
@@ -851,10 +851,7 @@ fn lists_an_idle_worktree_whose_tracked_folder_became_a_file() {
 
     let listing = fixture.listing();
 
-    assert!(
-        listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    line_for(section(&listing, "Review"), &worktree);
 }
 
 #[test]
