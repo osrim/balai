@@ -46,6 +46,10 @@ pub fn plan(
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut plan = Plan::default();
     let found = find_repositories(roots, &mut plan);
+    let resolved_roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
     start_phase(
         progress,
         progress::CHECKING,
@@ -57,7 +61,7 @@ pub fn plan(
         .map(|(item, repo)| {
             progress.started(item);
             let entries = list(&repo);
-            let repository = Repository::new(repo, entries, cutoff);
+            let repository = Repository::new(repo, entries, &resolved_roots, cutoff);
             progress.finished(item);
             repository
         })
@@ -153,16 +157,31 @@ struct Repository {
 }
 
 impl Repository {
-    fn new(path: PathBuf, entries: Result<Vec<Entry>>, cutoff: SystemTime) -> Self {
+    /// Prunes only a whole repository, since `git worktree prune` takes every stale record it has.
+    fn new(
+        path: PathBuf,
+        entries: Result<Vec<Entry>>,
+        roots: &[PathBuf],
+        cutoff: SystemTime,
+    ) -> Self {
         let mut found = Plan::default();
         let idle: Vec<Idle> = match entries.and_then(|entries| listed_from(&path, entries)) {
             Ok(entries) => {
-                found.seen.repositories += 1;
-                found.seen.worktrees += entries.len().saturating_sub(1);
-                entries
+                let whole_repository = is_under_a_root(&path, roots);
+                let linked: Vec<Entry> = entries
                     .into_iter()
                     .skip(1)
-                    .filter_map(|entry| plan_worktree_entry(&path, entry, cutoff, &mut found))
+                    .filter(|entry| {
+                        whole_repository || is_under_a_root(&entry.identity.path, roots)
+                    })
+                    .collect();
+                found.seen.repositories += 1;
+                found.seen.worktrees += linked.len();
+                linked
+                    .into_iter()
+                    .filter_map(|entry| {
+                        plan_worktree_entry(&path, entry, whole_repository, cutoff, &mut found)
+                    })
                     .collect()
             }
             Err(error) => {
@@ -245,6 +264,10 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
         }
     }
     repositories
+}
+
+fn is_under_a_root(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| path.starts_with(root))
 }
 
 fn is_git_metadata_name(path: &Path) -> bool {
@@ -477,6 +500,7 @@ fn candidate(identity: Identity) -> Candidate {
 fn plan_worktree_entry(
     repo: &Path,
     entry: Entry,
+    may_prune: bool,
     cutoff: SystemTime,
     plan: &mut Plan,
 ) -> Option<Idle> {
@@ -486,10 +510,17 @@ fn plan_worktree_entry(
         prunable,
     } = entry;
     if prunable {
-        plan.records_to_prune.push(StaleRecord {
-            repo: repo.to_owned(),
-            path: identity.path,
-        });
+        if may_prune {
+            plan.records_to_prune.push(StaleRecord {
+                repo: repo.to_owned(),
+                path: identity.path,
+            });
+        } else {
+            plan.skipped.push(Skipped {
+                identity,
+                reason: "stale record, main checkout outside the roots".to_owned(),
+            });
+        }
         return None;
     }
     if locked.is_some() && !identity.path.exists() {
@@ -662,7 +693,12 @@ mod tests {
     fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
         let mut plan = Plan::default();
         let cutoff = SystemTime::now() + Duration::from_secs(60);
-        let mut repository = Repository::new(fixture.repo.clone(), Ok(entries), cutoff);
+        let mut repository = Repository::new(
+            fixture.repo.clone(),
+            Ok(entries),
+            std::slice::from_ref(&fixture.home),
+            cutoff,
+        );
         landed::fetch_default_branches(repository.default_branch_to_fetch(), DEADLINE, &Silent);
         plan_repository(
             repository,
@@ -697,16 +733,44 @@ mod tests {
         let root = fixture.home.join("worktrees");
         let first = fixture.worktree("a-feature");
         let later = fixture.worktree("z-later");
+        let outside = fixture.worktree_at(&fixture.home.join("elsewhere/outside"), "outside");
+        fs::write(fixture.repo.join(".git/info/exclude"), "*.local\n").unwrap();
+        fs::write(outside.join("settings.local"), "kept\n").unwrap();
 
         let plan = plan_under(&root, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
 
         assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(plan.to_remove.len(), 2, "{plan}");
         assert_eq!(plan.to_remove[0].identity.repo, fixture.repo, "{plan}");
         assert!(!first.exists() && !later.exists(), "{summary}");
         assert!(!fixture.has_branch("a-feature") && !fixture.has_branch("z-later"));
+        assert!(outside.join("settings.local").exists(), "{summary}");
+        assert!(fixture.has_branch("outside"));
         assert!(fixture.repo.join("README.md").exists());
         assert!(fixture.has_branch("main"));
+    }
+
+    #[test]
+    fn keeps_and_reports_the_stale_records_under_the_roots_of_a_main_checkout_outside_them() {
+        let fixture = Fixture::new();
+        let root = fixture.home.join("worktrees");
+        fixture.worktree("live");
+        let under = fixture.worktree("stale");
+        let outside = fixture.worktree_at(&fixture.home.join("elsewhere/outside"), "outside");
+        fs::remove_dir_all(&under).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+
+        let plan = plan_under(&root, &fixture.home);
+        let summary = remove_all(&plan, &fixture.home);
+
+        assert!(plan.records_to_prune.is_empty(), "{plan}");
+        assert_eq!(plan.skipped.len(), 1, "{plan}");
+        assert_eq!(plan.skipped[0].identity.path, under, "{plan}");
+        assert!(!plan.to_string().contains("elsewhere"), "{plan}");
+        assert_eq!(summary.pruned, 0, "{summary}");
+        let listing = git(&fixture.repo, &["worktree", "list", "--porcelain"]);
+        assert_eq!(listing.matches("prunable").count(), 2, "{listing}");
     }
 
     #[test]
