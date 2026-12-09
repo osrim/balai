@@ -522,6 +522,7 @@ mod tests {
 
     mod screens {
         use super::*;
+        use crate::question::{self, Field, List};
 
         fn heading(number: usize, repository: &str, branch: &str) -> Heading {
             Heading {
@@ -604,19 +605,14 @@ mod tests {
             }
         }
 
-        /// A prompt line as inquire leaves it once answered.
         fn answered(question: &str, answer: impl fmt::Display) -> Box<dyn Render> {
-            Box::new(format!("? {question} {answer}\n"))
+            let lines = question::answered(question, &answer.to_string(), 80, Decision::PLAIN);
+            Box::new(lines.join("\n") + "\n")
         }
 
         fn list(choices: &[Choice]) -> Box<dyn Render> {
-            let mut lines = format!("? {QUESTION}\n");
-            for (index, choice) in choices.iter().enumerate() {
-                let cursor = if index == 0 { ">" } else { " " };
-                lines.push_str(&format!("{cursor} {choice}\n"));
-            }
-            lines.push_str(&format!("{}\n", crate::LIST_KEYS));
-            Box::new(lines)
+            let lines = List::new(choices).lines(QUESTION, 80, Decision::PLAIN);
+            Box::new(lines.join("\n") + "\n")
         }
 
         const KEEP_OPEN_DELETE: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];

@@ -8,7 +8,7 @@ Review 1 of 5: balai feat/start-balai-cli
                  modified   src/plan.rs
                  untracked  notes/todo.md
 ? What should balai do with this worktree?
-> Keep it
-  Open the folder
-  Delete the worktree...
-up/down to move, enter to choose, esc to keep, ctrl-c to stop
+> k  Keep it
+  f  Open the folder
+  d  Delete the worktree...
+up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop

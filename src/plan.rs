@@ -1468,6 +1468,7 @@ hint: rename the branch with git branch -m, then run balai again\n"
             ],
             "{shown}"
         );
+        assert_eq!(strip(&Styled::new(&listing, STYLED).to_string()), shown);
     }
 
     #[test]
