@@ -201,7 +201,7 @@ pub fn reason(error: &anyhow::Error) -> String {
 /// The summary's Failed section holds the whole text.
 fn first_line(error: &anyhow::Error) -> String {
     let text = format!("{error:#}");
-    text.lines().next().unwrap_or_default().to_owned()
+    display::escaped(text.lines().next().unwrap_or_default())
 }
 
 fn prune_records(repositories: &[&Path], summary: &mut Summary) {
@@ -1006,6 +1006,34 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
             "  x failed   app  feature  git failed: fatal: first\n"
         );
         assert_eq!(off, "  failed: git failed: fatal: first\n");
+    }
+
+    #[test]
+    fn control_characters_in_a_failure_s_first_line_are_escaped() {
+        let removals = Removals::new(vec![row("app", "feature", 1_200)]);
+        let error = || anyhow::anyhow!("can't find /w/a\u{1b}[2Jb\nhint: second");
+
+        for (outcome, on_terminal, expected) in [
+            (
+                Outcome::Kept(error()),
+                true,
+                "  x failed   app  feature  can't find /w/a\\u{1b}[2Jb\n",
+            ),
+            (
+                Outcome::Kept(error()),
+                false,
+                "  failed: can't find /w/a\\u{1b}[2Jb\n",
+            ),
+            (
+                Outcome::RemovedWithBranchError(error()),
+                false,
+                "  can't find /w/a\\u{1b}[2Jb\n",
+            ),
+        ] {
+            let ended = removals.ended(0, &outcome, on_terminal);
+
+            assert_eq!(Styled::new(&ended, Decision::PLAIN).to_string(), expected);
+        }
     }
 
     #[test]
