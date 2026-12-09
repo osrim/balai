@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -40,8 +42,8 @@ fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
     for candidate in &plan.to_remove {
         if summary.record_removal(candidate, remove_worktree(candidate, home))
             && candidate.delete_branch
-            && let Some(branch) = &candidate.branch
-            && let Err(error) = delete_branch_at(&candidate.repo, branch, &candidate.head)
+            && let Some(reference) = &candidate.reference
+            && let Err(error) = delete_branch_at(&candidate.repo, reference, &candidate.head)
         {
             summary.failures.push(Failure {
                 path: candidate.path.clone(),
@@ -114,35 +116,46 @@ pub fn ensure_unchanged_since_plan(worktree: &Path, candidate: &Candidate) -> Re
     Ok(())
 }
 
-fn delete_branch_at(repo: &Path, branch: &str, head: &str) -> Result<()> {
-    let reference = format!("refs/heads/{branch}");
-    let checked_out_in =
-        git::output(git::at(repo).args(["for-each-ref", "--format=%(worktreepath)", &reference]))?;
+fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<()> {
+    let branch = reference
+        .strip_prefix(b"refs/heads/")
+        .context("kept a branch that isn't under refs/heads")?;
+    let name = String::from_utf8_lossy(branch);
+    let checked_out_in = git::output(
+        git::at(repo)
+            .args(["for-each-ref", "--format=%(worktreepath)"])
+            .arg(OsStr::from_bytes(reference)),
+    )?;
     let checked_out_in = checked_out_in.trim_ascii();
     if !checked_out_in.is_empty() {
         bail!(
-            "kept the branch {branch}, checked out in {}",
+            "kept the branch {name}, checked out in {}",
             String::from_utf8_lossy(checked_out_in)
         );
     }
-    if let Some(admin_dir) =
-        paused_operation_using(repo, branch).with_context(|| format!("kept the branch {branch}"))?
+    if let Some(admin_dir) = paused_operation_using(repo, reference, branch)
+        .with_context(|| format!("kept the branch {name}"))?
     {
         bail!(
-            "kept the branch {branch}, used by a rebase or bisect in {}",
+            "kept the branch {name}, used by a rebase or bisect in {}",
             admin_dir.display()
         );
     }
-    git::output(git::at(repo).args(["update-ref", "--no-deref", "-d", &reference, head]))
-        .with_context(|| format!("kept the branch {branch}"))?;
+    git::output(
+        git::at(repo)
+            .args(["update-ref", "--no-deref", "-d"])
+            .arg(OsStr::from_bytes(reference))
+            .arg(head),
+    )
+    .with_context(|| format!("kept the branch {name}"))?;
     remove_branch_config(repo, branch)
-        .with_context(|| format!("deleted the branch {branch}, but kept its config"))
+        .with_context(|| format!("deleted the branch {name}, but kept its config"))
 }
 
 /// Mirrors the rebase and bisect checks behind `git branch -D` refusing a branch in use.
-fn paused_operation_using(repo: &Path, branch: &str) -> Result<Option<PathBuf>> {
+fn paused_operation_using(repo: &Path, reference: &[u8], branch: &[u8]) -> Result<Option<PathBuf>> {
     for admin_dir in admin_dirs(repo)? {
-        if pauses_on(&admin_dir, branch)? {
+        if pauses_on(&admin_dir, reference, branch)? {
             return Ok(Some(admin_dir));
         }
     }
@@ -171,13 +184,11 @@ fn admin_dirs(repo: &Path) -> Result<Vec<PathBuf>> {
     Ok(admin_dirs)
 }
 
-fn pauses_on(admin_dir: &Path, branch: &str) -> Result<bool> {
-    let reference = format!("refs/heads/{branch}");
-    let reference = reference.as_bytes();
+fn pauses_on(admin_dir: &Path, reference: &[u8], branch: &[u8]) -> Result<bool> {
     Ok(
         first_line(&admin_dir.join("rebase-merge/head-name"))?.as_deref() == Some(reference)
             || first_line(&admin_dir.join("rebase-apply/head-name"))?.as_deref() == Some(reference)
-            || first_line(&admin_dir.join("BISECT_START"))?.as_deref() == Some(branch.as_bytes())
+            || first_line(&admin_dir.join("BISECT_START"))?.as_deref() == Some(branch)
             || read_if_present(&admin_dir.join("rebase-merge/update-refs"))?.is_some_and(|refs| {
                 refs.split(|byte| *byte == b'\n')
                     .any(|line| line == reference)
@@ -203,16 +214,20 @@ fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn remove_branch_config(repo: &Path, branch: &str) -> Result<()> {
+fn remove_branch_config(repo: &Path, branch: &[u8]) -> Result<()> {
     let names =
         git::output(git::at(repo).args(["config", "--local", "--name-only", "--list", "-z"]))?;
-    let section = format!("branch.{branch}");
+    let section = [b"branch.", branch].concat();
     if names.split(|byte| *byte == 0).any(|name| {
         name.rsplitn(2, |byte| *byte == b'.')
             .nth(1)
-            .is_some_and(|name_section| name_section == section.as_bytes())
+            .is_some_and(|name_section| name_section == section)
     }) {
-        git::output(git::at(repo).args(["config", "--local", "--remove-section", &section]))?;
+        git::output(
+            git::at(repo)
+                .args(["config", "--local", "--remove-section"])
+                .arg(OsStr::from_bytes(&section)),
+        )?;
     }
     Ok(())
 }
@@ -276,8 +291,6 @@ impl fmt::Display for Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
 
     use crate::test_support::{Fixture, Reply, Script, commit, git, git_command, text};
 
@@ -511,7 +524,7 @@ mod tests {
         );
         git(&fixture.repo, &["branch", "-f", "feature", "main"]);
 
-        let result = delete_branch_at(&fixture.repo, "feature", planned.trim());
+        let result = delete_branch_at(&fixture.repo, b"refs/heads/feature", planned.trim());
 
         assert!(result.is_err());
         assert!(fixture.has_branch("feature"));
@@ -523,7 +536,7 @@ mod tests {
         fixture.worktree("feature");
         let head = git(&fixture.repo, &["rev-parse", "feature"]);
 
-        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+        let result = delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim());
 
         assert!(result.is_err());
         assert!(fixture.has_branch("feature"));
@@ -538,7 +551,7 @@ mod tests {
         );
         let head = git(&fixture.repo, &["rev-parse", "main"]);
 
-        delete_branch_at(&fixture.repo, "feature", head.trim()).unwrap();
+        delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim()).unwrap();
 
         assert!(fixture.has_branch("main"));
     }
@@ -570,7 +583,7 @@ mod tests {
         let head = git(&fixture.repo, &["rev-parse", "feature"]);
         pause_rebase(&worktree, &["HEAD~1"]);
 
-        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+        let result = delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim());
 
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("rebase or bisect"), "{error}");
@@ -587,7 +600,7 @@ mod tests {
         let head = git(&fixture.repo, &["rev-parse", "feature"]);
         pause_rebase(&top, &["--update-refs", "main"]);
 
-        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+        let result = delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim());
 
         assert!(result.is_err());
         assert!(fixture.has_branch("feature"));
@@ -602,7 +615,7 @@ mod tests {
         let head = git(&fixture.repo, &["rev-parse", "feature"]);
         git(&worktree, &["bisect", "start", "HEAD", "HEAD~2"]);
 
-        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+        let result = delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim());
 
         assert!(result.is_err());
         assert!(fixture.has_branch("feature"));
@@ -664,14 +677,55 @@ mod tests {
         assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
     }
 
-    #[test]
-    fn removes_a_worktree_whose_branch_name_is_not_utf8() {
-        let fixture = Fixture::new();
-        git(&fixture.repo, &["refs", "migrate", "--ref-format=reftable"]);
+    const NON_UTF8_REF: &[u8] = b"refs/heads/feature-\xff";
+
+    /// Returns `None` when this git can't store a non-UTF-8 ref.
+    fn worktree_on_non_utf8_branch(fixture: &Fixture) -> Option<PathBuf> {
+        let migrated = git_command(&fixture.repo, &["refs", "migrate", "--ref-format=reftable"])
+            .output()
+            .unwrap();
+        if !migrated.status.success() {
+            eprintln!("skipped: a non-UTF-8 ref needs the reftable backend (git 2.46 or newer)");
+            return None;
+        }
         let path = fixture.home.join("worktrees/feature");
         let added = git_command(&fixture.repo, &["worktree", "add", "-q", "-b"])
             .arg(OsStr::from_bytes(b"feature-\xff"))
             .arg(&path)
+            .status()
+            .unwrap();
+        assert!(added.success());
+        Some(path)
+    }
+
+    fn has_ref(repo: &Path, reference: &[u8]) -> bool {
+        let status = git_command(repo, &["show-ref", "--verify", "--quiet"])
+            .arg(OsStr::from_bytes(reference))
+            .status()
+            .unwrap();
+        assert!(matches!(status.code(), Some(0 | 1)), "{status}");
+        status.success()
+    }
+
+    fn config_names(repo: &Path) -> Vec<Vec<u8>> {
+        git_command(repo, &["config", "--local", "--name-only", "--list", "-z"])
+            .output()
+            .unwrap()
+            .stdout
+            .split(|byte| *byte == 0)
+            .map(<[u8]>::to_vec)
+            .collect()
+    }
+
+    #[test]
+    fn deletes_a_non_utf8_landed_branch_and_its_config_without_a_failure() {
+        let fixture = Fixture::new();
+        let Some(path) = worktree_on_non_utf8_branch(&fixture) else {
+            return;
+        };
+        let added = git_command(&fixture.repo, &["config", "--local"])
+            .arg(OsStr::from_bytes(b"branch.feature-\xff.remote"))
+            .arg("origin")
             .status()
             .unwrap();
         assert!(added.success());
@@ -681,6 +735,31 @@ mod tests {
 
         assert!(!path.exists(), "{summary}");
         assert_eq!(summary.removed, 1, "{summary}");
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(!has_ref(&fixture.repo, NON_UTF8_REF));
+        assert!(
+            !config_names(&fixture.repo)
+                .iter()
+                .any(|name| name.starts_with(b"branch.feature-\xff.")),
+            "the branch config survived"
+        );
+    }
+
+    #[test]
+    fn keeps_a_branch_whose_name_reads_like_the_deleted_non_utf8_branch() {
+        let fixture = Fixture::new();
+        let Some(path) = worktree_on_non_utf8_branch(&fixture) else {
+            return;
+        };
+        git(&fixture.repo, &["branch", "feature-\u{fffd}"]);
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!path.exists(), "{summary}");
+        assert!(fixture.has_branch("feature-\u{fffd}"), "{summary}");
+        assert!(!has_ref(&fixture.repo, NON_UTF8_REF));
+        assert!(summary.failures.is_empty(), "{summary}");
     }
 
     #[test]
