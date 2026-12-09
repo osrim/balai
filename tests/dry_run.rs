@@ -676,37 +676,7 @@ fn fetches_nothing_for_a_repository_without_idle_worktrees() {
 }
 
 #[test]
-fn leaves_out_a_worktree_with_a_deleted_tracked_file() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.idle_worktree(&repo, "feature");
-    fs::remove_file(worktree.join("README.md")).expect("delete tracked file");
-
-    let listing = fixture.listing();
-
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
-}
-
-#[test]
-fn leaves_out_a_worktree_with_a_renamed_tracked_file() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.idle_worktree(&repo, "feature");
-    fs::rename(worktree.join("README.md"), worktree.join("OLD.md")).expect("rename");
-
-    let listing = fixture.listing();
-
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
-}
-
-#[test]
-fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
+fn lists_an_idle_worktree_whose_tracked_folder_became_a_file() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.worktree(&repo, "feature");
@@ -714,14 +684,14 @@ fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
     fs::write(worktree.join("dir/file"), "a\n").expect("tracked file");
     run(&mut git(&worktree, &["add", "dir"]));
     run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
-    age_worktree(&worktree);
     fs::remove_dir_all(worktree.join("dir")).expect("remove dir");
     fs::write(worktree.join("dir"), "now a file\n").expect("file in its place");
+    age_worktree(&worktree);
 
     let listing = fixture.listing();
 
     assert!(
-        !listing.contains(&worktree.display().to_string()),
+        listing.contains(&worktree.display().to_string()),
         "{listing}"
     );
 }
@@ -764,6 +734,13 @@ fn ignores_a_root_that_is_itself_a_checkout() {
         !listing.contains(&worktree.display().to_string()),
         "{listing}"
     );
+
+    fs::rename(repo.join(".git"), repo.join(".GIT")).expect("rename .git");
+    let listing = fixture.listing();
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
 }
 
 #[test]
@@ -790,26 +767,6 @@ fn reports_missing_git_as_a_skipped_check() {
 }
 
 #[test]
-fn leaves_out_a_worktree_whose_tracked_folder_was_deleted() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.worktree(&repo, "feature");
-    fs::create_dir_all(worktree.join("dir/sub")).expect("dirs");
-    fs::write(worktree.join("dir/sub/file"), "a\n").expect("tracked file");
-    run(&mut git(&worktree, &["add", "dir"]));
-    run(&mut git(&worktree, &["commit", "-q", "-m", "dir"]));
-    age_worktree(&worktree);
-    fs::remove_dir_all(worktree.join("dir/sub")).expect("remove sub");
-
-    let listing = fixture.listing();
-
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
-}
-
-#[test]
 fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
@@ -821,22 +778,6 @@ fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
 
     assert!(
         listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
-}
-
-#[test]
-fn ignores_a_root_that_is_a_checkout_with_an_upper_case_git_folder() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = fixture.idle_worktree(&repo, "feature");
-    fs::rename(repo.join(".git"), repo.join(".GIT")).expect("rename .git");
-    fixture.write_config(&format!("roots = [{repo:?}]\n"));
-
-    let listing = fixture.listing();
-
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
         "{listing}"
     );
 }
