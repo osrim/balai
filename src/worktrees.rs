@@ -14,7 +14,7 @@ use crate::display;
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{self, DefaultBranch, PullRequests, Resolution, Verdict};
-use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord, Step};
+use crate::plan::{Candidate, Failure, Plan, Review, Skipped, SkippedCheck, StaleRecord, Step};
 use crate::progress::{self, Phase, Progress};
 use crate::safety;
 use crate::size::{self, Size};
@@ -199,7 +199,7 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 plan.skipped_checks
-                    .push(format!("project root not found: {}", root.display()));
+                    .push(SkippedCheck::RootNotFound(root.clone()));
                 continue;
             }
             Err(error) => {
@@ -216,6 +216,10 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
             .filter(|path| !is_git_metadata_name(path) && path.is_dir())
             .filter(|path| looks_like_repository(path))
             .collect();
+        if children.is_empty() {
+            plan.skipped_checks
+                .push(SkippedCheck::RootWithoutRepositories(root.clone()));
+        }
         children.sort();
         for child in children {
             match common_dir_within(&child, root) {
@@ -225,8 +229,7 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
                     }
                 }
                 Err(error) if git::is_not_installed(&error) => {
-                    plan.skipped_checks
-                        .push("worktrees: git isn't installed".to_owned());
+                    plan.skipped_checks.push(SkippedCheck::GitNotFound);
                     return Vec::new();
                 }
                 Err(error) => plan.failures.push(Failure {
@@ -375,11 +378,7 @@ fn plan_repository(
         default_branch,
         idle.iter().map(|idle| &idle.identity),
     );
-    plan.failures
-        .extend(check.failures.into_iter().map(|error| Failure {
-            step: Step::Repository(repo.clone()),
-            error,
-        }));
+    plan.failures.extend(check.failures);
     if let Some(reference) = check.default_branch {
         plan.default_branches.insert(repo, reference);
     }

@@ -159,8 +159,18 @@ fn assert_failed_fetch(listing: &str) {
         entry[0].starts_with("  x app: can't fetch ") && entry[0].ends_with(" from origin"),
         "{listing}"
     );
-    assert!(entry.len() > 1, "{listing}");
+    assert!(entry.len() > 2, "{listing}");
     assert!(entry[1].starts_with("    fatal: "), "{listing}");
+    assert_eq!(
+        entry.last().map(String::as_str),
+        Some("    hint: check the URL of origin and your network, then run balai again"),
+        "{listing}"
+    );
+}
+
+/// The lines of the Skipped checks section.
+fn skipped_checks(listing: &str) -> Vec<&str> {
+    section(listing, "Skipped checks").lines().collect()
 }
 
 fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
@@ -553,7 +563,7 @@ fn says_what_it_looked_at_when_no_worktree_is_idle() {
     fixture.worktree(&app, "also-busy");
     fixture.repo("lib");
     let other = fixture.root.join("home/code");
-    fs::create_dir_all(&other).expect("second root");
+    init_repo(&other.join("tool"));
     fixture.write_config(&format!(
         "roots = [{:?}, {other:?}]\n\n[worktrees]\nidle_days = 1\n",
         fixture.projects()
@@ -564,7 +574,7 @@ fn says_what_it_looked_at_when_no_worktree_is_idle() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "Nothing to clean. 2 worktrees in 2 repositories under {} and ~/code,\n\
+            "Nothing to clean. 2 worktrees in 3 repositories under {} and ~/code,\n\
 none idle for 1 day.\n",
             fixture.projects().display()
         )
@@ -611,9 +621,115 @@ fn reports_a_missing_root_as_a_skipped_check() {
 
     let listing = fixture.listing();
 
-    assert!(listing.contains("Skipped checks"), "{listing}");
-    assert!(
-        listing.contains(&missing.display().to_string()),
+    assert_eq!(
+        skipped_checks(&listing),
+        [
+            format!("  project root not found: {}", missing.display()).as_str(),
+            "    hint: fix roots in ~/.config/balai/config.toml",
+        ],
+        "{listing}"
+    );
+}
+
+#[test]
+fn the_root_hint_names_the_config_under_xdg_config_home() {
+    let fixture = Fixture::new();
+    let config_home = fixture.root.join("home/dotfiles");
+    fs::create_dir_all(config_home.join("balai")).expect("config dir");
+    let missing = fixture.root.join("nowhere");
+    fs::write(
+        config_home.join("balai/config.toml"),
+        format!("roots = [{missing:?}]\n"),
+    )
+    .expect("config");
+
+    let output = fixture
+        .dry_run_command()
+        .env("XDG_CONFIG_HOME", &config_home)
+        .output()
+        .expect("balai runs");
+
+    let listing = text(&output.stdout);
+    assert!(output.status.success(), "{listing}");
+    assert_eq!(
+        skipped_checks(&listing)[1],
+        "    hint: fix roots in ~/dotfiles/balai/config.toml",
+        "{listing}"
+    );
+}
+
+#[test]
+fn reports_an_empty_root_next_to_a_good_one_and_exits_0() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    let empty = fixture.root.join("home/work");
+    fs::create_dir_all(empty.join("not-a-repository")).expect("empty root");
+    fixture.write_config(&format!("roots = [{:?}, {empty:?}]\n", fixture.projects()));
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert!(output.status.success(), "{listing}");
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    assert_eq!(
+        skipped_checks(&listing),
+        [
+            "  project root has no repositories one level down: ~/work",
+            "    hint: balai looks one folder below each root",
+        ],
+        "{listing}"
+    );
+}
+
+#[test]
+fn does_not_report_a_root_that_holds_only_linked_worktrees() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    fixture.write_config(&format!(
+        "roots = [{:?}, {:?}]\n",
+        fixture.projects(),
+        fixture.worktrees()
+    ));
+
+    let listing = fixture.listing();
+
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
+}
+
+#[test]
+fn a_root_whose_only_child_is_a_broken_checkout_fails_instead() {
+    let fixture = Fixture::new();
+    let broken = fixture.projects().join("broken");
+    fs::create_dir_all(&broken).expect("broken checkout");
+    fs::write(broken.join(".git"), "gitdir: /nowhere\n").expect("broken .git");
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
+    failed_entry(&listing, "broken: ");
+}
+
+#[test]
+fn reports_a_missing_git_as_a_skipped_check_with_a_hint_and_exits_0() {
+    let fixture = Fixture::new();
+    fixture.repo("app");
+    fs::remove_file(fixture.root.join("bin/git")).expect("git off the PATH");
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert!(output.status.success(), "{listing}");
+    assert_eq!(
+        skipped_checks(&listing),
+        [
+            "  worktrees: can't find git",
+            "    hint: add /usr/bin to PATH, then run balai again",
+        ],
         "{listing}"
     );
 }
@@ -820,7 +936,8 @@ Skipped 1 worktree
       ~/worktrees/bravo-locked
 
 Skipped checks
-  pull request check: remote isn't GitHub (3 worktrees)
+  pull request check: remote isn't GitHub
+    3 worktrees stay under Review
 "
     );
     let failures: Vec<&str> = failed
@@ -1007,10 +1124,15 @@ fn reports_once_that_gh_is_not_installed_with_the_worktrees_affected() {
 
     let listing = fixture.listing();
 
-    let checks = section(&listing, "Skipped checks");
-    assert_eq!(checks.lines().count(), 1, "{listing}");
-    assert!(checks.contains("gh isn't installed"), "{listing}");
-    assert!(checks.contains("2 worktrees"), "{listing}");
+    assert_eq!(
+        skipped_checks(&listing),
+        [
+            "  pull request check: can't find gh",
+            "    2 worktrees stay under Review",
+            "    hint: install gh from https://cli.github.com or add it to PATH, then run balai again",
+        ],
+        "{listing}"
+    );
 }
 
 #[test]
@@ -1024,9 +1146,15 @@ fn checks_the_gh_login_once_per_run_and_reports_it() {
 
     let listing = fixture.listing();
 
-    let checks = section(&listing, "Skipped checks");
-    assert!(checks.contains("gh isn't logged in"), "{listing}");
-    assert!(checks.contains("2 worktrees"), "{listing}");
+    assert_eq!(
+        skipped_checks(&listing),
+        [
+            "  pull request check: gh can't confirm a login to github.com",
+            "    2 worktrees stay under Review",
+            "    hint: run gh auth login, then run balai again",
+        ],
+        "{listing}"
+    );
     assert_eq!(
         fixture.gh_calls(),
         ["auth status --active --hostname github.com"]
@@ -1648,13 +1776,20 @@ fn bounds_fetches_and_gh_calls_that_never_answer() {
     }
     assert_eq!(
         section(&listing, "Failed").trim_end(),
-        "  x github.com: git fetch got no answer within 1 s\n    1 repository not fetched: app\n  \
-x gitlab.example: git fetch got no answer within 1 s\n    1 repository not fetched: lib"
+        format!(
+            "  x github.com: git fetch got no answer within 1 s\n    1 repository not fetched: app\n    \
+hint: check your network, or run git -C {} fetch origin main\n  \
+x gitlab.example: git fetch got no answer within 1 s\n    1 repository not fetched: lib\n    \
+hint: check your network, or run git -C {} fetch origin main",
+            first.display(),
+            second.display()
+        )
     );
     assert_eq!(
         section(&listing, "Skipped checks"),
-        "  pull request check: gh auth status got no answer within 1 s (1 worktree)\n  \
-pull request check: remote isn't GitHub (1 worktree)\n"
+        "  pull request check: gh auth status got no answer within 1 s\n    \
+1 worktree stays under Review\n    hint: run gh auth status, then run balai again\n  \
+pull request check: remote isn't GitHub\n    1 worktree stays under Review\n"
     );
     let mut pids = logged_pids(&fetches);
     pids.extend(logged_pids(&gh_calls));
@@ -1680,8 +1815,12 @@ fn skips_the_other_fetches_to_a_host_after_its_first_timeout() {
     assert_eq!(events(&fetches).len(), 1, "{:?}", events(&fetches));
     assert_eq!(
         section(&listing, "Failed").trim_end(),
-        "  x github.com: git fetch got no answer within 1 s\n    \
-3 repositories not fetched: app0, app1 and 1 more"
+        format!(
+            "  x github.com: git fetch got no answer within 1 s\n    \
+3 repositories not fetched: app0, app1 and 1 more\n    \
+hint: check your network, or run git -C {} fetch origin main",
+            fixture.projects().join("app0").display()
+        )
     );
     assert_eq!(
         section(&listing, "Review").matches("fetch failed").count(),
@@ -1749,7 +1888,8 @@ fn fails_the_repositories_not_looked_up_after_a_pull_request_lookup_timeout() {
     assert_eq!(
         section(&listing, "Failed").trim_end(),
         "  x pull request lookup: gh got no answer from github.com within 1 s\n    \
-2 repositories not looked up: app0 and app1"
+2 repositories not looked up: app0 and app1\n    \
+hint: run gh pr list in one of them, then run balai again"
     );
     assert_all_ended(&logged_pids(&gh_calls));
 }

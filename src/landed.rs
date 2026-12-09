@@ -9,7 +9,7 @@ use crate::fetch;
 use crate::gh::{self, PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
-use crate::plan::{Call, Unanswered};
+use crate::plan::{Call, Failure, SkippedCheck, Step, Unanswered};
 use crate::progress::Progress;
 
 const REMOTE: &str = "origin";
@@ -18,7 +18,7 @@ const GITHUB_HOSTS: [&str; 2] = [gh::HOST, "ssh.github.com"];
 
 pub trait PullRequests {
     /// Why pull requests can't be looked up in this run, or `None`.
-    fn unavailable_reason(&mut self) -> Option<String>;
+    fn unavailable_reason(&mut self) -> Option<gh::Unavailable>;
 
     /// One result per lookup, in order: the pull requests, in any state, whose head branch is
     /// exactly the lookup's branch in `repository`. The list may end at a merged pull request
@@ -42,8 +42,8 @@ pub struct Lookup<'a> {
 /// no answer. After one lookup without an answer, it starts no further lookup.
 pub struct Rule<'a> {
     pull_requests: &'a mut dyn PullRequests,
-    unavailable: Option<Option<String>>,
-    skipped: BTreeMap<String, usize>,
+    unavailable: Option<Option<gh::Unavailable>>,
+    skipped: BTreeMap<PullRequestSkip, usize>,
     unanswered: Vec<Unanswered>,
     silent_lookups: Option<NoAnswer>,
 }
@@ -56,7 +56,15 @@ pub struct RepositoryCheck {
     /// The default branch the worktrees were compared with: `None` when it wasn't found or fetched.
     pub compared_with: Option<String>,
     pub github_repository: Option<String>,
-    pub failures: Vec<anyhow::Error>,
+    pub failures: Vec<Failure>,
+}
+
+/// Why the pull request check was skipped for a worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PullRequestSkip {
+    Gh(gh::Unavailable),
+    NotGitHub,
+    BranchNotUtf8,
 }
 
 #[derive(Debug, PartialEq)]
@@ -89,28 +97,38 @@ impl<'a> Rule<'a> {
             origin_url,
             default_branch,
         } = resolution;
-        let (default_branch, fetch) = match default_branch {
+        let failure = |step: fn(PathBuf) -> Step, error| Failure {
+            step: step(repo.to_owned()),
+            error,
+        };
+        let (default_branch, failed) = match default_branch {
             Ok(Some(DefaultBranch {
                 reference, source, ..
-            })) => (Some(reference), source.into_fetch_result()),
-            Ok(None) => (None, Ok(())),
-            Err(error) => (None, Err(error)),
+            })) => (
+                Some(reference),
+                source
+                    .into_fetch_result()
+                    .err()
+                    .map(|error| failure(Step::Fetch, error)),
+            ),
+            Ok(None) => (None, None),
+            Err(error) => (None, Some(failure(Step::Repository, error))),
         };
-        let compared_with = match fetch {
-            Ok(()) => default_branch.clone().ok_or("default branch not found"),
-            Err(error) => {
-                match error.downcast_ref::<NoAnswer>() {
+        let compared_with = match failed {
+            None => default_branch.clone().ok_or("default branch not found"),
+            Some(failed) => {
+                match failed.error.downcast_ref::<NoAnswer>() {
                     Some(NoAnswer {
                         host: Some(host),
                         deadline,
                     }) => self.record_unanswered(Call::Fetch, host, *deadline, repo),
-                    _ => failures.push(error),
+                    _ => failures.push(failed),
                 }
                 Err("fetch failed")
             }
         };
         let origin = origin_url.map(origin).unwrap_or_else(|error| {
-            failures.push(error);
+            failures.push(failure(Step::Repository, error));
             Origin::Missing
         });
         let verdicts = self.verdicts(repo, worktrees, &compared_with, &origin);
@@ -130,11 +148,10 @@ impl<'a> Rule<'a> {
         self.unanswered.iter().cloned()
     }
 
-    pub fn skipped_checks(&self) -> impl Iterator<Item = String> {
-        self.skipped.iter().map(|(reason, count)| {
-            let worktrees = if *count == 1 { "worktree" } else { "worktrees" };
-            format!("pull request check: {reason} ({count} {worktrees})")
-        })
+    pub fn skipped_checks(&self) -> impl Iterator<Item = SkippedCheck> {
+        self.skipped
+            .iter()
+            .map(|(&cause, &worktrees)| SkippedCheck::PullRequests { cause, worktrees })
     }
 
     /// Looks up the pull requests of all `worktrees` that need them in one call.
@@ -256,25 +273,24 @@ impl<'a> Rule<'a> {
         };
         match origin {
             Origin::Missing => return PullRequestCheck::Skipped,
-            Origin::NotGitHub => return self.skip("remote isn't GitHub"),
+            Origin::NotGitHub => return self.skip(PullRequestSkip::NotGitHub),
             Origin::GitHub(_) => {}
         }
         let Ok(branch) = branch else {
-            return self.skip("branch name isn't valid UTF-8");
+            return self.skip(PullRequestSkip::BranchNotUtf8);
         };
         let pull_requests = &mut *self.pull_requests;
-        if let Some(reason) = self
+        if let Some(reason) = *self
             .unavailable
             .get_or_insert_with(|| pull_requests.unavailable_reason())
-            .clone()
         {
-            return self.skip(&reason);
+            return self.skip(PullRequestSkip::Gh(reason));
         }
         PullRequestCheck::Lookup(Lookup { branch, head })
     }
 
-    fn skip(&mut self, reason: &str) -> PullRequestCheck<'static> {
-        *self.skipped.entry(reason.to_owned()).or_default() += 1;
+    fn skip(&mut self, cause: PullRequestSkip) -> PullRequestCheck<'static> {
+        *self.skipped.entry(cause).or_default() += 1;
         PullRequestCheck::Skipped
     }
 
@@ -776,7 +792,8 @@ mod tests {
         );
         assert_eq!(check.compared_with, None);
         assert_eq!(check.failures.len(), 1);
-        let failure = format!("{:#}", check.failures[0]);
+        assert!(matches!(check.failures[0].step, Step::Fetch(_)));
+        let failure = format!("{:#}", check.failures[0].error);
         assert!(
             failure.contains("can't fetch trunk from origin"),
             "{failure}"
@@ -807,7 +824,7 @@ mod tests {
         let failures: Vec<String> = check
             .failures
             .iter()
-            .map(|error| format!("{error:#}"))
+            .map(|failure| format!("{:#}", failure.error))
             .collect();
         assert_eq!(
             failures,
@@ -1153,7 +1170,7 @@ mod tests {
         let one = ahead(&fixture, "one");
         let two = ahead(&fixture, "two");
         let landed_worktree = fixture.worktree("landed");
-        let mut github = GitHub::unavailable("gh isn't installed");
+        let mut github = GitHub::unavailable(gh::Unavailable::NotFound);
         let mut rule = Rule::new(&mut github);
 
         let identities = [&one, &two, &landed_worktree].map(|path| fixture.identity(path));
@@ -1161,7 +1178,10 @@ mod tests {
 
         assert_eq!(
             rule.skipped_checks().collect::<Vec<_>>(),
-            ["pull request check: gh isn't installed (2 worktrees)"]
+            [SkippedCheck::PullRequests {
+                cause: PullRequestSkip::Gh(gh::Unavailable::NotFound),
+                worktrees: 2
+            }]
         );
         drop(rule);
         assert!(github.calls.is_empty());
@@ -1172,7 +1192,7 @@ mod tests {
         let fixture = github_fixture();
         let one = fixture.identity(&ahead(&fixture, "one"));
         let two = fixture.identity(&ahead(&fixture, "two"));
-        let mut github = GitHub::unavailable("gh isn't logged in");
+        let mut github = GitHub::unavailable(gh::Unavailable::LoginUnconfirmed);
         let mut rule = Rule::new(&mut github);
 
         rule.check(&fixture.repo, fetched(&fixture.repo), [&one]);
@@ -1180,7 +1200,10 @@ mod tests {
 
         assert_eq!(
             rule.skipped_checks().collect::<Vec<_>>(),
-            ["pull request check: gh isn't logged in (2 worktrees)"]
+            [SkippedCheck::PullRequests {
+                cause: PullRequestSkip::Gh(gh::Unavailable::LoginUnconfirmed),
+                worktrees: 2
+            }]
         );
         drop(rule);
         assert_eq!(github.probes, 1);
@@ -1202,7 +1225,10 @@ mod tests {
         );
         assert_eq!(
             rule.skipped_checks().collect::<Vec<_>>(),
-            ["pull request check: remote isn't GitHub (1 worktree)"]
+            [SkippedCheck::PullRequests {
+                cause: PullRequestSkip::NotGitHub,
+                worktrees: 1
+            }]
         );
         drop(rule);
         assert_eq!(github.probes, 0);
@@ -1262,7 +1288,10 @@ mod tests {
         assert_eq!(github.probes, 0);
     }
 
-    const NON_UTF8_CHECK: &str = "pull request check: branch name isn't valid UTF-8 (1 worktree)";
+    const NON_UTF8_CHECK: SkippedCheck = SkippedCheck::PullRequests {
+        cause: PullRequestSkip::BranchNotUtf8,
+        worktrees: 1,
+    };
 
     #[test]
     fn skips_the_pull_request_check_for_a_branch_name_that_is_not_utf8() {
@@ -1299,7 +1328,7 @@ mod tests {
         fixture.serve_origin_as_github();
         let worktree = fixture.non_utf8_worktree();
         commit(&worktree, "work.txt", "work");
-        let mut github = GitHub::unavailable("gh isn't installed");
+        let mut github = GitHub::unavailable(gh::Unavailable::NotFound);
         let mut rule = Rule::new(&mut github);
 
         rule.check(
@@ -1351,7 +1380,10 @@ mod tests {
 
         assert_eq!(
             rule.skipped_checks().collect::<Vec<_>>(),
-            ["pull request check: remote isn't GitHub (1 worktree)"]
+            [SkippedCheck::PullRequests {
+                cause: PullRequestSkip::NotGitHub,
+                worktrees: 1
+            }]
         );
     }
 

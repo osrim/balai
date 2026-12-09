@@ -181,7 +181,7 @@ impl Launch for Launched {
 /// Answers pull request lookups from a table, and records every call.
 #[derive(Default)]
 pub struct GitHub {
-    unavailable: Option<&'static str>,
+    unavailable: Option<gh::Unavailable>,
     /// Every lookup ends without an answer.
     silent: bool,
     table: BTreeMap<(String, String), Vec<PullRequest>>,
@@ -192,7 +192,7 @@ pub struct GitHub {
 }
 
 impl GitHub {
-    pub fn unavailable(reason: &'static str) -> Self {
+    pub fn unavailable(reason: gh::Unavailable) -> Self {
         Self {
             unavailable: Some(reason),
             ..Self::default()
@@ -230,9 +230,9 @@ impl GitHub {
 }
 
 impl PullRequests for GitHub {
-    fn unavailable_reason(&mut self) -> Option<String> {
+    fn unavailable_reason(&mut self) -> Option<gh::Unavailable> {
         self.probes += 1;
-        self.unavailable.map(str::to_owned)
+        self.unavailable
     }
 
     fn pull_requests(

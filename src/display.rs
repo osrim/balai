@@ -51,6 +51,25 @@ pub fn folder(path: &Path, home: &Path) -> String {
     })
 }
 
+/// `folder` as one word that a POSIX shell reads back as the path.
+pub fn shell_folder(path: &Path, home: &Path) -> String {
+    let folder = folder(path, home);
+    match folder.strip_prefix("~/") {
+        Some(inside) => format!("~/{}", shell_word(inside)),
+        None => shell_word(&folder),
+    }
+}
+
+/// `text` as one POSIX shell word, single-quoted unless every character is plain.
+pub fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
 /// Writes control characters as escapes, so a name with a line break stays on one row.
 pub fn escaped(name: &str) -> String {
     name.chars()
@@ -182,6 +201,32 @@ mod tests {
         assert_eq!(
             folder(path, Path::new(HOME)),
             "~/new\\nline\\tfolder\\u{1b}[31m"
+        );
+    }
+
+    #[test]
+    fn a_shell_reads_a_folder_written_as_a_shell_word_back_as_the_path() {
+        for path in [
+            "/Users/dev/projects/infra",
+            "/Users/dev/team projects/o'brien app",
+            "/Users/dev/café/$HOME `id`",
+            "/Volumes/my work/app",
+        ] {
+            let shell = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "printf %s {}",
+                    shell_folder(Path::new(path), Path::new(HOME))
+                ))
+                .env("HOME", HOME)
+                .output()
+                .unwrap();
+
+            assert_eq!(String::from_utf8_lossy(&shell.stdout), path);
+        }
+        assert_eq!(
+            shell_folder(Path::new("/Users/dev/team projects/app"), Path::new(HOME)),
+            "~/'team projects/app'"
         );
     }
 

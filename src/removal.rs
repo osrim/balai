@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
@@ -288,6 +289,7 @@ impl Render for Report<'_> {
             writeln!(f)?;
             let failed = Failed {
                 unanswered: &[],
+                default_branches: &BTreeMap::new(),
                 failures: &summary.failures,
                 repositories: self.repositories,
                 home: self.home,
