@@ -88,8 +88,8 @@ impl Prompt for Terminal {
         let answer = dialoguer::Confirm::new()
             .with_prompt(question)
             .default(false)
-            .interact();
-        stopped_on_ctrl_c(answer)
+            .interact_opt();
+        Ok(stopped_on_ctrl_c(answer)?.unwrap_or(false))
     }
 
     fn choose(&mut self, question: &str, choices: &[Choice]) -> anyhow::Result<Choice> {
@@ -101,8 +101,8 @@ impl Prompt for Terminal {
             .with_prompt(question)
             .items(choices)
             .default(keep)
-            .interact();
-        Ok(choices[stopped_on_ctrl_c(answer)?])
+            .interact_opt();
+        Ok(stopped_on_ctrl_c(answer)?.map_or(Choice::Keep, |index| choices[index]))
     }
 }
 
