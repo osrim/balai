@@ -83,13 +83,14 @@ older_than = "14d"
 const WORKTRUNK_TRASH: &str = "worktrunk-trash";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// One `[targets.<name>]` table, with every key any kind of target takes.
+/// One `[targets.<name>]` table, with every key any kind of target takes. `path_target` checks
+/// the types of the path keys, so its errors name the target.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Table {
     enabled: Option<bool>,
-    paths: Option<Vec<PathBuf>>,
-    older_than: Option<String>,
+    paths: Option<toml::Value>,
+    older_than: Option<toml::Value>,
     command: Option<IgnoredAny>,
     requires: Option<IgnoredAny>,
     dry_run: Option<IgnoredAny>,
@@ -261,12 +262,22 @@ fn path_target(
             r#"give an age in days, such as older_than = "14d""#,
         ));
     };
-    let Some(older_than) = days(&older_than) else {
-        return Err((
-            format!("[targets.{name}] has an invalid older_than: {older_than:?}"),
+    let paths: Vec<PathBuf> = paths.try_into().map_err(|error| {
+        (
+            format!("[targets.{name}] has an invalid paths: {error}"),
+            r#"list what it removes, such as paths = ["~/.cache/tool/*"]"#,
+        )
+    })?;
+    let older_than = match older_than.try_into::<String>() {
+        Ok(text) => days(&text).ok_or_else(|| format!("{text:?}")),
+        Err(error) => Err(error.to_string()),
+    }
+    .map_err(|shown| {
+        (
+            format!("[targets.{name}] has an invalid older_than: {shown}"),
             r#"give an age in days, such as older_than = "14d""#,
-        ));
-    };
+        )
+    })?;
     let patterns = paths
         .into_iter()
         .map(|path| {
@@ -276,7 +287,7 @@ fn path_target(
             } else {
                 Err((
                     format!(
-                        "a path in [targets.{name}] is not absolute: {}",
+                        "[targets.{name}] has a paths entry that is not absolute: {}",
                         path.display()
                     ),
                     "start it with / or ~/",
@@ -627,15 +638,39 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_path_is_an_error_that_names_the_target() {
+    fn a_relative_path_is_an_error_that_names_the_target_and_the_key() {
         let shown =
             invalid_target("[targets.old-cache]\npaths = [\"cache/*\"]\nolder_than = \"7d\"\n");
 
         assert_eq!(
             shown,
             "error: invalid config at ~/.config/balai/config.toml\n  \
-             a path in [targets.old-cache] is not absolute: cache/*\n\
+             [targets.old-cache] has a paths entry that is not absolute: cache/*\n\
              hint: start it with / or ~/\n"
+        );
+    }
+
+    #[test]
+    fn paths_that_are_not_a_list_of_strings_is_an_error_that_names_the_target_and_the_key() {
+        for paths in ["\"~/.cache/tool/*\"", "[1]"] {
+            let shown = invalid_target(&format!(
+                "[targets.example]\npaths = {paths}\nolder_than = \"7d\"\n"
+            ));
+
+            assert!(
+                shown.contains("[targets.example] has an invalid paths: "),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_than_that_is_not_a_string_is_an_error_that_names_the_target_and_the_key() {
+        let shown = invalid_target("[targets.example]\npaths = [\"~/x\"]\nolder_than = 14\n");
+
+        assert!(
+            shown.contains("[targets.example] has an invalid older_than: "),
+            "{shown}"
         );
     }
 
