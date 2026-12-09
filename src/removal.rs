@@ -54,16 +54,8 @@ fn remove_then_review(
 
 fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
     for candidate in &plan.to_remove {
-        if let Err(error) = remove_worktree(candidate, home) {
-            summary.failures.push(Failure {
-                path: candidate.path.clone(),
-                error,
-            });
-            continue;
-        }
-        summary.removed += 1;
-        summary.freed = summary.freed + candidate.size;
-        if let Some(branch) = &candidate.branch
+        if summary.record_removal(candidate, remove_worktree(candidate, home))
+            && let Some(branch) = &candidate.branch
             && let Err(error) = delete_branch_at(&candidate.repo, branch, &candidate.head)
         {
             summary.failures.push(Failure {
@@ -156,6 +148,25 @@ pub fn count(n: usize, noun: &str) -> String {
         format!("1 {noun}")
     } else {
         format!("{n} {noun}s")
+    }
+}
+
+impl Summary {
+    pub fn record_removal(&mut self, candidate: &Candidate, removal: Result<()>) -> bool {
+        match removal {
+            Ok(()) => {
+                self.removed += 1;
+                self.freed = self.freed + candidate.size;
+                true
+            }
+            Err(error) => {
+                self.failures.push(Failure {
+                    path: candidate.path.clone(),
+                    error,
+                });
+                false
+            }
+        }
     }
 }
 

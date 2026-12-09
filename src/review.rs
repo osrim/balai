@@ -48,7 +48,8 @@ fn ask(
         match prompt.choose(QUESTION, &choices)? {
             Choice::Keep => return Ok(()),
             Choice::Delete => {
-                delete(&review.candidate, home, summary);
+                let candidate = &review.candidate;
+                summary.record_removal(candidate, remove_with_changes(candidate, home));
                 return Ok(());
             }
             choice => {
@@ -104,19 +105,6 @@ fn open(target: &std::ffi::OsStr) -> Command {
     let mut command = Command::new("open");
     command.arg(target);
     command
-}
-
-fn delete(candidate: &Candidate, home: &Path, summary: &mut Summary) {
-    match remove_with_changes(candidate, home) {
-        Ok(()) => {
-            summary.removed += 1;
-            summary.freed = summary.freed + candidate.size;
-        }
-        Err(error) => summary.failures.push(Failure {
-            path: candidate.path.clone(),
-            error,
-        }),
-    }
 }
 
 fn remove_with_changes(candidate: &Candidate, home: &Path) -> Result<()> {
