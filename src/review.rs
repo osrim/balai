@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
+use console::measure_text_width;
 
 use crate::display::{self, count};
 use crate::gh::{PullRequest, Unavailable};
@@ -399,7 +400,8 @@ impl Render for Card {
     }
 }
 
-/// `text` after `lead`, which ends at `column`, wrapped at spaces and continued in that column.
+/// `text` after `lead`, which ends at `column`, wrapped at spaces and continued in that column;
+/// a word too long for the column continues at the card's indent instead.
 fn in_column(
     f: &mut fmt::Formatter<'_>,
     lead: &str,
@@ -407,10 +409,16 @@ fn in_column(
     text: &str,
     width: usize,
 ) -> fmt::Result {
-    let mut lines = display::wrap(text, width.saturating_sub(column)).into_iter();
+    let room = width.saturating_sub(column);
+    let mut lines = display::wrap(text, room).into_iter();
     writeln!(f, "{lead}{}", lines.next().unwrap_or_default())?;
     for line in lines {
-        writeln!(f, "{:column$}{line}", "")?;
+        let indent = if measure_text_width(&line) > room {
+            2
+        } else {
+            column
+        };
+        writeln!(f, "{:indent$}{line}", "")?;
     }
     Ok(())
 }
@@ -846,7 +854,11 @@ mod tests {
                 "{shown}"
             );
             assert!(
-                shown.contains("\n                 https://github.com/acme/balai/pull/67\n"),
+                shown.contains("\n  https://github.com/acme/balai/pull/67\n"),
+                "{shown}"
+            );
+            assert!(
+                shown.lines().all(|line| line.chars().count() <= 48),
                 "{shown}"
             );
         }
