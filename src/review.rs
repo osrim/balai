@@ -1,28 +1,22 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{self, File};
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, ErrorKind};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::display::{self, count};
 use crate::gh::PullRequest;
 use crate::git;
-use crate::identity::Identity;
-use crate::plan::{Candidate, Failure, Plan, Review};
+use crate::plan::{Failure, Plan, Review};
 use crate::prompt::{Choice, Launch, Prompt};
-use crate::removal::{self, Summary};
-use crate::safety;
+use crate::removal::Summary;
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
-use crate::worktrees;
+use crate::worktree_removal::{self, Authorization, Losses};
 
 const QUESTION: &str = "What should balai do with this worktree?";
 const DELETE_QUESTION: &str = "Delete it?";
@@ -170,7 +164,7 @@ fn delete(
             return Ok(true);
         }
     };
-    let uncommitted = changes(&losses.status);
+    let uncommitted = changes(losses.status());
     prompt.show(&Deleting {
         folder: &card.folder,
         uncommitted: uncommitted.len(),
@@ -183,14 +177,18 @@ fn delete(
                     .any(|shown| shown.path == change.path)
             })
             .collect(),
-        in_no_branch: losses.in_no_branch,
+        in_no_branch: losses.in_no_branch(),
         submodules: losses.submodules(),
         branch: identity.lossy_branch().as_deref(),
     });
     if !prompt.confirm(DELETE_QUESTION)? {
         return Ok(false);
     }
-    if summary.record_removal(candidate, remove(candidate, &losses, home)) {
+    let reviewed = Authorization::Reviewed { confirmed: &losses };
+    if summary.record_removal(
+        candidate,
+        worktree_removal::remove(identity, reviewed, home),
+    ) {
         prompt.report(&Deleted {
             repository: &card.heading.repository,
             branch: &card.heading.branch,
@@ -200,147 +198,6 @@ fn delete(
     Ok(true)
 }
 
-/// What a removal would discard, read when the person chooses Delete.
-#[derive(PartialEq)]
-struct Losses {
-    status: Vec<u8>,
-    staged: Vec<u8>,
-    contents: u64,
-    in_no_branch: usize,
-    module_store: bool,
-    initialized_submodules: Vec<PathBuf>,
-}
-
-impl Losses {
-    fn read(identity: &Identity) -> Result<Self> {
-        let worktree = &identity.path;
-        let git_dir = worktrees::git_dir(worktree)?;
-        let status = status(worktree)?;
-        let in_no_branch = if identity.branch_bytes().is_none() && identity.head.is_some() {
-            only_here(worktree, None)?
-        } else {
-            0
-        };
-        let staged = worktrees::staged(worktree)?;
-        Ok(Self {
-            contents: contents(worktree, &status)?,
-            status,
-            in_no_branch,
-            module_store: worktrees::has_module_store(&git_dir)?,
-            initialized_submodules: worktrees::initialized_submodules(worktree, &staged)?,
-            staged,
-        })
-    }
-
-    fn submodules(&self) -> bool {
-        self.module_store || !self.initialized_submodules.is_empty()
-    }
-
-    /// git refuses a plain removal of a worktree with uncommitted files or submodules.
-    fn need_force(&self) -> bool {
-        !self.status.is_empty() || self.submodules()
-    }
-}
-
-fn remove(candidate: &Candidate, confirmed: &Losses, home: &Path) -> Result<()> {
-    let identity = &candidate.identity;
-    let path = safety::removable(&identity.path, home)?;
-    removal::ensure_unchanged_since_plan(&path, identity)?;
-    let now = Losses::read(identity)?;
-    let changed = if confirmed.need_force() {
-        now != *confirmed
-    } else {
-        now.in_no_branch != confirmed.in_no_branch
-    };
-    if changed {
-        bail!("what deleting discards changed after you confirmed, so balai kept this worktree");
-    }
-    let mut remove = git::at(&identity.repo);
-    remove.args(["worktree", "remove"]);
-    if confirmed.need_force() {
-        remove.arg("--force");
-    }
-    git::output(remove.arg(&path))?;
-    Ok(())
-}
-
-fn status(worktree: &Path) -> Result<Vec<u8>> {
-    git::output(git::at(worktree).args([
-        "--no-optional-locks",
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=all",
-        "--ignore-submodules=none",
-    ]))
-}
-
-/// The status entries as `(x, y, path)`; a rename or copy is followed by its original path.
-fn entries(status: &[u8]) -> impl Iterator<Item = (u8, u8, &[u8])> {
-    let mut entries = status.split(|byte| *byte == 0);
-    std::iter::from_fn(move || {
-        loop {
-            let [x, y, b' ', path @ ..] = entries.next()? else {
-                continue;
-            };
-            if [x, y].iter().any(|code| matches!(code, b'R' | b'C')) {
-                entries.next();
-            }
-            return Some((*x, *y, path));
-        }
-    })
-}
-
-/// Hashes what a forced removal discards, so an edit that leaves the status as it was still shows.
-fn contents(worktree: &Path, status: &[u8]) -> Result<u64> {
-    let mut hasher = DefaultHasher::new();
-    for (_, _, path) in entries(status) {
-        hash_tree(&worktree.join(OsStr::from_bytes(path)), &mut hasher)?;
-    }
-    Ok(hasher.finish())
-}
-
-fn hash_tree(path: &Path, hasher: &mut DefaultHasher) -> Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            hasher.write_u8(0);
-            return Ok(());
-        }
-        Err(error) => return Err(error).with_context(|| format!("can't read {}", path.display())),
-    };
-    metadata.mode().hash(hasher);
-    if metadata.is_symlink() {
-        fs::read_link(path)?.hash(hasher);
-    } else if metadata.is_dir() {
-        let mut children = fs::read_dir(path)?
-            .map(|child| Ok(child?.path()))
-            .collect::<Result<Vec<_>>>()?;
-        children.sort();
-        for child in children {
-            child.file_name().hash(hasher);
-            hash_tree(&child, hasher)?;
-        }
-    } else if metadata.is_file() {
-        // A pipe, socket or device holds no file data, and opening a pipe can block.
-        io::copy(&mut File::open(path)?, &mut HashWriter(hasher))?;
-    }
-    Ok(())
-}
-
-struct HashWriter<'a>(&'a mut DefaultHasher);
-
-impl io::Write for HashWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[derive(Debug, PartialEq)]
 struct Change {
     state: &'static str,
@@ -348,7 +205,7 @@ struct Change {
 }
 
 fn changes(status: &[u8]) -> Vec<Change> {
-    entries(status)
+    worktree_removal::entries(status)
         .map(|(x, y, path)| Change {
             state: match if x == b' ' { y } else { x } {
                 b'?' => "untracked",
@@ -404,7 +261,7 @@ fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
         last_commit: None,
         ahead: None,
         pull_request: review.pull_request.as_ref().map(pull_request),
-        uncommitted: changes(&status(worktree)?),
+        uncommitted: changes(&worktree_removal::status(worktree)?),
         only_here: 0,
         detached: identity.branch_bytes().is_none(),
     };

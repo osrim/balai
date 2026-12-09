@@ -1,0 +1,695 @@
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+use crate::git;
+use crate::identity::Identity;
+use crate::landed;
+use crate::safety;
+use crate::worktrees;
+
+/// What allowed the removal. It decides whether git may force it and what happens to the branch.
+#[derive(Clone, Copy)]
+pub enum Authorization<'a> {
+    /// Never forced; deletes the branch unless it is protected (D35) or moved since the plan.
+    Landed { default_branch: Option<&'a str> },
+    /// Keeps the branch; forced only when the person confirmed discarding files or submodules.
+    Reviewed { confirmed: &'a Losses },
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Removed,
+    /// The worktree is gone, but deleting its landed branch failed, for the reason given.
+    RemovedWithBranchError(anyhow::Error),
+    /// Nothing changed on disk, for the reason given.
+    Kept(anyhow::Error),
+}
+
+/// Something that makes git refuse `git worktree remove` without `--force`.
+#[derive(Clone, Copy)]
+pub enum Refusal {
+    HasChanges,
+    HasSubmodules,
+}
+
+impl Refusal {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::HasChanges => "has changes",
+            Self::HasSubmodules => "has submodules",
+        }
+    }
+
+    pub fn applies(self, worktree: &Path, git_dir: &Path) -> Result<bool> {
+        match self {
+            Self::HasChanges => has_changes(worktree),
+            Self::HasSubmodules => has_submodules(worktree, git_dir),
+        }
+    }
+}
+
+fn has_changes(worktree: &Path) -> Result<bool> {
+    let status = git::output(git::at(worktree).args([
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    ]))?;
+    Ok(!status.is_empty())
+}
+
+/// Mirrors the check behind git refusing `worktree remove` without `--force`.
+fn has_submodules(worktree: &Path, git_dir: &Path) -> Result<bool> {
+    Ok(has_module_store(git_dir)?
+        || !initialized_submodules(worktree, &staged(worktree)?)?.is_empty())
+}
+
+/// Whether the worktree's git directory holds submodule repositories.
+fn has_module_store(git_dir: &Path) -> Result<bool> {
+    match fs::metadata(git_dir.join("modules")) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Every index entry as its mode, object, stage and path.
+fn staged(worktree: &Path) -> Result<Vec<u8>> {
+    git::output(git::at(worktree).args(["ls-files", "--stage", "-z"]))
+}
+
+/// The submodules among the `staged` entries whose repository is checked out.
+fn initialized_submodules(worktree: &Path, staged: &[u8]) -> Result<Vec<PathBuf>> {
+    let gitlinks = staged
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.starts_with(b"160000 "))
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            Some(worktree.join(OsStr::from_bytes(&entry[tab + 1..])))
+        });
+    let mut initialized = Vec::new();
+    for gitlink in gitlinks {
+        match fs::symlink_metadata(gitlink.join(".git")) {
+            Ok(_) => initialized.push(gitlink),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(initialized)
+}
+
+/// What a forced removal would discard, read when the person chooses Delete.
+#[derive(PartialEq)]
+pub struct Losses {
+    status: Vec<u8>,
+    staged: Vec<u8>,
+    contents: u64,
+    in_no_branch: usize,
+    module_store: bool,
+    initialized_submodules: Vec<PathBuf>,
+}
+
+impl Losses {
+    pub fn read(planned: &Identity) -> Result<Self> {
+        let worktree = &planned.path;
+        let git_dir = worktrees::git_dir(worktree)?;
+        let status = status(worktree)?;
+        let in_no_branch = if planned.branch_bytes().is_none() && planned.head.is_some() {
+            commits_in_no_branch(worktree)?
+        } else {
+            0
+        };
+        let staged = staged(worktree)?;
+        Ok(Self {
+            contents: contents(worktree, &status)?,
+            status,
+            in_no_branch,
+            module_store: has_module_store(&git_dir)?,
+            initialized_submodules: initialized_submodules(worktree, &staged)?,
+            staged,
+        })
+    }
+
+    pub fn status(&self) -> &[u8] {
+        &self.status
+    }
+
+    pub fn in_no_branch(&self) -> usize {
+        self.in_no_branch
+    }
+
+    pub fn submodules(&self) -> bool {
+        self.module_store || !self.initialized_submodules.is_empty()
+    }
+
+    /// git refuses a plain removal of a worktree with uncommitted files or submodules.
+    fn need_force(&self) -> bool {
+        !self.status.is_empty() || self.submodules()
+    }
+
+    /// A plain removal needs only the commits in no branch rechecked, since git refuses the rest.
+    fn changed_since(&self, confirmed: &Self) -> bool {
+        if confirmed.need_force() {
+            self != confirmed
+        } else {
+            self.in_no_branch != confirmed.in_no_branch
+        }
+    }
+}
+
+fn commits_in_no_branch(worktree: &Path) -> Result<usize> {
+    let output = git::output(git::at(worktree).args([
+        "rev-list",
+        "--count",
+        "HEAD",
+        "--not",
+        "--remotes",
+        "--branches",
+    ]))?;
+    String::from_utf8_lossy(output.trim_ascii_end())
+        .parse()
+        .context("git rev-list printed an unexpected count")
+}
+
+/// The `git status` entries that a forced removal discards.
+pub fn status(worktree: &Path) -> Result<Vec<u8>> {
+    git::output(git::at(worktree).args([
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ]))
+}
+
+/// The `status` entries as `(x, y, path)`; a rename or copy is followed by its original path.
+pub fn entries(status: &[u8]) -> impl Iterator<Item = (u8, u8, &[u8])> {
+    let mut entries = status.split(|byte| *byte == 0);
+    std::iter::from_fn(move || {
+        loop {
+            let [x, y, b' ', path @ ..] = entries.next()? else {
+                continue;
+            };
+            if [x, y].iter().any(|code| matches!(code, b'R' | b'C')) {
+                entries.next();
+            }
+            return Some((*x, *y, path));
+        }
+    })
+}
+
+/// Hashes what a forced removal discards, so an edit that leaves the status as it was still shows.
+fn contents(worktree: &Path, status: &[u8]) -> Result<u64> {
+    let mut hasher = DefaultHasher::new();
+    for (_, _, path) in entries(status) {
+        hash_tree(&worktree.join(OsStr::from_bytes(path)), &mut hasher)?;
+    }
+    Ok(hasher.finish())
+}
+
+fn hash_tree(path: &Path, hasher: &mut DefaultHasher) -> Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            hasher.write_u8(0);
+            return Ok(());
+        }
+        Err(error) => return Err(error).with_context(|| format!("can't read {}", path.display())),
+    };
+    metadata.mode().hash(hasher);
+    if metadata.is_symlink() {
+        fs::read_link(path)?.hash(hasher);
+    } else if metadata.is_dir() {
+        let mut children = fs::read_dir(path)?
+            .map(|child| Ok(child?.path()))
+            .collect::<Result<Vec<_>>>()?;
+        children.sort();
+        for child in children {
+            child.file_name().hash(hasher);
+            hash_tree(&child, hasher)?;
+        }
+    } else if metadata.is_file() {
+        // A pipe, socket or device holds no file data, and opening a pipe can block.
+        io::copy(&mut File::open(path)?, &mut HashWriter(hasher))?;
+    }
+    Ok(())
+}
+
+struct HashWriter<'a>(&'a mut DefaultHasher);
+
+impl io::Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Removes one planned worktree: the `$HOME` check and the recheck against the plan on the
+/// resolved path, then `git worktree remove` on that path, then the branch for a landed one.
+pub fn remove(planned: &Identity, authorization: Authorization<'_>, home: &Path) -> Outcome {
+    let confirmed = match authorization {
+        Authorization::Landed { .. } => None,
+        Authorization::Reviewed { confirmed } => Some(confirmed),
+    };
+    if let Err(error) = remove_worktree(planned, home, confirmed) {
+        return Outcome::Kept(error);
+    }
+    match authorization {
+        Authorization::Reviewed { .. } => Outcome::Removed,
+        Authorization::Landed { default_branch } => {
+            match delete_landed_branch(planned, default_branch) {
+                Ok(()) => Outcome::Removed,
+                Err(error) => Outcome::RemovedWithBranchError(error),
+            }
+        }
+    }
+}
+
+fn remove_worktree(planned: &Identity, home: &Path, confirmed: Option<&Losses>) -> Result<()> {
+    let path = safety::removable(&planned.path, home)?;
+    ensure_unchanged_since_plan(&path, planned)?;
+    if let Some(confirmed) = confirmed
+        && Losses::read(planned)?.changed_since(confirmed)
+    {
+        bail!("what deleting discards changed after you confirmed, so balai kept this worktree");
+    }
+    let mut remove = git::at(&planned.repo);
+    remove.args(["worktree", "remove"]);
+    if confirmed.is_some_and(Losses::need_force) {
+        remove.arg("--force");
+    }
+    git::output(remove.arg(&path))?;
+    Ok(())
+}
+
+fn ensure_unchanged_since_plan(worktree: &Path, planned: &Identity) -> Result<()> {
+    let head = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
+    if head.as_deref().map(<[u8]>::trim_ascii_end) != planned.head.as_deref().map(str::as_bytes) {
+        bail!("HEAD moved since the plan, so balai kept this worktree");
+    }
+    let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
+    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != planned.reference.as_deref() {
+        bail!("the checked-out branch changed since the plan, so balai kept this worktree");
+    }
+    Ok(())
+}
+
+fn delete_landed_branch(planned: &Identity, default_branch: Option<&str>) -> Result<()> {
+    if let Some(branch) = planned.lossy_branch()
+        && !landed::is_default_branch(&branch, default_branch)
+        && let (Some(reference), Some(head)) = (&planned.reference, &planned.head)
+    {
+        delete_branch_at(&planned.repo, reference, head)?;
+    }
+    Ok(())
+}
+
+fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<()> {
+    let branch = reference
+        .strip_prefix(b"refs/heads/")
+        .context("kept a branch that isn't under refs/heads")?;
+    let name = String::from_utf8_lossy(branch);
+    let checked_out_in = git::output(
+        git::at(repo)
+            .args(["for-each-ref", "--format=%(worktreepath)"])
+            .arg(OsStr::from_bytes(reference)),
+    )?;
+    let checked_out_in = checked_out_in.trim_ascii();
+    if !checked_out_in.is_empty() {
+        bail!(
+            "kept the branch {name}, checked out in {}",
+            String::from_utf8_lossy(checked_out_in)
+        );
+    }
+    git::output(
+        git::at(repo)
+            .args(["update-ref", "--no-deref", "-d"])
+            .arg(OsStr::from_bytes(reference))
+            .arg(head),
+    )
+    .with_context(|| format!("kept the branch {name}"))?;
+    remove_branch_config(repo, branch)
+        .with_context(|| format!("deleted the branch {name}, but kept its config"))
+}
+
+fn remove_branch_config(repo: &Path, branch: &[u8]) -> Result<()> {
+    let names =
+        git::output(git::at(repo).args(["config", "--local", "--name-only", "--list", "-z"]))?;
+    let section = [b"branch.", branch].concat();
+    if names.split(|byte| *byte == 0).any(|name| {
+        name.rsplitn(2, |byte| *byte == b'.')
+            .nth(1)
+            .is_some_and(|name_section| name_section == section)
+    }) {
+        git::output(
+            git::at(repo)
+                .args(["config", "--local", "--remove-section"])
+                .arg(OsStr::from_bytes(&section)),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    use crate::test_support::{
+        Fixture, NON_UTF8_REF, SUBMODULE, commit, git, git_command, init_submodules, text,
+        worktree_on_non_utf8_branch,
+    };
+
+    const LANDED: Authorization<'static> = Authorization::Landed {
+        default_branch: None,
+    };
+
+    /// The identity `git worktree list` gives `worktree` now.
+    fn planned(fixture: &Fixture, worktree: &Path) -> Identity {
+        let reference = git_command(worktree, &["symbolic-ref", "-q", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout;
+        Identity {
+            path: worktree.to_owned(),
+            repo: fixture.repo.clone(),
+            head: Some(git(worktree, &["rev-parse", "HEAD"]).trim().to_owned()),
+            reference: Some(reference.trim_ascii_end().to_vec()).filter(|r| !r.is_empty()),
+        }
+    }
+
+    /// A second worktree on the branch `worktree` has checked out.
+    fn share_branch(fixture: &Fixture, worktree: &Path, name: &str) -> PathBuf {
+        let path = fixture.home.join("worktrees").join(name);
+        let reference = git(worktree, &["symbolic-ref", "HEAD"]);
+        let branch = &reference.trim()["refs/heads/".len()..];
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", "--force", &text(&path), branch],
+        );
+        path
+    }
+
+    fn has_ref(repo: &Path, reference: &[u8]) -> bool {
+        let status = git_command(repo, &["show-ref", "--verify", "--quiet"])
+            .arg(OsStr::from_bytes(reference))
+            .status()
+            .unwrap();
+        assert!(matches!(status.code(), Some(0 | 1)), "{status}");
+        status.success()
+    }
+
+    fn branch_error(outcome: Outcome) -> String {
+        match outcome {
+            Outcome::RemovedWithBranchError(error) => format!("{error:#}"),
+            outcome => panic!("expected a removal with a branch error, got {outcome:?}"),
+        }
+    }
+
+    fn kept(outcome: Outcome) -> String {
+        match outcome {
+            Outcome::Kept(error) => format!("{error:#}"),
+            outcome => panic!("expected the worktree kept, got {outcome:?}"),
+        }
+    }
+
+    #[test]
+    fn landed_removal_deletes_the_worktree_and_its_branch() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+
+        let outcome = remove(&planned(&fixture, &worktree), LANDED, &fixture.home);
+
+        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert!(!worktree.exists());
+        assert!(!fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn landed_removal_is_never_forced() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let identity = planned(&fixture, &worktree);
+        fs::write(worktree.join("notes.txt"), "new since the plan\n").unwrap();
+
+        let error = kept(remove(&identity, LANDED, &fixture.home));
+
+        assert!(error.contains("git failed"), "{error}");
+        assert!(worktree.join("notes.txt").exists());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn landed_removal_keeps_a_worktree_with_submodules() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        let worktree = fixture.worktree("feature");
+        init_submodules(&worktree);
+
+        let error = kept(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+
+        assert!(error.contains("submodules"), "{error}");
+        assert!(worktree.join(SUBMODULE).join("library.txt").exists());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn landed_removal_keeps_the_branch_the_repository_compares_with() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("trunk");
+        let landed = Authorization::Landed {
+            default_branch: Some("refs/remotes/origin/trunk"),
+        };
+
+        let outcome = remove(&planned(&fixture, &worktree), landed, &fixture.home);
+
+        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert!(!worktree.exists());
+        assert!(fixture.has_branch("trunk"));
+    }
+
+    #[test]
+    fn refuses_a_path_outside_home() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let elsewhere = tempfile::tempdir().unwrap();
+
+        let error = kept(remove(
+            &planned(&fixture, &worktree),
+            LANDED,
+            elsewhere.path(),
+        ));
+
+        assert!(error.contains("outside your home folder"), "{error}");
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_a_worktree_whose_head_moved_since_the_plan() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let identity = planned(&fixture, &worktree);
+        commit(&worktree, "work.txt", "work");
+
+        let error = kept(remove(&identity, LANDED, &fixture.home));
+
+        assert!(error.contains("HEAD moved"), "{error}");
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_a_worktree_whose_branch_changed_since_the_plan() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let identity = planned(&fixture, &worktree);
+        git(&worktree, &["switch", "-q", "-c", "other"]);
+
+        let error = kept(remove(&identity, LANDED, &fixture.home));
+
+        assert!(error.contains("branch changed"), "{error}");
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_and_reports_a_branch_whose_tip_moved() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["branch", "feature"]);
+        let old_head = git(&fixture.repo, &["rev-parse", "feature"]);
+        commit(&fixture.repo, "later.txt", "later");
+        git(&fixture.repo, &["branch", "-f", "feature", "main"]);
+
+        let error =
+            delete_branch_at(&fixture.repo, b"refs/heads/feature", old_head.trim()).unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("kept the branch feature"),
+            "{error:#}"
+        );
+        assert_eq!(
+            git(&fixture.repo, &["rev-parse", "feature"]),
+            git(&fixture.repo, &["rev-parse", "main"])
+        );
+    }
+
+    #[test]
+    fn keeps_a_branch_checked_out_in_another_worktree() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let other = share_branch(&fixture, &worktree, "other");
+
+        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+
+        assert!(error.contains("checked out in"), "{error}");
+        assert!(error.contains(&text(&other)), "{error}");
+        assert!(!worktree.exists());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_a_non_utf8_branch_checked_out_in_another_worktree() {
+        let Some((fixture, worktree)) = worktree_on_non_utf8_branch() else {
+            return;
+        };
+        let other = fixture.home.join("worktrees/other");
+        let added = git_command(&fixture.repo, &["worktree", "add", "-q", "--force"])
+            .arg(&other)
+            .arg(OsStr::from_bytes(&NON_UTF8_REF[b"refs/heads/".len()..]))
+            .status()
+            .unwrap();
+        assert!(added.success());
+
+        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+
+        assert!(error.contains("checked out in"), "{error}");
+        assert!(!worktree.exists());
+        assert!(has_ref(&fixture.repo, NON_UTF8_REF));
+    }
+
+    #[test]
+    fn deletes_a_symbolic_ref_without_deleting_its_target() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["branch", "target"]);
+        git(
+            &fixture.repo,
+            &["symbolic-ref", "refs/heads/feature", "refs/heads/target"],
+        );
+        let head = git(&fixture.repo, &["rev-parse", "target"]);
+
+        delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim()).unwrap();
+
+        assert!(!fixture.has_branch("feature"));
+        assert!(fixture.has_branch("target"));
+    }
+
+    #[test]
+    fn reviewed_removal_keeps_the_branch() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let losses = Losses::read(&planned(&fixture, &worktree)).unwrap();
+
+        let outcome = remove(
+            &planned(&fixture, &worktree),
+            Authorization::Reviewed { confirmed: &losses },
+            &fixture.home,
+        );
+
+        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert!(!worktree.exists());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn reviewed_removal_of_a_clean_worktree_is_not_forced() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let losses = Losses::read(&planned(&fixture, &worktree)).unwrap();
+        fs::write(worktree.join("late.txt"), "late\n").unwrap();
+
+        let error = kept(remove(
+            &planned(&fixture, &worktree),
+            Authorization::Reviewed { confirmed: &losses },
+            &fixture.home,
+        ));
+
+        assert!(error.contains("git failed"), "{error}");
+        assert!(worktree.join("late.txt").exists());
+    }
+
+    #[test]
+    fn reviewed_removal_forces_only_the_confirmed_changes() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let losses = Losses::read(&planned(&fixture, &worktree)).unwrap();
+        fs::write(worktree.join("late.txt"), "late\n").unwrap();
+
+        let error = kept(remove(
+            &planned(&fixture, &worktree),
+            Authorization::Reviewed { confirmed: &losses },
+            &fixture.home,
+        ));
+
+        assert!(error.contains("changed after you confirmed"), "{error}");
+        assert!(worktree.join("late.txt").exists());
+    }
+
+    #[test]
+    fn reviewed_removal_forces_confirmed_submodules() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        let worktree = fixture.worktree("feature");
+        init_submodules(&worktree);
+        let losses = Losses::read(&planned(&fixture, &worktree)).unwrap();
+        assert!(losses.submodules());
+
+        let outcome = remove(
+            &planned(&fixture, &worktree),
+            Authorization::Reviewed { confirmed: &losses },
+            &fixture.home,
+        );
+
+        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert!(!worktree.exists());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn refusals_name_changes_and_submodules_as_git_refuses_them() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        let worktree = fixture.worktree("feature");
+        let git_dir = crate::worktrees::git_dir(&worktree).unwrap();
+        let applies = |refusal: Refusal| refusal.applies(&worktree, &git_dir).unwrap();
+        assert!(!applies(Refusal::HasChanges));
+        assert!(!applies(Refusal::HasSubmodules));
+
+        init_submodules(&worktree);
+        fs::write(worktree.join("notes.txt"), "new\n").unwrap();
+
+        assert!(applies(Refusal::HasChanges));
+        assert!(applies(Refusal::HasSubmodules));
+        assert_eq!(Refusal::HasChanges.reason(), "has changes");
+        assert_eq!(Refusal::HasSubmodules.reason(), "has submodules");
+    }
+}
