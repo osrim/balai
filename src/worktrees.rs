@@ -122,18 +122,20 @@ pub fn prune_records(repo: &Path) -> Result<usize> {
     let records = common_dir(repo)?.join("worktrees");
     let before = record_names(&records)?;
     git::output(git::at(repo).args(["worktree", "prune"]))?;
-    let after = record_names(&records)?;
+    let after = entry_names(&records)?;
     Ok(before.difference(&after).count())
 }
 
 fn record_names(records: &Path) -> Result<HashSet<OsString>> {
+    let mut names = entry_names(records)?;
+    names.retain(|name| records.join(name).is_dir());
+    Ok(names)
+}
+
+fn entry_names(records: &Path) -> Result<HashSet<OsString>> {
     let names = match fs::read_dir(records) {
         Ok(entries) => entries
-            .filter_map(|entry| {
-                entry
-                    .and_then(|entry| Ok(entry.file_type()?.is_dir().then(|| entry.file_name())))
-                    .transpose()
-            })
+            .map(|entry| entry.map(|entry| entry.file_name()))
             .collect(),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(HashSet::new()),
         Err(error) => Err(error),

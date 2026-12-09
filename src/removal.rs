@@ -700,6 +700,27 @@ mod tests {
     }
 
     #[test]
+    fn yes_counts_a_symlinked_record_folder_that_git_pruned() {
+        let fixture = Fixture::new();
+        let gone = fixture.worktree("gone");
+        fs::remove_dir_all(&gone).unwrap();
+        let linked = fixture.worktree("linked");
+        let record = fixture.repo.join(".git/worktrees/linked");
+        let moved = fixture.home.join("linked-record");
+        fs::rename(&record, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &record).unwrap();
+        fs::remove_dir_all(&linked).unwrap();
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        let records = fixture.records();
+        assert!(!records.contains(&text(&gone)), "{records}");
+        assert!(!records.contains(&text(&linked)), "{records}");
+        assert_eq!(summary.pruned, 2, "{summary}");
+    }
+
+    #[test]
     fn a_failed_prune_is_reported_and_the_other_repositories_are_pruned() {
         let fixture = Fixture::new();
         let gone = fixture.worktree("gone");
