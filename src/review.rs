@@ -1,7 +1,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::os::unix::ffi::OsStringExt;
-use std::path::Path;
+use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, ErrorKind};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -9,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use crate::display::{self, count};
 use crate::gh::PullRequest;
 use crate::git;
+use crate::identity::Identity;
 use crate::plan::{Candidate, Failure, Plan, Review};
 use crate::prompt::{Choice, Launch, Prompt};
 use crate::removal::{self, Summary};
@@ -145,7 +150,6 @@ fn open(target: &OsStr) -> Command {
     command
 }
 
-/// Asks again, naming what is lost, and removes only after `y`. Returns whether the review is done.
 fn delete(
     review: &Review,
     card: &Card,
@@ -155,7 +159,7 @@ fn delete(
 ) -> Result<bool> {
     let candidate = &review.candidate;
     let identity = &candidate.identity;
-    let losses = match Losses::read(&identity.path) {
+    let losses = match Losses::read(identity) {
         Ok(losses) => losses,
         Err(error) => {
             summary.failures.push(Failure {
@@ -166,11 +170,21 @@ fn delete(
             return Ok(true);
         }
     };
+    let uncommitted = changes(&losses.status);
     prompt.show(&Deleting {
         folder: &card.folder,
-        uncommitted: changes(&losses.status).len(),
-        in_no_branch: card.in_no_branch(),
-        submodules: losses.submodules,
+        uncommitted: uncommitted.len(),
+        not_on_card: uncommitted
+            .iter()
+            .filter(|change| {
+                !card
+                    .uncommitted
+                    .iter()
+                    .any(|shown| shown.path == change.path)
+            })
+            .collect(),
+        in_no_branch: losses.in_no_branch,
+        submodules: losses.submodules(),
         branch: identity.lossy_branch().as_deref(),
     });
     if !prompt.confirm(DELETE_QUESTION)? {
@@ -187,23 +201,44 @@ fn delete(
 }
 
 /// What a removal would discard, read when the person chooses Delete.
+#[derive(PartialEq)]
 struct Losses {
     status: Vec<u8>,
-    submodules: bool,
+    staged: Vec<u8>,
+    contents: u64,
+    in_no_branch: usize,
+    module_store: bool,
+    initialized_submodules: Vec<PathBuf>,
 }
 
 impl Losses {
-    fn read(worktree: &Path) -> Result<Self> {
+    fn read(identity: &Identity) -> Result<Self> {
+        let worktree = &identity.path;
         let git_dir = worktrees::git_dir(worktree)?;
+        let status = status(worktree)?;
+        let in_no_branch = if identity.branch_bytes().is_none() && identity.head.is_some() {
+            only_here(worktree, None)?
+        } else {
+            0
+        };
+        let staged = worktrees::staged(worktree)?;
         Ok(Self {
-            status: status(worktree)?,
-            submodules: worktrees::has_submodules(worktree, &git_dir)?,
+            contents: contents(worktree, &status)?,
+            status,
+            in_no_branch,
+            module_store: worktrees::has_module_store(&git_dir)?,
+            initialized_submodules: worktrees::initialized_submodules(worktree, &staged)?,
+            staged,
         })
+    }
+
+    fn submodules(&self) -> bool {
+        self.module_store || !self.initialized_submodules.is_empty()
     }
 
     /// git refuses a plain removal of a worktree with uncommitted files or submodules.
     fn need_force(&self) -> bool {
-        !self.status.is_empty() || self.submodules
+        !self.status.is_empty() || self.submodules()
     }
 }
 
@@ -211,12 +246,18 @@ fn remove(candidate: &Candidate, confirmed: &Losses, home: &Path) -> Result<()> 
     let identity = &candidate.identity;
     let path = safety::removable(&identity.path, home)?;
     removal::ensure_unchanged_since_plan(&path, identity)?;
+    let now = Losses::read(identity)?;
+    let changed = if confirmed.need_force() {
+        now != *confirmed
+    } else {
+        now.in_no_branch != confirmed.in_no_branch
+    };
+    if changed {
+        bail!("what deleting discards changed after you confirmed, so balai kept this worktree");
+    }
     let mut remove = git::at(&identity.repo);
     remove.args(["worktree", "remove"]);
     if confirmed.need_force() {
-        if status(&path)? != confirmed.status {
-            bail!("its uncommitted files changed after you confirmed, so balai kept this worktree");
-        }
         remove.arg("--force");
     }
     git::output(remove.arg(&path))?;
@@ -234,36 +275,91 @@ fn status(worktree: &Path) -> Result<Vec<u8>> {
     ]))
 }
 
+/// The status entries as `(x, y, path)`; a rename or copy is followed by its original path.
+fn entries(status: &[u8]) -> impl Iterator<Item = (u8, u8, &[u8])> {
+    let mut entries = status.split(|byte| *byte == 0);
+    std::iter::from_fn(move || {
+        loop {
+            let [x, y, b' ', path @ ..] = entries.next()? else {
+                continue;
+            };
+            if [x, y].iter().any(|code| matches!(code, b'R' | b'C')) {
+                entries.next();
+            }
+            return Some((*x, *y, path));
+        }
+    })
+}
+
+/// Hashes what a forced removal discards, so an edit that leaves the status as it was still shows.
+fn contents(worktree: &Path, status: &[u8]) -> Result<u64> {
+    let mut hasher = DefaultHasher::new();
+    for (_, _, path) in entries(status) {
+        hash_tree(&worktree.join(OsStr::from_bytes(path)), &mut hasher)?;
+    }
+    Ok(hasher.finish())
+}
+
+fn hash_tree(path: &Path, hasher: &mut DefaultHasher) -> Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            hasher.write_u8(0);
+            return Ok(());
+        }
+        Err(error) => return Err(error).with_context(|| format!("can't read {}", path.display())),
+    };
+    metadata.mode().hash(hasher);
+    if metadata.is_symlink() {
+        fs::read_link(path)?.hash(hasher);
+    } else if metadata.is_dir() {
+        let mut children = fs::read_dir(path)?
+            .map(|child| Ok(child?.path()))
+            .collect::<Result<Vec<_>>>()?;
+        children.sort();
+        for child in children {
+            child.file_name().hash(hasher);
+            hash_tree(&child, hasher)?;
+        }
+    } else if metadata.is_file() {
+        // A pipe, socket or device holds no file data, and opening a pipe can block.
+        io::copy(&mut File::open(path)?, &mut HashWriter(hasher))?;
+    }
+    Ok(())
+}
+
+struct HashWriter<'a>(&'a mut DefaultHasher);
+
+impl io::Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct Change {
     state: &'static str,
     path: String,
 }
 
-/// Reads `git status --porcelain -z`, where a rename or copy is followed by its original path.
 fn changes(status: &[u8]) -> Vec<Change> {
-    let mut changes = Vec::new();
-    let mut entries = status.split(|byte| *byte == 0);
-    while let Some(entry) = entries.next() {
-        let [x, y, b' ', path @ ..] = entry else {
-            continue;
-        };
-        if [x, y].iter().any(|code| matches!(code, b'R' | b'C')) {
-            entries.next();
-        }
-        let state = match if *x == b' ' { *y } else { *x } {
-            b'?' => "untracked",
-            b'R' => "renamed",
-            b'A' | b'C' => "added",
-            b'D' => "deleted",
-            _ => "modified",
-        };
-        changes.push(Change {
-            state,
-            path: String::from_utf8_lossy(path).into_owned(),
-        });
-    }
-    changes
+    entries(status)
+        .map(|(x, y, path)| Change {
+            state: match if x == b' ' { y } else { x } {
+                b'?' => "untracked",
+                b'R' => "renamed",
+                b'A' | b'C' => "added",
+                b'D' => "deleted",
+                _ => "modified",
+            },
+            path: display::escaped(&String::from_utf8_lossy(path)),
+        })
+        .collect()
 }
 
 struct Heading {
@@ -287,10 +383,6 @@ struct Card {
 }
 
 impl Card {
-    fn in_no_branch(&self) -> usize {
-        if self.detached { self.only_here } else { 0 }
-    }
-
     fn warning(&self) -> Option<String> {
         match (self.only_here, self.detached) {
             (0, _) => None,
@@ -391,17 +483,7 @@ impl Render for Card {
         for (label, value) in &details {
             writeln!(f, "  {label:<width$}{value}")?;
         }
-        let files = " ".repeat(2 + width + 2);
-        for change in self.uncommitted.iter().take(SHOWN_FILES) {
-            writeln!(f, "{files}{:<9}  {}", change.state, change.path)?;
-        }
-        if self.uncommitted.len() > SHOWN_FILES {
-            writeln!(
-                f,
-                "{files}and {} more",
-                self.uncommitted.len() - SHOWN_FILES
-            )?;
-        }
+        file_rows(f, &" ".repeat(2 + width + 2), self.uncommitted.iter())?;
         if let Some(warning) = self.warning() {
             writeln!(f, "  {warn}! Warning:{warn:#} {warning}")?;
         }
@@ -409,10 +491,25 @@ impl Render for Card {
     }
 }
 
-/// The two lines before `Delete it?`: the folder, then what is lost and whether the branch stays.
+fn file_rows<'a>(
+    f: &mut fmt::Formatter<'_>,
+    indent: &str,
+    files: impl ExactSizeIterator<Item = &'a Change>,
+) -> fmt::Result {
+    let more = files.len().saturating_sub(SHOWN_FILES);
+    for change in files.take(SHOWN_FILES) {
+        writeln!(f, "{indent}{:<9}  {}", change.state, change.path)?;
+    }
+    if more > 0 {
+        writeln!(f, "{indent}and {more} more")?;
+    }
+    Ok(())
+}
+
 struct Deleting<'a> {
     folder: &'a str,
     uncommitted: usize,
+    not_on_card: Vec<&'a Change>,
     in_no_branch: usize,
     submodules: bool,
     branch: Option<&'a str>,
@@ -439,11 +536,16 @@ impl Render for Deleting<'_> {
             Some(format!("and {}", and_list(&removed)))
         };
         match (lost, self.branch) {
-            (Some(lost), Some(_)) => writeln!(f, "  {lost}. The branch is kept."),
-            (Some(lost), None) => writeln!(f, "  {lost}."),
-            (None, Some(branch)) => writeln!(f, "  The branch {branch} is kept."),
-            (None, None) => Ok(()),
+            (Some(lost), Some(_)) => writeln!(f, "  {lost}. The branch is kept.")?,
+            (Some(lost), None) => writeln!(f, "  {lost}.")?,
+            (None, Some(branch)) => writeln!(f, "  The branch {branch} is kept.")?,
+            (None, None) => {}
         }
+        if self.not_on_card.is_empty() {
+            return Ok(());
+        }
+        writeln!(f, "  Not on the card above:")?;
+        file_rows(f, "    ", self.not_on_card.iter().copied())
     }
 }
 
@@ -455,7 +557,6 @@ fn and_list(items: &[String]) -> String {
     }
 }
 
-/// The outcome line of a finished Delete.
 struct Deleted<'a> {
     repository: &'a str,
     branch: &'a str,
@@ -507,12 +608,15 @@ fn commits<S: AsRef<OsStr>>(worktree: &Path, range: &[S]) -> Result<usize> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use crate::gh::State;
     use crate::screen::Styled;
     use crate::test_support::{
-        Fixture, Launched, Reply, STYLED, Script, assert_snapshot, commit, git, init_submodules,
-        strip, text, worktree_on_non_utf8_branch,
+        Fixture, Launched, Reply, STYLED, SUBMODULE, Script, assert_snapshot, commit, git,
+        init_submodules, strip, text, worktree_on_non_utf8_branch,
     };
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
@@ -595,7 +699,8 @@ mod tests {
             Deleting {
                 folder: &card.folder,
                 uncommitted: card.uncommitted.len(),
-                in_no_branch: card.in_no_branch(),
+                not_on_card: Vec::new(),
+                in_no_branch: if card.detached { card.only_here } else { 0 },
                 submodules: false,
                 branch: (!card.detached).then_some(card.heading.branch.as_str()),
             }
@@ -768,6 +873,7 @@ mod tests {
             let mut every = Deleting {
                 folder: "~/worktrees/app",
                 uncommitted: 2,
+                not_on_card: Vec::new(),
                 in_no_branch: 3,
                 submodules: true,
                 branch: None,
@@ -791,6 +897,7 @@ they hold. The branch is kept.\n"
             let clean = Deleting {
                 folder: "~/worktrees/app",
                 uncommitted: 0,
+                not_on_card: Vec::new(),
                 in_no_branch: 0,
                 submodules: false,
                 branch: Some("feature"),
@@ -807,6 +914,7 @@ they hold. The branch is kept.\n"
             let clean = Deleting {
                 folder: "~/worktrees/app",
                 uncommitted: 0,
+                not_on_card: Vec::new(),
                 in_no_branch: 0,
                 submodules: false,
                 branch: None,
@@ -1304,6 +1412,274 @@ uncommitted file. The branch is kept.\n"
     }
 
     #[test]
+    fn keeps_a_dirty_review_whose_dirty_file_was_edited_after_yes_was_asked() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        fs::write(worktree.join("one.txt"), "edit 1\n").unwrap();
+        let plan = fixture.plan();
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || fs::write(worktree.join("one.txt"), "edit 2\n").unwrap(),
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert_eq!(
+            fs::read_to_string(worktree.join("one.txt")).unwrap(),
+            "edit 2\n",
+            "{summary}"
+        );
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_dirty_review_whose_submodule_was_initialized_after_yes_was_asked() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        let worktree = fixture.worktree("feature");
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let submodule = worktree.join(SUBMODULE);
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || {
+                init_submodules(&worktree);
+                git(&submodule, &["switch", "-q", "-c", "local"]);
+                commit(&submodule, "local.txt", "local only");
+                git(&submodule, &["switch", "-q", "--detach", "HEAD~1"]);
+            },
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        let shown = &prompt.script.shown;
+        assert!(!shown.contains("submodules"), "{shown}");
+        assert!(submodule.join(".git").exists(), "{summary}");
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_review_whose_second_submodule_was_initialized_after_yes_was_asked() {
+        const SECOND: &str = "vendor/second";
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        fixture.commit_submodule(SECOND);
+        let worktree = fixture.worktree("feature");
+        git(
+            &worktree,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+                "-q",
+                "--",
+                SUBMODULE,
+            ],
+        );
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let second = worktree.join(SECOND);
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || {
+                init_submodules(&worktree);
+                git(&second, &["switch", "-q", "-c", "local"]);
+                commit(&second, "local.txt", "local only");
+                git(&second, &["switch", "-q", "--detach", "HEAD~1"]);
+            },
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert!(second.join(".git").exists(), "{summary}");
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_dirty_review_whose_staged_file_was_restaged_after_yes_was_asked() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        fs::write(worktree.join("one.txt"), "staged 1\n").unwrap();
+        git(&worktree, &["add", "one.txt"]);
+        fs::write(worktree.join("one.txt"), "working\n").unwrap();
+        let plan = fixture.plan();
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || {
+                fs::write(worktree.join("one.txt"), "staged 2\n").unwrap();
+                git(&worktree, &["add", "one.txt"]);
+                fs::write(worktree.join("one.txt"), "working\n").unwrap();
+            },
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        assert_eq!(git(&worktree, &["show", ":one.txt"]), "staged 2\n");
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn delete_never_opens_a_named_pipe_in_a_dirty_submodule() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        let worktree = fixture.worktree("feature");
+        init_submodules(&worktree);
+        let submodule = worktree.join(SUBMODULE);
+        fs::write(submodule.join("library.txt"), "changed\n").unwrap();
+        let pipe = submodule.join("pipe");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+        let done = AtomicBool::new(false);
+
+        let (summary, blocked) = thread::scope(|scope| {
+            let watchdog = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let mut blocked = false;
+                while !done.load(Ordering::SeqCst) {
+                    if Instant::now() > deadline {
+                        blocked = true;
+                        // Opening both ends never blocks, and it releases a reader blocked in open.
+                        drop(fs::OpenOptions::new().read(true).write(true).open(&pipe));
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                blocked
+            });
+            let summary = run(&fixture, &plan, &mut script);
+            done.store(true, Ordering::SeqCst);
+            (summary, watchdog.join().unwrap())
+        });
+
+        assert!(!blocked, "balai waited on the named pipe: {summary}");
+        assert_eq!(summary.removed, 1, "{summary}");
+        assert!(!worktree.exists(), "{summary}");
+    }
+
+    #[test]
+    fn keeps_a_detached_review_whose_commit_left_every_branch_after_yes_was_asked() {
+        let fixture = Fixture::new();
+        let worktree = detached_with_a_loose_commit(&fixture);
+        git(&worktree, &["branch", "holder"]);
+        let plan = fixture.plan();
+        let mut prompt = WhileConfirming {
+            script: Script::new([Reply::Pick(Choice::Delete), Reply::Yes]),
+            action: || {
+                git(&fixture.repo, &["branch", "-q", "-D", "holder"]);
+            },
+        };
+
+        let summary = run(&fixture, &plan, &mut prompt);
+
+        let shown = &prompt.script.shown;
+        assert!(
+            shown.ends_with("  Deleting removes ~/worktrees/detached\n"),
+            "{shown}"
+        );
+        assert!(worktree.exists(), "{summary}");
+        assert_eq!(summary.removed, 0);
+        assert!(
+            failure(&summary).contains("changed after you confirmed"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn names_the_commit_that_left_every_branch_after_the_card_appeared() {
+        let fixture = Fixture::new();
+        let worktree = detached_with_a_loose_commit(&fixture);
+        git(&worktree, &["branch", "holder"]);
+        let plan = fixture.plan();
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::No,
+            Reply::Pick(Choice::Keep),
+        ]);
+        let mut delete_holder = OnLaunch(|| {
+            git(&fixture.repo, &["branch", "-q", "-D", "holder"]);
+        });
+
+        crate::remove_then_review(&plan, &fixture.home, &mut script, &mut delete_holder).unwrap();
+
+        let shown = &script.shown;
+        assert!(!shown.contains("Warning"), "{shown}");
+        assert!(
+            shown.contains("  and its 1 commit that is in no branch.\n"),
+            "{shown}"
+        );
+        assert!(worktree.exists());
+    }
+
+    #[test]
+    fn shows_a_filename_with_a_line_break_on_one_row() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        fs::write(worktree.join("new\nline.txt"), "draft\n").unwrap();
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(shown.contains("  untracked  new\\nline.txt\n"), "{shown}");
+        assert!(!shown.contains("\nline.txt"), "{shown}");
+    }
+
+    #[test]
+    fn lists_only_the_files_the_card_did_not_hold_before_delete_it() {
+        let fixture = Fixture::new();
+        let worktree = feature_with_two_commits(&fixture);
+        for n in 1..=6 {
+            fs::write(worktree.join(format!("draft{n}.txt")), "draft\n").unwrap();
+        }
+        let plan = fixture.plan();
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::No,
+            Reply::Pick(Choice::Keep),
+        ]);
+        let mut add_file = OnLaunch(|| fs::write(worktree.join("late.txt"), "late\n").unwrap());
+
+        crate::remove_then_review(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
+
+        let shown = &script.shown;
+        assert!(
+            shown.contains(
+                "  and permanently discards 7 uncommitted files. The branch is kept.\n  Not on \
+the card above:\n    untracked  late.txt\n"
+            ),
+            "{shown}"
+        );
+        assert_eq!(shown.matches("draft6.txt").count(), 0, "{shown}");
+    }
+
+    #[test]
     fn names_a_file_added_to_a_clean_review_after_the_card_appeared() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
@@ -1323,7 +1699,7 @@ uncommitted file. The branch is kept.\n"
         assert!(
             script
                 .shown
-                .contains("  and permanently discards 1 uncommitted file. The branch is kept.\n"),
+                .contains("  and permanently discards 1 uncommitted file. The branch is kept.\n  Not on the card above:\n    untracked  late.txt\n"),
             "{}",
             script.shown
         );
@@ -1371,7 +1747,7 @@ uncommitted file. The branch is kept.\n"
     #[test]
     fn delete_names_and_removes_a_landed_worktree_with_submodules_and_keeps_its_branch() {
         let fixture = Fixture::new();
-        fixture.commit_submodule();
+        fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
         init_submodules(&worktree);
         let plan = fixture.plan();

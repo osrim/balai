@@ -65,6 +65,7 @@ dependencies = [
  "anstyle",
  "anyhow",
  "clap",
+ "console",
  "inquire",
  "rustix",
  "serde",

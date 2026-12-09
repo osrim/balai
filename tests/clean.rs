@@ -3,7 +3,7 @@ mod pty;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use fixture::{Fixture, age_worktree, commit};
 use pty::{Ended, Pty};
@@ -242,6 +242,26 @@ fn escape_leaves_no_and_keep_it_in_bold() {
 }
 
 #[test]
+fn escape_leaves_no_in_bold_with_stdout_piped() {
+    let worktrees = Worktrees::new(true, false);
+    let pty = Pty::open();
+    let mut command = worktrees.clean_on(&pty);
+    command.stdout(Stdio::null());
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
+    assert!(
+        ended.output.contains("\x1b[1mno\x1b[0m"),
+        "{:?}",
+        ended.output
+    );
+}
+
+#[test]
 fn a_typed_n_leaves_no_in_bold() {
     let worktrees = Worktrees::new(true, false);
     let pty = Pty::open();
@@ -346,6 +366,70 @@ fn up_then_enter_then_enter_on_a_dirty_review_keeps_it_and_asks_again() {
         "{screen}"
     );
     assert!(draft.exists(), "{screen}");
+}
+
+#[test]
+fn ctrl_c_after_an_invalid_answer_on_a_short_terminal_clears_the_error() {
+    let worktrees = Worktrees::new(true, false);
+    let pty = Pty::with_rows(5);
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.press("xyz");
+    session.send("\r");
+    session.wait_for_question("Invalid answer");
+    session.send(CTRL_C);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(130), "{screen}");
+    assert!(
+        line_starting(&ended, LANDED_QUESTION).ends_with("? stopped"),
+        "{screen}"
+    );
+    assert_eq!(
+        lines_after(&ended, LANDED_QUESTION),
+        ["Nothing removed.", "Stopped."],
+        "{screen}"
+    );
+    assert!(!screen.contains("Invalid answer"), "{screen}");
+    assert!(worktrees.landed().exists());
+}
+
+#[test]
+fn ctrl_c_after_a_resize_during_the_review_list_leaves_no_stray_lines() {
+    let worktrees = Worktrees::new(false, true);
+    let pty = Pty::with_rows(12);
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.set_columns(60);
+    session.press(DOWN);
+    session.send(CTRL_C);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(130), "{screen}");
+    let questions: Vec<String> = ended
+        .screen
+        .lines()
+        .into_iter()
+        .filter(|line| line.starts_with(REVIEW_QUESTION))
+        .collect();
+    assert_eq!(
+        questions,
+        [format!("{REVIEW_QUESTION} stopped")],
+        "{screen}"
+    );
+    for leftover in ["up/down", "Open the", "Delete the worktree", "> "] {
+        assert!(
+            !screen.contains(leftover),
+            "{leftover:?} left in:\n{screen}"
+        );
+    }
+    assert!(worktrees.review().exists());
 }
 
 #[test]

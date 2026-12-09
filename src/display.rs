@@ -8,12 +8,24 @@ pub fn count(n: usize, noun: &str) -> String {
     }
 }
 
-/// The full path, with the home folder written as `~/`.
 pub fn folder(path: &Path, home: &Path) -> String {
-    match path.strip_prefix(home) {
+    escaped(&match path.strip_prefix(home) {
         Ok(inside) if !inside.as_os_str().is_empty() => format!("~/{}", inside.display()),
         _ => path.display().to_string(),
-    }
+    })
+}
+
+/// Writes control characters as escapes, so a name with a line break stays on one row.
+pub fn escaped(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_debug().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 pub fn branch(name: Option<&str>) -> &str {
@@ -66,6 +78,16 @@ mod tests {
             "/Users/devops/app"
         );
         assert_eq!(folder(home, home), HOME);
+    }
+
+    #[test]
+    fn escapes_control_characters_in_a_folder() {
+        let path = Path::new("/Users/dev/new\nline\tfolder\u{1b}[31m");
+
+        assert_eq!(
+            folder(path, Path::new(HOME)),
+            "~/new\\nline\\tfolder\\u{1b}[31m"
+        );
     }
 
     #[test]

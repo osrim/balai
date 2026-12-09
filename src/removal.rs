@@ -804,7 +804,7 @@ mod tests {
     #[test]
     fn reports_git_refusing_a_worktree_whose_submodule_was_initialized_after_the_plan() {
         let fixture = Fixture::new();
-        fixture.commit_submodule();
+        fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
         let plan = fixture.plan();
         assert_eq!(plan.to_remove.len(), 1, "{plan}");
