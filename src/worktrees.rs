@@ -27,14 +27,18 @@ pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime, home: &Pa
     let mut pull_request_rule = PullRequestRule::default();
     for repo in find_repositories(roots, &mut plan) {
         match list(&repo) {
-            Ok(entries) => plan_repository(
-                &repo,
-                entries,
-                cutoff,
-                home,
-                &mut pull_request_rule,
-                &mut plan,
-            ),
+            Ok(entries) => {
+                plan.seen.repositories += 1;
+                plan.seen.worktrees += entries.len().saturating_sub(1);
+                plan_repository(
+                    &repo,
+                    entries,
+                    cutoff,
+                    home,
+                    &mut pull_request_rule,
+                    &mut plan,
+                );
+            }
             Err(error) => plan.failures.push(Failure { path: repo, error }),
         }
     }
@@ -264,7 +268,7 @@ fn plan_repository(
         if reasons.is_empty() {
             if let Err(refusal) = safety::removable(&identity.path, home) {
                 plan.skipped.push(Skipped {
-                    path: identity.path,
+                    identity,
                     reason: format!("{refusal:#}"),
                 });
                 continue;
@@ -324,7 +328,7 @@ fn plan_worktree_entry(
     }
     if locked.is_some() && !identity.path.exists() {
         plan.skipped.push(Skipped {
-            path: identity.path,
+            identity,
             reason: "locked, folder missing".to_owned(),
         });
         return None;
@@ -336,7 +340,7 @@ fn plan_worktree_entry(
         Ok(Some(git_dir)) => match locked {
             Some(reason) => {
                 plan.skipped.push(Skipped {
-                    path: identity.path,
+                    identity,
                     reason: lock_reason(&reason),
                 });
                 None

@@ -22,6 +22,14 @@ pub struct PullRequest {
     pub url: String,
 }
 
+impl PullRequest {
+    /// The number at the end of the pull request's URL.
+    pub fn number(&self) -> Option<&str> {
+        let (_, number) = self.url.rsplit_once("/pull/")?;
+        (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(number)
+    }
+}
+
 impl fmt::Display for State {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

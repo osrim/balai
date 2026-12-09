@@ -144,9 +144,18 @@ esac\n",
             .env("GIT_SSH_COMMAND", self.root.join("bin/ssh"))
             .env("GIT_SSH_VARIANT", "simple")
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("COLUMNS")
             .env_remove("NO_COLOR")
             .env_remove("CLICOLOR_FORCE");
         command
+    }
+
+    /// The folder as balai shows it, from `~/` when it is inside the home folder.
+    pub fn shown(&self, path: &Path) -> String {
+        match path.strip_prefix(self.root.join("home")) {
+            Ok(inside) => format!("~/{}", inside.display()),
+            Err(_) => path.display().to_string(),
+        }
     }
 
     pub fn dry_run(&self) -> Output {

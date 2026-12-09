@@ -14,6 +14,7 @@ pub struct Env {
     lc_all: Option<OsString>,
     lc_ctype: Option<OsString>,
     lang: Option<OsString>,
+    columns: Option<OsString>,
 }
 
 impl Env {
@@ -30,6 +31,7 @@ impl Env {
             lc_all: lookup("LC_ALL"),
             lc_ctype: lookup("LC_CTYPE"),
             lang: lookup("LANG"),
+            columns: lookup("COLUMNS"),
         }
     }
 
@@ -38,6 +40,22 @@ impl Env {
         self.term
             .as_deref()
             .is_some_and(|term| !term.is_empty() && term != "dumb")
+    }
+
+    /// The terminal's columns when stdout is one, else a positive `COLUMNS`, else 80.
+    pub fn width(&self, terminal_columns: Option<u16>) -> usize {
+        terminal_columns
+            .filter(|&columns| columns > 0)
+            .map(usize::from)
+            .or_else(|| {
+                self.columns
+                    .as_deref()?
+                    .to_str()?
+                    .parse()
+                    .ok()
+                    .filter(|&columns| columns > 0)
+            })
+            .unwrap_or(80)
     }
 
     fn has_utf8_locale(&self) -> bool {
@@ -125,6 +143,25 @@ mod tests {
     }
 
     const XTERM: (&str, &str) = ("TERM", "xterm-256color");
+
+    #[test]
+    fn the_width_is_the_terminal_width_first() {
+        assert_eq!(env(&[("COLUMNS", "100")]).width(Some(120)), 120);
+    }
+
+    #[test]
+    fn the_width_is_a_positive_columns_off_a_terminal() {
+        assert_eq!(env(&[("COLUMNS", "100")]).width(None), 100);
+        assert_eq!(env(&[("COLUMNS", "100")]).width(Some(0)), 100);
+    }
+
+    #[test]
+    fn the_width_is_80_without_a_usable_columns() {
+        assert_eq!(env(&[]).width(None), 80);
+        assert_eq!(env(&[("COLUMNS", "0")]).width(None), 80);
+        assert_eq!(env(&[("COLUMNS", "-5")]).width(None), 80);
+        assert_eq!(env(&[("COLUMNS", "wide")]).width(None), 80);
+    }
 
     #[test]
     fn a_utf8_locale_on_a_terminal_gets_unicode_glyphs() {

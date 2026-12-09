@@ -9,20 +9,44 @@ use std::time::SystemTime;
 
 use fixture::*;
 
+/// The lines under a section heading, up to the next blank line.
 fn section<'a>(listing: &'a str, title: &str) -> &'a str {
-    let header = format!("{title}:\n");
-    let Some(start) = listing.find(&header) else {
-        return "";
+    let is_heading = |line: &str| {
+        line == title
+            || line
+                .strip_prefix(title)
+                .and_then(|rest| rest.strip_prefix(' '))
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            || (title == "Remove" && line.starts_with("Prune stale records in "))
     };
-    let body = &listing[start + header.len()..];
-    body.find("\n\n").map_or(body, |end| &body[..end])
+    let mut offset = 0;
+    for line in listing.split_inclusive('\n') {
+        offset += line.len();
+        if is_heading(line.trim_end_matches('\n')) {
+            let body = &listing[offset..];
+            return body.find("\n\n").map_or(body, |end| &body[..end + 1]);
+        }
+    }
+    ""
 }
 
-fn line_for<'a>(text: &'a str, path: &Path) -> &'a str {
+/// The row of the worktree at `path` with its wrapped reason lines, or a line naming the path.
+fn line_for(fixture: &Fixture, text: &str, path: &Path) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let folder = format!("      {}", fixture.shown(path));
+    if let Some(index) = lines.iter().position(|line| *line == folder) {
+        let start = lines[..index]
+            .iter()
+            .rposition(|line| line.starts_with("    ") && !line.starts_with("     "))
+            .unwrap_or_else(|| panic!("no row above {folder:?} in:\n{text}"));
+        return lines[start..index].join("\n");
+    }
     let path = path.display().to_string();
-    text.lines()
+    lines
+        .iter()
         .find(|line| line.contains(&path))
         .unwrap_or_else(|| panic!("{path} missing from:\n{text}"))
+        .to_string()
 }
 
 fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
@@ -40,19 +64,21 @@ fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
 }
 
 #[test]
-fn lists_an_idle_worktree_with_its_size_and_a_total() {
+fn lists_an_idle_worktree_with_its_size_and_the_total_in_the_heading() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.idle_worktree(&repo, "feature");
 
     let listing = fixture.listing();
 
-    let line = listing
-        .lines()
-        .find(|line| line.contains(&worktree.display().to_string()))
-        .unwrap_or_else(|| panic!("worktree missing from:\n{listing}"));
-    assert!(line.contains(" kB") || line.contains(" B"), "{listing}");
-    assert!(listing.contains("Total: "), "{listing}");
+    let line = line_for(&fixture, section(&listing, "Remove"), &worktree);
+    assert!(line.ends_with(" kB") || line.ends_with(" B"), "{listing}");
+    let heading = listing.lines().next().expect("a heading");
+    assert!(
+        heading.starts_with("Remove 1 landed worktree (") && heading.contains(" kB)"),
+        "{listing}"
+    );
+    assert!(!listing.contains("Total"), "{listing}");
 }
 
 #[test]
@@ -89,14 +115,11 @@ fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
 
     let remove = section(&listing, "Remove");
     let review = section(&listing, "Review");
-    line_for(remove, &uninitialized);
+    line_for(&fixture, remove, &uninitialized);
     for worktree in [&initialized, &populated] {
+        assert!(!remove.contains(&fixture.shown(worktree)), "{listing}");
         assert!(
-            !remove.contains(&worktree.display().to_string()),
-            "{listing}"
-        );
-        assert!(
-            line_for(review, worktree).contains("has submodules"),
+            line_for(&fixture, review, worktree).contains("has submodules"),
             "{listing}"
         );
     }
@@ -111,7 +134,7 @@ fn never_lists_the_main_checkout() {
 
     let listing = fixture.listing();
 
-    assert!(!listing.contains(&repo.display().to_string()), "{listing}");
+    assert!(!listing.contains(&fixture.shown(&repo)), "{listing}");
 }
 
 #[test]
@@ -123,10 +146,7 @@ fn leaves_out_a_worktree_with_a_recent_file() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -138,10 +158,7 @@ fn leaves_out_a_worktree_with_recent_git_state() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -154,10 +171,7 @@ fn ignores_recent_gitignored_files() {
 
     let listing = fixture.listing();
 
-    let line = listing
-        .lines()
-        .find(|line| line.contains(&worktree.display().to_string()))
-        .unwrap_or_else(|| panic!("worktree missing from:\n{listing}"));
+    let line = line_for(&fixture, &listing, &worktree);
     assert!(
         line.contains(" kB"),
         "gitignored files count toward the size: {listing}"
@@ -177,12 +191,9 @@ fn lists_a_locked_worktree_as_skipped() {
         .split("Skipped")
         .nth(1)
         .unwrap_or_else(|| panic!("no skipped section in:\n{listing}"));
-    assert!(
-        skipped.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(skipped.contains(&fixture.shown(&worktree)), "{listing}");
     assert!(skipped.contains("locked"), "{listing}");
-    assert!(!listing.contains("Total: "), "{listing}");
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
 }
 
 #[test]
@@ -196,7 +207,7 @@ fn counts_records_whose_folders_are_gone_without_pruning_them() {
     let listing = fixture.listing();
 
     assert!(
-        listing.contains("Worktree records to prune: 1"),
+        listing.starts_with("Prune stale records in 1 repository\n  Stale records\n    app\n"),
         "{listing}"
     );
     assert!(record.exists(), "the dry run pruned the record");
@@ -233,11 +244,11 @@ fn finds_repositories_one_level_below_each_root() {
     let listing = fixture.listing();
 
     assert!(
-        listing.contains(&shallow_worktree.display().to_string()),
+        listing.contains(&fixture.shown(&shallow_worktree)),
         "{listing}"
     );
     assert!(
-        !listing.contains(&deep_worktree.display().to_string()),
+        !listing.contains(&fixture.shown(&deep_worktree)),
         "{listing}"
     );
 }
@@ -256,21 +267,37 @@ fn lists_each_worktree_once_when_a_root_also_holds_a_linked_worktree() {
     let listing = fixture.listing();
 
     assert_eq!(
-        listing.matches(&worktree.display().to_string()).count(),
+        listing.matches(&fixture.shown(&worktree)).count(),
         1,
         "{listing}"
     );
 }
 
 #[test]
-fn says_so_when_no_worktree_is_idle() {
+fn says_what_it_looked_at_when_no_worktree_is_idle() {
     let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    fixture.worktree(&repo, "busy");
+    let app = fixture.repo("app");
+    fixture.worktree(&app, "busy");
+    fixture.worktree(&app, "also-busy");
+    fixture.repo("lib");
+    let other = fixture.root.join("home/code");
+    fs::create_dir_all(&other).expect("second root");
+    fixture.write_config(&format!(
+        "roots = [{:?}, {other:?}]\n\n[worktrees]\nidle_days = 1\n",
+        fixture.projects()
+    ));
 
-    let listing = fixture.listing();
+    let output = fixture.dry_run();
 
-    assert!(listing.contains("No idle worktrees"), "{listing}");
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "Nothing to clean. 2 worktrees in 2 repositories under {} and ~/code,\n\
+none idle for 1 day.\n",
+            fixture.projects().display()
+        )
+    );
+    assert_eq!(text(&output.stderr), "");
 }
 
 #[test]
@@ -282,10 +309,7 @@ fn leaves_out_a_locked_worktree_that_is_not_idle() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -302,12 +326,9 @@ fn lists_a_locked_worktree_whose_folder_is_gone_as_skipped() {
         .split("Skipped")
         .nth(1)
         .unwrap_or_else(|| panic!("no skipped section in:\n{listing}"));
-    assert!(
-        skipped.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(skipped.contains(&fixture.shown(&worktree)), "{listing}");
     assert!(skipped.contains("folder missing"), "{listing}");
-    assert!(!listing.contains("records to prune"), "{listing}");
+    assert!(!listing.contains("Stale records"), "{listing}");
 }
 
 #[test]
@@ -337,7 +358,7 @@ fn reports_a_failed_worktree_lists_the_others_and_exits_1() {
 
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
-    assert!(stdout.contains(&healthy.display().to_string()), "{stdout}");
+    assert!(stdout.contains(&fixture.shown(&healthy)), "{stdout}");
     let failed = stdout
         .split("Failed")
         .nth(1)
@@ -353,7 +374,7 @@ fn removes_a_landed_clean_worktree() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
     assert!(section(&listing, "Review").is_empty(), "{listing}");
 }
 
@@ -367,7 +388,7 @@ fn reviews_a_worktree_that_is_not_in_the_default_branch() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("not in the default branch"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
 }
@@ -391,11 +412,11 @@ fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
 
     let review = section(&listing, "Review");
     assert!(
-        line_for(review, &changed).contains("has changes"),
+        line_for(&fixture, review, &changed).ends_with("  landed, uncommitted changes"),
         "{listing}"
     );
     assert!(
-        line_for(review, &untracked).contains("has changes"),
+        line_for(&fixture, review, &untracked).ends_with("  landed, uncommitted changes"),
         "{listing}"
     );
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
@@ -418,8 +439,8 @@ fn reviews_a_landed_worktree_with_a_dirty_submodule_despite_ignore_config() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("has changes"), "{listing}");
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    assert!(line.ends_with("  landed, uncommitted changes"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
 }
 
@@ -434,9 +455,11 @@ fn shows_every_reason_for_a_review() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("not in the default branch"), "{listing}");
-    assert!(line.contains("has changes"), "{listing}");
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    assert!(
+        line.ends_with("  not in the default branch, uncommitted changes"),
+        "{listing}"
+    );
 }
 
 #[test]
@@ -450,8 +473,8 @@ fn uses_the_local_default_branch_without_a_remote() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Remove"), &landed);
-    let line = line_for(section(&listing, "Review"), &ahead);
+    line_for(&fixture, section(&listing, "Remove"), &landed);
+    let line = line_for(&fixture, section(&listing, "Review"), &ahead);
     assert!(line.contains("not in the default branch"), "{listing}");
 }
 
@@ -463,7 +486,7 @@ fn uses_the_branch_origin_head_points_at() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
 }
 
 #[test]
@@ -478,7 +501,7 @@ fn reviews_worktrees_when_the_remote_has_no_default_branch() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("default branch not found"), "{listing}");
 }
 
@@ -497,7 +520,7 @@ fn fetches_the_default_branch_before_the_check() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
 }
 
 #[test]
@@ -520,7 +543,7 @@ fn fetches_the_default_branch_when_the_fetch_refspec_tracks_another_branch() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("not in the default branch"), "{listing}");
 }
 
@@ -537,7 +560,7 @@ fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Review"), &worktree);
+    line_for(&fixture, section(&listing, "Review"), &worktree);
 }
 
 #[test]
@@ -554,7 +577,7 @@ fn reviews_a_worktree_without_commits() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("no commits"), "{listing}");
 }
 
@@ -570,10 +593,10 @@ fn reviews_the_worktrees_of_a_repository_whose_fetch_failed_and_exits_1() {
 
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
-    let line = line_for(section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("fetch failed"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
-    line_for(section(&listing, "Failed"), &repo);
+    line_for(&fixture, section(&listing, "Failed"), &repo);
 }
 
 #[test]
@@ -599,7 +622,7 @@ fn skips_a_landed_worktree_outside_home() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Skipped"), &outside);
+    let line = line_for(&fixture, section(&listing, "Skipped"), &outside);
     assert!(line.contains("outside your home folder"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
 }
@@ -635,7 +658,7 @@ fn removes_a_worktree_whose_head_is_a_merged_pull_request() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
     assert!(section(&listing, "Review").is_empty(), "{listing}");
 }
 
@@ -688,9 +711,9 @@ fn shows_the_merged_pull_request_of_a_worktree_with_changes() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("has changes"), "{listing}");
-    assert!(line.contains(PR_URL), "{listing}");
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    assert!(line.ends_with("  landed, uncommitted changes"), "{listing}");
+    assert!(!listing.contains(PR_URL), "{listing}");
 }
 
 #[test]
@@ -703,7 +726,7 @@ fn ignores_a_merged_pull_request_whose_head_is_another_commit() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("not in the default branch"), "{listing}");
 }
 
@@ -716,13 +739,12 @@ fn reviews_a_worktree_whose_pull_request_was_closed_without_merging() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(
-        line.contains("pull request closed without merging"),
+        line.ends_with("  pull request #7 closed without merging"),
         "{listing}"
     );
-    assert!(!line.contains("not in the default branch"), "{listing}");
-    assert!(line.contains(PR_URL), "{listing}");
+    assert!(!listing.contains(PR_URL), "{listing}");
 }
 
 #[test]
@@ -734,9 +756,9 @@ fn reviews_a_worktree_whose_pull_request_is_open() {
 
     let listing = fixture.listing();
 
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("pull request open"), "{listing}");
-    assert!(line.contains(PR_URL), "{listing}");
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    assert!(line.ends_with("  pull request #7 open"), "{listing}");
+    assert!(!listing.contains(PR_URL), "{listing}");
 }
 
 #[test]
@@ -755,7 +777,7 @@ fn a_merged_pull_request_wins_over_a_closed_one_for_the_same_commit() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
 }
 
 #[test]
@@ -820,7 +842,7 @@ fn reports_a_remote_that_is_not_github_as_a_skipped_check() {
     let checks = section(&listing, "Skipped checks");
     assert!(checks.contains("remote isn't GitHub"), "{listing}");
     assert!(checks.contains("1 worktree"), "{listing}");
-    line_for(section(&listing, "Review"), &worktree);
+    line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
 }
 
@@ -844,7 +866,7 @@ fn does_not_ask_gh_about_a_worktree_in_the_default_branch() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
     assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
 }
 
@@ -860,7 +882,7 @@ fn does_not_check_pull_requests_for_a_detached_worktree() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Review"), &worktree);
+    line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
     assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
 }
@@ -898,7 +920,7 @@ fn skips_the_pull_request_check_for_a_branch_name_that_is_not_utf8() {
 
     let listing = text(&output.stdout);
     assert!(output.status.success(), "{listing}");
-    let line = line_for(section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("not in the default branch"), "{listing}");
     assert_eq!(
         section(&listing, "Skipped checks")
@@ -943,7 +965,7 @@ fn removes_a_landed_worktree_on_a_non_utf8_branch_without_a_skipped_check() {
 
     let listing = fixture.listing();
 
-    line_for(section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
     assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
     assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
 }
@@ -972,8 +994,8 @@ fn a_merged_pull_request_lands_a_worktree_whose_fetch_failed() {
 
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
-    line_for(section(&listing, "Remove"), &worktree);
-    line_for(section(&listing, "Failed"), &repo);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Failed"), &repo);
 }
 
 #[test]
@@ -996,8 +1018,8 @@ fn a_merged_pull_request_lands_a_worktree_on_the_default_branch_whose_fetch_fail
 
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
-    line_for(section(&listing, "Remove"), &worktree);
-    line_for(section(&listing, "Failed"), &repo);
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Failed"), &repo);
 }
 
 #[test]
@@ -1010,9 +1032,11 @@ fn keeps_the_fetch_failure_beside_an_open_pull_request() {
 
     let listing = text(&fixture.dry_run().stdout);
 
-    let line = line_for(section(&listing, "Review"), &worktree);
-    assert!(line.contains("fetch failed"), "{listing}");
-    assert!(line.contains("pull request open"), "{listing}");
+    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    assert!(
+        line.ends_with("  fetch failed, pull request #7 open"),
+        "{listing}"
+    );
 }
 
 #[test]
@@ -1024,10 +1048,7 @@ fn leaves_out_a_worktree_with_a_deleted_tracked_file() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1039,10 +1060,7 @@ fn leaves_out_a_worktree_with_a_renamed_tracked_file() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1060,10 +1078,7 @@ fn leaves_out_a_worktree_whose_tracked_folder_became_a_file() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1083,7 +1098,7 @@ fn reports_a_broken_checkout_lists_the_others_and_exits_1() {
 
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
-    assert!(stdout.contains(&worktree.display().to_string()), "{stdout}");
+    assert!(stdout.contains(&fixture.shown(&worktree)), "{stdout}");
     let failed = stdout
         .split("Failed")
         .nth(1)
@@ -1100,10 +1115,7 @@ fn ignores_a_root_that_is_itself_a_checkout() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1143,10 +1155,7 @@ fn leaves_out_a_worktree_whose_tracked_folder_was_deleted() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1159,10 +1168,7 @@ fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
 
     let listing = fixture.listing();
 
-    assert!(
-        listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1175,10 +1181,7 @@ fn ignores_a_root_that_is_a_checkout_with_an_upper_case_git_folder() {
 
     let listing = fixture.listing();
 
-    assert!(
-        !listing.contains(&worktree.display().to_string()),
-        "{listing}"
-    );
+    assert!(!listing.contains(&fixture.shown(&worktree)), "{listing}");
 }
 
 #[test]
@@ -1205,7 +1208,7 @@ fn writes_no_escape_or_carriage_return_to_files() {
         + &fs::read_to_string(&stderr).expect("stderr");
     assert_eq!(status.code(), Some(1), "{written}");
     assert!(
-        written.contains("Remove:") && written.contains("Failed:"),
+        written.starts_with("Remove 1 landed worktree (") && written.contains("\nFailed\n"),
         "{written}"
     );
     assert!(!written.contains(['\x1b', '\r']), "{written:?}");
@@ -1228,6 +1231,193 @@ fn keeps_control_characters_in_paths_with_colour_off() {
 
     let listing = text(&output.stdout);
     let remove = section(&listing, "Remove");
-    line_for(remove, &plain);
-    line_for(remove, &with_delete);
+    line_for(&fixture, remove, &plain);
+    line_for(&fixture, remove, &with_delete);
+}
+
+#[test]
+fn groups_rows_by_repository_with_the_branch_size_and_folder() {
+    let fixture = Fixture::new();
+    let app = fixture.repo("app");
+    let lib = fixture.repo("lib");
+    fixture.idle_worktree(&app, "feature");
+    fixture.idle_worktree(&lib, "fix/size");
+
+    let listing = fixture.listing();
+
+    let heading = listing.lines().next().expect("a heading");
+    assert!(
+        heading.starts_with("Remove 2 landed worktrees (")
+            && heading.ends_with(") and delete 2 branches"),
+        "{listing}"
+    );
+    let rows: Vec<&str> = section(&listing, "Remove").lines().collect();
+    assert_eq!(rows.len(), 6, "{listing}");
+    assert_eq!(rows[0], "  app", "{listing}");
+    assert!(rows[1].starts_with("    feature   "), "{listing}");
+    assert_eq!(rows[2], "      ~/worktrees/feature", "{listing}");
+    assert_eq!(rows[3], "  lib", "{listing}");
+    assert!(rows[4].starts_with("    fix/size  "), "{listing}");
+    assert_eq!(rows[5], "      ~/worktrees/fix/size", "{listing}");
+    assert_eq!(rows[1].len(), rows[4].len(), "sizes align right: {listing}");
+}
+
+#[test]
+fn names_two_repositories_with_the_same_folder_name_by_their_paths() {
+    let fixture = Fixture::new();
+    let mine = fixture.repo("app");
+    let other = fixture.root.join("other");
+    let theirs = other.join("app");
+    init_repo(&theirs);
+    fixture.idle_worktree(&mine, "one");
+    fixture.idle_worktree(&theirs, "two");
+    fixture.write_config(&format!("roots = [{:?}, {other:?}]\n", fixture.projects()));
+
+    let listing = fixture.listing();
+
+    let lines: Vec<&str> = listing.lines().collect();
+    assert!(
+        lines.contains(&format!("  {}", mine.display()).as_str()),
+        "{listing}"
+    );
+    assert!(
+        lines.contains(&format!("  {}", theirs.display()).as_str()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn labels_a_detached_head_and_counts_no_branch_for_it() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktrees().join("detached");
+    run(git(&repo, &["worktree", "add", "-q", "--detach"]).arg(&worktree));
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    let row = line_for(&fixture, section(&listing, "Remove"), &worktree);
+    assert!(row.starts_with("    (detached HEAD)  "), "{listing}");
+    let heading = listing.lines().next().expect("a heading");
+    assert!(
+        heading.starts_with("Remove 1 landed worktree (") && heading.ends_with(')'),
+        "{listing}"
+    );
+}
+
+#[test]
+fn says_a_default_branch_remove_row_keeps_its_branch_and_leaves_it_out_of_the_count() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    run(&mut git(&repo, &["switch", "-q", "-c", "other"]));
+    let on_main = fixture.worktrees().join("main");
+    run(git(&repo, &["worktree", "add", "-q"])
+        .arg(&on_main)
+        .arg("main"));
+    age_worktree(&on_main);
+    fixture.idle_worktree(&repo, "feature");
+
+    let listing = fixture.listing();
+
+    let row = line_for(&fixture, section(&listing, "Remove"), &on_main);
+    assert!(
+        row.starts_with("    main  ") && row.ends_with("  keeps the branch (default branch)"),
+        "{listing}"
+    );
+    let heading = listing.lines().next().expect("a heading");
+    assert!(
+        heading.starts_with("Remove 2 landed worktrees (")
+            && heading.ends_with(") and delete 1 branch"),
+        "{listing}"
+    );
+}
+
+#[test]
+fn lists_stale_records_by_repository_in_the_remove_section() {
+    let fixture = Fixture::new();
+    let app = fixture.repo("app");
+    let lib = fixture.repo("lib");
+    fixture.idle_worktree(&app, "feature");
+    for (repo, name) in [(&app, "gone-app"), (&lib, "gone-lib")] {
+        let gone = fixture.idle_worktree(repo, name);
+        fs::remove_dir_all(&gone).expect("remove worktree folder");
+    }
+
+    let listing = fixture.listing();
+
+    let heading = listing.lines().next().expect("a heading");
+    assert!(
+        heading.starts_with("Remove 1 landed worktree (")
+            && heading.ends_with("), delete 1 branch and prune stale records in 2 repositories"),
+        "{listing}"
+    );
+    assert!(
+        section(&listing, "Remove").ends_with(
+            "  Stale records\n    app\n      ~/worktrees/gone-app\n    lib\n      ~/worktrees/gone-lib\n"
+        ),
+        "{listing}"
+    );
+}
+
+/// What a dry run wrote on stderr, with its lines joined by spaces.
+fn footer(output: &std::process::Output) -> String {
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.lines().all(|line| line.chars().count() <= 80),
+        "{stderr}"
+    );
+    assert!(!text(&output.stdout).contains("Dry run"), "on stdout");
+    stderr.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_dry_run_names_every_part_the_command_would_do() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.idle_worktree(&repo, "landed");
+    let gone = fixture.idle_worktree(&repo, "gone");
+    fs::remove_dir_all(&gone).expect("remove worktree folder");
+    let work = fixture.worktree(&repo, "work");
+    commit(&work, "work.txt");
+    age_worktree(&work);
+
+    let output = fixture.dry_run();
+
+    assert!(text(&output.stderr).starts_with('\n'), "{output:?}");
+    assert_eq!(
+        footer(&output),
+        "Dry run: nothing removed. Run balai clean to remove 1 worktree, \
+prune stale records in 1 repository and review 1."
+    );
+}
+
+#[test]
+fn a_dry_run_names_only_the_parts_that_apply() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.idle_worktree(&repo, "one");
+    fixture.idle_worktree(&repo, "two");
+
+    let output = fixture.dry_run();
+
+    assert_eq!(
+        footer(&output),
+        "Dry run: nothing removed. Run balai clean to remove 2 worktrees."
+    );
+}
+
+#[test]
+fn a_dry_run_with_only_a_review_names_the_review() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let work = fixture.worktree(&repo, "work");
+    commit(&work, "work.txt");
+    age_worktree(&work);
+
+    let output = fixture.dry_run();
+
+    assert_eq!(
+        footer(&output),
+        "Dry run: nothing removed. Run balai clean to review 1."
+    );
 }

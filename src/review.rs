@@ -309,7 +309,7 @@ fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
     let mut card = Card {
         heading,
         folder: display::folder(worktree, home),
-        reason: review.reasons.join(", "),
+        reason: review.reason(),
         last_commit: None,
         ahead: None,
         pull_request: review.pull_request.as_ref().map(pull_request),
@@ -340,11 +340,9 @@ fn short_name(reference: &str) -> &str {
 
 fn pull_request(pull_request: &PullRequest) -> String {
     let PullRequest { state, url, .. } = pull_request;
-    match url.rsplit_once("/pull/") {
-        Some((_, number)) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
-            format!("#{number} {state}, {url}")
-        }
-        _ => format!("{state}, {url}"),
+    match pull_request.number() {
+        Some(number) => format!("#{number} {state}, {url}"),
+        None => format!("{state}, {url}"),
     }
 }
 
@@ -1111,7 +1109,7 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
 
         let shown = &script.shown;
         assert!(
-            shown.contains("  Reason       no commits, has changes\n"),
+            shown.contains("  Reason       no commits, uncommitted changes\n"),
             "{shown}"
         );
         assert!(summary.failures.is_empty(), "{summary}");

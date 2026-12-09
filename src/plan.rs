@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::display::{self, count, join_and, plural};
 use crate::gh::PullRequest;
 use crate::identity::Identity;
+use crate::landed;
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -19,6 +21,15 @@ pub struct Plan {
     pub failures: Vec<Failure>,
     /// Each repository's resolved default branch, protected even when its fetch failed.
     pub default_branches: BTreeMap<PathBuf, String>,
+    pub seen: Seen,
+}
+
+/// What balai looked at, for a plan with nothing to clean.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Seen {
+    pub repositories: usize,
+    /// Linked worktrees, main checkouts left out.
+    pub worktrees: usize,
 }
 
 #[derive(Debug)]
@@ -38,7 +49,7 @@ pub struct Review {
 
 #[derive(Debug)]
 pub struct Skipped {
-    pub path: PathBuf,
+    pub identity: Identity,
     pub reason: String,
 }
 
@@ -54,14 +65,47 @@ pub struct Failure {
     pub error: anyhow::Error,
 }
 
+const CHANGES: &str = "has changes";
+
+impl Review {
+    /// The reasons as the plan and the review card word them.
+    pub fn reason(&self) -> String {
+        let landed = self.reasons == [CHANGES];
+        let worded: Vec<String> = self
+            .reasons
+            .iter()
+            .map(|&reason| match reason {
+                CHANGES if landed => "landed, uncommitted changes".to_owned(),
+                CHANGES => "uncommitted changes".to_owned(),
+                _ => match (
+                    reason.strip_prefix("pull request "),
+                    self.pull_request.as_ref().and_then(PullRequest::number),
+                ) {
+                    (Some(state), Some(number)) => format!("pull request #{number} {state}"),
+                    _ => reason.to_owned(),
+                },
+            })
+            .collect();
+        worded.join(", ")
+    }
+}
+
 impl Plan {
-    /// Each repository with a worktree to remove or review, in plan order.
+    /// Each repository the plan lists, in plan order.
     pub fn repositories(&self) -> Vec<&Path> {
-        let candidates = self.to_remove.iter();
-        let reviewed = self.reviews.iter().map(|review| &review.candidate);
+        let listed = self
+            .to_remove
+            .iter()
+            .map(|candidate| &candidate.identity.repo)
+            .chain(
+                self.reviews
+                    .iter()
+                    .map(|review| &review.candidate.identity.repo),
+            )
+            .chain(self.skipped.iter().map(|skipped| &skipped.identity.repo))
+            .chain(self.records_to_prune.iter().map(|record| &record.repo));
         let mut repositories: Vec<&Path> = Vec::new();
-        for candidate in candidates.chain(reviewed) {
-            let repo = &candidate.identity.repo;
+        for repo in listed {
             if !repositories.contains(&repo.as_path()) {
                 repositories.push(repo);
             }
@@ -78,80 +122,354 @@ impl Plan {
         }
         repositories
     }
-}
 
-impl fmt::Display for Plan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.render(f, Decision::PLAIN)
+    /// Why removing this landed worktree keeps its branch, or `None` when it deletes it.
+    pub fn kept_branch(&self, candidate: &Candidate) -> Option<&'static str> {
+        let identity = &candidate.identity;
+        let branch = identity.display_branch()?;
+        let default_branch = self.default_branches.get(&identity.repo);
+        if landed::is_default_branch(&branch, default_branch.map(String::as_str)) {
+            return Some("default branch");
+        }
+        self.reviews
+            .iter()
+            .map(|review| &review.candidate.identity)
+            .chain(self.skipped.iter().map(|skipped| &skipped.identity))
+            .any(|other| other.repo == identity.repo && other.reference == identity.reference)
+            .then_some("checked out elsewhere")
+    }
+
+    fn branches_to_delete(&self) -> usize {
+        let mut branches: Vec<(&Path, &[u8])> = Vec::new();
+        for candidate in &self.to_remove {
+            let identity = &candidate.identity;
+            if let Some(reference) = identity.reference.as_deref()
+                && self.kept_branch(candidate).is_none()
+                && !branches.contains(&(identity.repo.as_path(), reference))
+            {
+                branches.push((&identity.repo, reference));
+            }
+        }
+        branches.len()
+    }
+
+    /// The Remove heading; the landed question is this heading and a question mark.
+    pub fn remove_heading(&self) -> Option<String> {
+        let mut clauses = Vec::new();
+        if !self.to_remove.is_empty() {
+            let total: Size = self.to_remove.iter().map(|candidate| candidate.size).sum();
+            let worktrees = count(self.to_remove.len(), "landed worktree");
+            clauses.push(format!("remove {worktrees} ({total})"));
+            let branches = self.branches_to_delete();
+            if branches > 0 {
+                clauses.push(format!("delete {}", plural(branches, "branch", "branches")));
+            }
+        }
+        if let Some(prune) = self.prune_clause() {
+            clauses.push(prune);
+        }
+        let heading = join_and(&clauses);
+        let mut letters = heading.chars();
+        let first = letters.next()?;
+        Some(first.to_uppercase().chain(letters).collect())
+    }
+
+    fn prune_clause(&self) -> Option<String> {
+        match self.repositories_with_stale_records().len() {
+            0 => None,
+            n => Some(format!(
+                "prune stale records in {}",
+                plural(n, "repository", "repositories")
+            )),
+        }
+    }
+
+    /// What `balai clean` would do with this plan, or `None` when it would do nothing.
+    fn dry_run_footer(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.to_remove.is_empty() {
+            parts.push(format!(
+                "remove {}",
+                count(self.to_remove.len(), "worktree")
+            ));
+        }
+        parts.extend(self.prune_clause());
+        if !self.reviews.is_empty() {
+            parts.push(format!("review {}", self.reviews.len()));
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Dry run: nothing removed. Run balai clean to {}.",
+            join_and(&parts)
+        ))
     }
 }
 
-impl Render for Plan {
+/// Test messages show the plan's data; balai prints it as a `Listing`.
+#[cfg(test)]
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:#?}")
+    }
+}
+
+/// The plan as balai prints it on stdout.
+pub struct Listing<'a> {
+    pub plan: &'a Plan,
+    pub home: &'a Path,
+    pub roots: &'a [PathBuf],
+    pub idle_days: u32,
+    pub width: usize,
+}
+
+/// The note after a dry run's plan, for stderr; empty when `balai clean` would do nothing.
+pub struct DryRunFooter<'a> {
+    pub plan: &'a Plan,
+    pub width: usize,
+}
+
+const BRANCH_WIDTH_LIMIT: usize = 40;
+const ROW_INDENT: usize = 4;
+const GAP: usize = 2;
+
+struct Row<'a> {
+    identity: &'a Identity,
+    size: Option<Size>,
+    reason: String,
+}
+
+impl Render for Listing<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let plan = self.plan;
         let heading = decision.style(style::HEADING);
-        let failed = decision.style(style::FAIL_HEADING);
-        if self.to_remove.is_empty() && self.reviews.is_empty() {
-            writeln!(f, "No idle worktrees.")?;
-        }
-        if !self.to_remove.is_empty() {
-            writeln!(f, "{heading}Remove:{heading:#}")?;
-            for candidate in &self.to_remove {
-                writeln!(
-                    f,
-                    "  {}  {}",
-                    candidate.identity.path.display(),
-                    candidate.size
-                )?;
-            }
-            let total: Size = self.to_remove.iter().map(|c| c.size).sum();
-            writeln!(f, "Total: {total}")?;
-        }
-        if !self.reviews.is_empty() {
-            if !self.to_remove.is_empty() {
-                writeln!(f)?;
-            }
-            writeln!(f, "{heading}Review:{heading:#}")?;
-            for review in &self.reviews {
-                write!(
-                    f,
-                    "  {}  {}  {}",
-                    review.candidate.identity.path.display(),
-                    review.candidate.size,
-                    review.reasons.join(", ")
-                )?;
-                match &review.pull_request {
-                    Some(pull_request) => writeln!(f, "  {}", pull_request.url)?,
-                    None => writeln!(f)?,
+        let repo_style = decision.style(style::REPO);
+        let mut sections = Sections::default();
+        if let Some(remove) = plan.remove_heading() {
+            sections.start(f)?;
+            writeln!(f, "{heading}{remove}{heading:#}")?;
+            let rows: Vec<Row> = plan
+                .to_remove
+                .iter()
+                .map(|candidate| Row {
+                    identity: &candidate.identity,
+                    size: Some(candidate.size),
+                    reason: plan
+                        .kept_branch(candidate)
+                        .map(|why| format!("keeps the branch ({why})"))
+                        .unwrap_or_default(),
+                })
+                .collect();
+            self.write_rows(f, decision, &rows)?;
+            if !plan.records_to_prune.is_empty() {
+                writeln!(f, "  Stale records")?;
+                for repo in plan.repositories_with_stale_records() {
+                    writeln!(f, "    {repo_style}{}{repo_style:#}", self.repository(repo))?;
+                    for record in plan
+                        .records_to_prune
+                        .iter()
+                        .filter(|record| record.repo == repo)
+                    {
+                        writeln!(f, "      {}", display::folder(&record.path, self.home))?;
+                    }
                 }
             }
         }
-        if !self.skipped.is_empty() {
-            writeln!(f, "\n{heading}Skipped:{heading:#}")?;
-            for skipped in &self.skipped {
-                writeln!(f, "  {}: {}", skipped.path.display(), skipped.reason)?;
-            }
+        if !plan.reviews.is_empty() {
+            sections.start(f)?;
+            let reviews = count(plan.reviews.len(), "worktree");
+            writeln!(f, "{heading}Review {reviews}{heading:#}")?;
+            let rows: Vec<Row> = plan
+                .reviews
+                .iter()
+                .map(|review| Row {
+                    identity: &review.candidate.identity,
+                    size: Some(review.candidate.size),
+                    reason: review.reason(),
+                })
+                .collect();
+            self.write_rows(f, decision, &rows)?;
         }
-        if !self.records_to_prune.is_empty() {
-            writeln!(
-                f,
-                "\n{heading}Worktree records to prune: {}{heading:#}",
-                self.records_to_prune.len()
-            )?;
-            for record in &self.records_to_prune {
-                writeln!(f, "  {}", record.path.display())?;
-            }
+        if !plan.skipped.is_empty() {
+            sections.start(f)?;
+            let skipped = count(plan.skipped.len(), "worktree");
+            writeln!(f, "{heading}Skipped {skipped}{heading:#}")?;
+            let rows: Vec<Row> = plan
+                .skipped
+                .iter()
+                .map(|skipped| Row {
+                    identity: &skipped.identity,
+                    size: None,
+                    reason: skipped.reason.clone(),
+                })
+                .collect();
+            self.write_rows(f, decision, &rows)?;
         }
-        if !self.skipped_checks.is_empty() {
-            writeln!(f, "\n{heading}Skipped checks:{heading:#}")?;
-            for check in &self.skipped_checks {
+        if !sections.started {
+            sections.start(f)?;
+            self.write_nothing_to_clean(f)?;
+        }
+        if !plan.skipped_checks.is_empty() {
+            sections.start(f)?;
+            writeln!(f, "{heading}Skipped checks{heading:#}")?;
+            for check in &plan.skipped_checks {
                 writeln!(f, "  {check}")?;
             }
         }
-        if !self.failures.is_empty() {
-            writeln!(f, "\n{failed}Failed:{failed:#}")?;
-            for failure in &self.failures {
+        if !plan.failures.is_empty() {
+            sections.start(f)?;
+            let failed = decision.style(style::FAIL_HEADING);
+            writeln!(f, "{failed}Failed{failed:#}")?;
+            for failure in &plan.failures {
                 writeln!(f, "  {}: {:#}", failure.path.display(), failure.error)?;
             }
+        }
+        Ok(())
+    }
+}
+
+/// Writes the blank line between sections.
+#[derive(Default)]
+struct Sections {
+    started: bool,
+}
+
+impl Sections {
+    fn start(&mut self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.started {
+            writeln!(f)?;
+        }
+        self.started = true;
+        Ok(())
+    }
+}
+
+impl Listing<'_> {
+    fn repository(&self, repo: &Path) -> String {
+        display::repository(repo, &self.plan.repositories(), self.home)
+    }
+
+    /// Rows under their repository lines, with columns sized for the whole section.
+    fn write_rows(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        decision: Decision,
+        rows: &[Row],
+    ) -> fmt::Result {
+        let repo_style = decision.style(style::REPO);
+        let branches: Vec<String> = rows
+            .iter()
+            .map(|row| display::branch(row.identity.display_branch().as_deref()).to_owned())
+            .collect();
+        let sizes: Vec<Option<String>> = rows
+            .iter()
+            .map(|row| row.size.map(|size| size.to_string()))
+            .collect();
+        let columns = Columns {
+            branch: branches
+                .iter()
+                .map(|branch| branch.chars().count())
+                .max()
+                .unwrap_or(0)
+                .min(BRANCH_WIDTH_LIMIT),
+            size: sizes
+                .iter()
+                .flatten()
+                .map(|size| size.chars().count())
+                .max(),
+            width: self.width,
+        };
+        let mut repositories: Vec<&Path> = Vec::new();
+        for row in rows {
+            if !repositories.contains(&row.identity.repo.as_path()) {
+                repositories.push(&row.identity.repo);
+            }
+        }
+        for repo in repositories {
+            writeln!(f, "  {repo_style}{}{repo_style:#}", self.repository(repo))?;
+            for (index, row) in rows.iter().enumerate() {
+                if row.identity.repo != repo {
+                    continue;
+                }
+                for line in columns.lines(&branches[index], sizes[index].as_deref(), &row.reason) {
+                    writeln!(f, "{line}")?;
+                }
+                writeln!(
+                    f,
+                    "      {}",
+                    display::folder(&row.identity.path, self.home)
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_nothing_to_clean(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seen = self.plan.seen;
+        let roots: Vec<String> = self
+            .roots
+            .iter()
+            .map(|root| display::folder(root, self.home))
+            .collect();
+        writeln!(
+            f,
+            "Nothing to clean. {} in {} under {},",
+            count(seen.worktrees, "worktree"),
+            plural(seen.repositories, "repository", "repositories"),
+            join_and(&roots)
+        )?;
+        let idle = count(usize::try_from(self.idle_days).unwrap_or(usize::MAX), "day");
+        writeln!(f, "none idle for {idle}.")
+    }
+}
+
+/// The widths of a section's branch and size columns, and the width reasons wrap at.
+struct Columns {
+    branch: usize,
+    size: Option<usize>,
+    width: usize,
+}
+
+impl Columns {
+    fn lines(&self, branch: &str, size: Option<&str>, reason: &str) -> Vec<String> {
+        let size_column = ROW_INDENT + self.branch + GAP;
+        let reason_column = size_column + self.size.map_or(0, |width| width + GAP);
+        let mut lines = Vec::new();
+        let mut line = if branch.chars().count() > self.branch {
+            lines.push(format!("{:ROW_INDENT$}{branch}", ""));
+            " ".repeat(size_column)
+        } else {
+            format!(
+                "{:ROW_INDENT$}{branch:<width$}",
+                "",
+                width = self.branch + GAP
+            )
+        };
+        if let (Some(size), Some(width)) = (size, self.size) {
+            line.push_str(&format!("{size:>width$}{:GAP$}", ""));
+        }
+        let mut reason_lines =
+            display::wrap(reason, self.width.saturating_sub(reason_column)).into_iter();
+        line.push_str(&reason_lines.next().unwrap_or_default());
+        lines.push(line);
+        lines.extend(reason_lines.map(|text| format!("{:reason_column$}{text}", "")));
+        lines.retain(|line| !line.trim().is_empty());
+        for line in &mut lines {
+            line.truncate(line.trim_end().len());
+        }
+        lines
+    }
+}
+
+impl Render for DryRunFooter<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
+        let Some(footer) = self.plan.dry_run_footer() else {
+            return Ok(());
+        };
+        writeln!(f)?;
+        for line in display::wrap(&footer, self.width) {
+            writeln!(f, "{line}")?;
         }
         Ok(())
     }
@@ -161,112 +479,588 @@ impl Render for Plan {
 mod tests {
     use super::*;
     use crate::gh::State;
-    use crate::test_support::{assert_snapshot, sgr_codes, strip, styled};
+    use crate::screen::Styled;
+    use crate::test_support::{STYLED, assert_snapshot, sgr_codes, strip};
 
-    fn candidate(path: &str, bytes: u64) -> Candidate {
-        Candidate {
-            identity: Identity {
-                path: PathBuf::from(path),
-                repo: PathBuf::from("/Users/dev/projects/app"),
-                head: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
-                reference: Some(b"refs/heads/feature".to_vec()),
-            },
-            size: Size {
-                bytes,
-                is_lower_bound: false,
-            },
+    const HOME: &str = "/Users/dev";
+
+    fn identity(repo: &str, branch: Option<&str>, path: &str) -> Identity {
+        Identity {
+            path: PathBuf::from(path),
+            repo: PathBuf::from(format!("/Users/dev/projects/{repo}")),
+            head: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            reference: branch.map(|branch| format!("refs/heads/{branch}").into_bytes()),
         }
     }
 
-    fn every_section() -> Plan {
+    fn size(bytes: u64) -> Size {
+        Size {
+            bytes,
+            is_lower_bound: false,
+        }
+    }
+
+    fn landed(repo: &str, branch: &str, path: &str, bytes: u64) -> Candidate {
+        Candidate {
+            identity: identity(repo, Some(branch), path),
+            size: size(bytes),
+        }
+    }
+
+    fn review(
+        repo: &str,
+        branch: Option<&str>,
+        path: &str,
+        bytes: u64,
+        reasons: &[&'static str],
+        pull_request: Option<(State, u32)>,
+    ) -> Review {
+        Review {
+            candidate: Candidate {
+                identity: identity(repo, branch, path),
+                size: size(bytes),
+            },
+            reasons: reasons.to_vec(),
+            pull_request: pull_request.map(|(state, number)| PullRequest {
+                state,
+                head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                url: format!("https://github.com/acme/{repo}/pull/{number}"),
+            }),
+            default_branch: Some("refs/remotes/origin/main".to_owned()),
+            github_repository: Some(format!("acme/{repo}")),
+        }
+    }
+
+    fn landed_rows() -> Vec<Candidate> {
+        vec![
+            landed(
+                "balai",
+                "feat/deliver-mvp-milestone-issues",
+                "/Users/dev/worktrees/balai/t3-9d360a56-fe4ff326ff0aa0e8",
+                2_200_000,
+            ),
+            landed(
+                "infra",
+                "feat/alerts-v2",
+                "/Users/dev/worktrees/infra/t3-5a6b7c8d-1e2f3a4b5c6d7e8f",
+                401_400,
+            ),
+            landed(
+                "infra",
+                "chore/bump-terraform-1.9",
+                "/Users/dev/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01",
+                319_500,
+            ),
+            landed(
+                "webapp",
+                "fix/login-redirect",
+                "/Users/dev/.cursor/worktrees/webapp/k3f9x",
+                42_000_000,
+            ),
+        ]
+    }
+
+    /// The UX-4 rich fixture of SPEC section 10: three repositories, ten worktrees.
+    fn rich() -> Plan {
         Plan {
-            to_remove: vec![
-                candidate("/Users/dev/worktrees/app/landed", 12_300_000),
-                candidate("/Users/dev/worktrees/app/merged", 840),
-            ],
+            to_remove: landed_rows(),
             reviews: vec![
-                Review {
-                    candidate: candidate("/Users/dev/worktrees/app/open", 4_500),
-                    reasons: vec!["pull request is open", "has uncommitted changes"],
-                    pull_request: Some(PullRequest {
-                        state: State::Open,
-                        head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
-                        url: "https://github.com/acme/app/pull/7".to_owned(),
-                    }),
-                    default_branch: Some("main".to_owned()),
-                    github_repository: Some("acme/app".to_owned()),
-                },
-                Review {
-                    candidate: candidate("/Users/dev/worktrees/app/local", 2_000_000_000),
-                    reasons: vec!["not in the default branch"],
-                    pull_request: None,
-                    default_branch: Some("main".to_owned()),
-                    github_repository: None,
-                },
+                review(
+                    "balai",
+                    Some("feat/start-balai-cli"),
+                    "/Users/dev/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35",
+                    1_900_000,
+                    &["has changes"],
+                    None,
+                ),
+                review(
+                    "balai",
+                    Some("fix/size-lower-bound"),
+                    "/Users/dev/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54",
+                    2_000_000,
+                    &["pull request open"],
+                    Some((State::Open, 67)),
+                ),
+                review(
+                    "infra",
+                    Some("spike/eks-karpenter"),
+                    "/Users/dev/worktrees/infra/t3-0f4e5d6c-2a1b9e8d7c6f5a43",
+                    475_100,
+                    &["pull request closed without merging"],
+                    Some((State::Closed, 74)),
+                ),
+                review(
+                    "webapp",
+                    None,
+                    "/Users/dev/.codex/worktrees/8c1e/webapp",
+                    40_000_000,
+                    &["not in the default branch"],
+                    None,
+                ),
+                review(
+                    "webapp",
+                    Some("oscar/checkout-v2"),
+                    "/Users/dev/conductor/workspaces/webapp/lisbon",
+                    39_400_000,
+                    &["pull request open", "has changes"],
+                    Some((State::Open, 64)),
+                ),
             ],
             skipped: vec![Skipped {
-                path: PathBuf::from("/Users/dev/worktrees/app/locked"),
-                reason: "locked, folder missing".to_owned(),
+                identity: identity(
+                    "balai",
+                    Some("chore/inquire-switch"),
+                    "/Users/dev/worktrees/balai/t3-c0ffee12-88aa7d3e5f19b260",
+                ),
+                reason: "locked (t3code session)".to_owned(),
             }],
-            records_to_prune: vec![StaleRecord {
-                repo: PathBuf::from("/Users/dev/projects/app"),
-                path: PathBuf::from("/Users/dev/worktrees/app/gone"),
-            }],
-            skipped_checks: vec!["gh isn't installed: 1 worktree affected".to_owned()],
+            ..Plan::default()
+        }
+    }
+
+    /// Screen 25: a failed fetch, a wrapped reason, and the Failed section.
+    fn failed_fetch() -> Plan {
+        Plan {
+            to_remove: vec![landed(
+                "webapp",
+                "fix/login-redirect",
+                "/Users/dev/.cursor/worktrees/webapp/k3f9x",
+                42_000_000,
+            )],
+            reviews: vec![
+                review(
+                    "infra",
+                    Some("feat/alerts-v2"),
+                    "/Users/dev/worktrees/infra/t3-5a6b7c8d-1e2f3a4b5c6d7e8f",
+                    401_400,
+                    &["fetch failed"],
+                    None,
+                ),
+                review(
+                    "infra",
+                    Some("spike/eks-karpenter"),
+                    "/Users/dev/worktrees/infra/t3-0f4e5d6c-2a1b9e8d7c6f5a43",
+                    475_100,
+                    &["fetch failed", "pull request closed without merging"],
+                    Some((State::Closed, 74)),
+                ),
+            ],
             failures: vec![Failure {
-                path: PathBuf::from("/Users/dev/projects/broken"),
-                error: anyhow::anyhow!("not a git repository").context("git worktree list failed"),
+                path: PathBuf::from("/Users/dev/projects/infra"),
+                error: anyhow::anyhow!("fatal: Could not read from remote repository.")
+                    .context("can't fetch main from origin"),
             }],
-            default_branches: BTreeMap::new(),
+            ..Plan::default()
+        }
+    }
+
+    fn listing(plan: &Plan, decision: Decision) -> String {
+        let roots = [PathBuf::from("/Users/dev/projects")];
+        let listing = Listing {
+            plan,
+            home: Path::new(HOME),
+            roots: &roots,
+            idle_days: 3,
+            width: 80,
+        };
+        Styled::new(&listing, decision).to_string()
+    }
+
+    fn plain(plan: &Plan) -> String {
+        listing(plan, Decision::PLAIN)
+    }
+
+    fn footer(plan: &Plan) -> String {
+        let footer = DryRunFooter { plan, width: 80 };
+        Styled::new(&footer, Decision::PLAIN).to_string()
+    }
+
+    /// Asserts the rendering matches its snapshot, keeps every word when styled, and fits 80
+    /// columns except for folder lines and the Failed section, whose layout P3-22 sets.
+    fn assert_screen(name: &str, plan: &Plan, screen: &str) {
+        assert_snapshot(name, screen);
+        assert_eq!(strip(&listing(plan, STYLED)), plain(plan));
+        for line in screen.lines().take_while(|line| *line != "Failed") {
+            let is_folder = line.starts_with("      ~/") || line.starts_with("      /");
+            assert!(
+                is_folder || line.chars().count() <= 80,
+                "{name}: {line:?} passes 80 columns"
+            );
         }
     }
 
     #[test]
-    fn every_section_renders_as_the_plain_snapshot() {
-        assert_snapshot("plan-every-section.txt", &every_section().to_string());
+    fn renders_screen_10_the_dry_run_with_its_footer() {
+        let plan = rich();
+
+        assert_screen(
+            "plan-10-dry-run.txt",
+            &plan,
+            &(plain(&plan) + &footer(&plan)),
+        );
     }
 
     #[test]
-    fn styles_never_change_a_word() {
-        let plan = every_section();
+    fn renders_screen_11_whose_question_is_the_remove_heading() {
+        let plan = rich();
+        let heading = plan.remove_heading().unwrap();
 
-        assert_eq!(strip(&styled(&plan)), plan.to_string());
+        assert_eq!(
+            heading,
+            "Remove 4 landed worktrees (44.9 MB) and delete 4 branches"
+        );
+        assert_screen(
+            "plan-11-landed-question.txt",
+            &plan,
+            &format!("{}\n? {heading}? (y/N) \n", plain(&plan)),
+        );
     }
 
     #[test]
-    fn headings_are_bold_and_the_failed_heading_bold_red() {
-        let styled = styled(&every_section());
+    fn renders_screen_23_what_balai_looked_at_when_nothing_is_idle() {
+        let plan = Plan {
+            seen: Seen {
+                repositories: 3,
+                worktrees: 14,
+            },
+            ..Plan::default()
+        };
 
-        for heading in [
-            "Remove:",
-            "Review:",
-            "Skipped:",
-            "Worktree records to prune: 1",
-            "Skipped checks:",
+        assert_screen("plan-23-empty.txt", &plan, &plain(&plan));
+        assert_eq!(footer(&plan), "");
+    }
+
+    #[test]
+    fn renders_the_plan_part_of_screen_24() {
+        let mut plan = rich();
+        plan.to_remove.clear();
+        plan.skipped.clear();
+        plan.reviews.drain(..3);
+        plan.skipped_checks = vec![
+            "pull request check: gh isn't logged in (2 worktrees)".to_owned(),
+            "pull request check: branch name isn't valid UTF-8 (1 worktree)".to_owned(),
+            "project root not found: /Users/dev/code".to_owned(),
+        ];
+
+        assert_screen("plan-24-skipped-checks.txt", &plan, &plain(&plan));
+    }
+
+    #[test]
+    fn renders_the_plan_part_of_screen_25_with_a_wrapped_reason() {
+        let plan = failed_fetch();
+
+        assert_screen(
+            "plan-25-failed-fetch.txt",
+            &plan,
+            &(plain(&plan) + &footer(&plan)),
+        );
+    }
+
+    #[test]
+    fn renders_screen_32_the_same_lines_when_piped() {
+        let plan = rich();
+
+        assert_screen("plan-32-piped.txt", &plan, &plain(&plan));
+    }
+
+    #[test]
+    fn headings_and_repositories_are_bold_and_the_failed_heading_bold_red() {
+        let mut plan = rich();
+        plan.failures = failed_fetch().failures;
+        let styled = listing(&plan, STYLED);
+
+        for bold in [
+            "Remove 4 landed worktrees (44.9 MB) and delete 4 branches\x1b[0m\n",
+            "Review 5 worktrees\x1b[0m\n",
+            "Skipped 1 worktree\x1b[0m\n",
+            "  \x1b[1mbalai\x1b[0m\n",
         ] {
-            let bold = format!("\x1b[1m{heading}\x1b[0m\n");
-            assert!(styled.contains(&bold), "{heading} not bold in {styled:?}");
+            assert!(styled.contains(bold), "{bold:?} not bold in {styled:?}");
         }
         assert!(
-            styled.contains("\n\x1b[1m\x1b[31mFailed:\x1b[0m\n"),
+            styled.contains("\n\x1b[1m\x1b[31mFailed\x1b[0m\n"),
             "{styled:?}"
         );
-    }
-
-    #[test]
-    fn red_appears_only_with_bold_on_the_failed_heading() {
-        let styled = styled(&every_section());
-
-        let five_bold_headings = ["1", "0"].repeat(5);
-        let failed_heading = ["1", "31", "0"];
+        let bold_spans = 3 + 3 + 3 + 1;
         assert_eq!(
             sgr_codes(&styled),
-            [&five_bold_headings[..], &failed_heading].concat()
+            [&["1", "0"].repeat(bold_spans)[..], &["1", "31", "0"]].concat()
         );
     }
 
     #[test]
-    fn an_empty_plan_says_there_are_no_idle_worktrees() {
-        assert_snapshot("plan-empty.txt", &Plan::default().to_string());
+    fn a_branch_over_40_characters_prints_alone_and_the_columns_stay() {
+        let long = "feature/a-branch-name-that-is-longer-than-forty";
+        let plan = Plan {
+            to_remove: vec![
+                landed("app", long, "/Users/dev/worktrees/app/long", 2_200_000),
+                landed("app", "short", "/Users/dev/worktrees/app/short", 401_400),
+            ],
+            ..Plan::default()
+        };
+
+        let rows: Vec<String> = plain(&plan).lines().skip(2).map(str::to_owned).collect();
+
+        let spaces = " ".repeat(4 + 40 + 2);
+        assert_eq!(
+            rows,
+            [
+                format!("    {long}"),
+                format!("{spaces}  2.2 MB"),
+                "      ~/worktrees/app/long".to_owned(),
+                format!("    {:<42}401.4 kB", "short"),
+                "      ~/worktrees/app/short".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reason_wraps_at_the_width_onto_the_reason_column() {
+        let plan = failed_fetch();
+
+        let lines: Vec<String> = plain(&plan).lines().map(str::to_owned).collect();
+
+        let row = lines
+            .iter()
+            .position(|line| line.contains("spike"))
+            .unwrap();
+        assert_eq!(
+            lines[row],
+            "    spike/eks-karpenter  475.1 kB  fetch failed, pull request #74 closed without"
+        );
+        assert_eq!(lines[row + 1], format!("{:35}merging", ""));
+    }
+
+    #[test]
+    fn a_remove_row_on_the_default_branch_keeps_it_and_the_heading_leaves_it_out() {
+        let mut plan = Plan {
+            to_remove: vec![
+                landed("app", "trunk", "/Users/dev/worktrees/app/trunk", 2_200_000),
+                landed(
+                    "app",
+                    "feature",
+                    "/Users/dev/worktrees/app/feature",
+                    401_400,
+                ),
+            ],
+            ..Plan::default()
+        };
+        plan.default_branches.insert(
+            PathBuf::from("/Users/dev/projects/app"),
+            "refs/remotes/origin/trunk".to_owned(),
+        );
+
+        let shown = plain(&plan);
+
+        assert!(
+            shown.starts_with("Remove 2 landed worktrees (2.6 MB) and delete 1 branch\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("\n    trunk      2.2 MB  keeps the branch (default branch)\n"),
+            "{shown}"
+        );
+        assert!(shown.contains("\n    feature  401.4 kB\n"), "{shown}");
+    }
+
+    #[test]
+    fn a_remove_row_whose_branch_a_review_has_checked_out_keeps_it() {
+        let plan = Plan {
+            to_remove: vec![landed("app", "shared", "/Users/dev/worktrees/app/one", 840)],
+            reviews: vec![review(
+                "app",
+                Some("shared"),
+                "/Users/dev/worktrees/app/two",
+                840,
+                &["has changes"],
+                None,
+            )],
+            ..Plan::default()
+        };
+
+        let shown = plain(&plan);
+
+        assert!(
+            shown.starts_with("Remove 1 landed worktree (840 B)\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("\n    shared  840 B  keeps the branch (checked out elsewhere)\n"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn two_remove_rows_on_one_branch_delete_it_once() {
+        let plan = Plan {
+            to_remove: vec![
+                landed("app", "shared", "/Users/dev/worktrees/app/one", 840),
+                landed("app", "shared", "/Users/dev/worktrees/app/two", 840),
+            ],
+            ..Plan::default()
+        };
+
+        assert_eq!(
+            plan.remove_heading().unwrap(),
+            "Remove 2 landed worktrees (1.7 kB) and delete 1 branch"
+        );
+    }
+
+    fn stale(repo: &str, name: &str) -> StaleRecord {
+        StaleRecord {
+            repo: PathBuf::from(format!("/Users/dev/projects/{repo}")),
+            path: PathBuf::from(format!("/Users/dev/worktrees/{repo}/{name}")),
+        }
+    }
+
+    #[test]
+    fn stale_records_join_the_heading_by_repository_count_and_list_under_remove() {
+        let mut plan = Plan {
+            to_remove: landed_rows(),
+            records_to_prune: vec![
+                stale("balai", "t3-0a1b2c3d-gone"),
+                stale("infra", "t3-4d5e6f70-gone"),
+                stale("balai", "t3-99999999-gone"),
+            ],
+            ..Plan::default()
+        };
+
+        let shown = plain(&plan);
+
+        assert!(
+            shown.starts_with(
+                "Remove 4 landed worktrees (44.9 MB), delete 4 branches and prune stale \
+records in 2 repositories\n"
+            ),
+            "{shown}"
+        );
+        assert!(
+            shown.ends_with(
+                "  Stale records\n    balai\n      ~/worktrees/balai/t3-0a1b2c3d-gone\n      \
+~/worktrees/balai/t3-99999999-gone\n    infra\n      ~/worktrees/infra/t3-4d5e6f70-gone\n"
+            ),
+            "{shown}"
+        );
+
+        plan.to_remove.truncate(1);
+        plan.to_remove[0].identity.reference = None;
+        assert_eq!(
+            plan.remove_heading().unwrap(),
+            "Remove 1 landed worktree (2.2 MB) and prune stale records in 2 repositories"
+        );
+
+        plan.to_remove.clear();
+        plan.records_to_prune.truncate(1);
+        assert_eq!(
+            plan.remove_heading().unwrap(),
+            "Prune stale records in 1 repository"
+        );
+        assert!(plain(&plan).starts_with("Prune stale records in 1 repository\n  Stale records\n"));
+    }
+
+    #[test]
+    fn names_a_review_by_its_landing_its_changes_and_its_pull_request_number() {
+        let worded = |reasons: &[&'static str], pull_request| {
+            review("app", Some("b"), "/w", 1, reasons, pull_request).reason()
+        };
+
+        assert_eq!(
+            worded(&["has changes"], None),
+            "landed, uncommitted changes"
+        );
+        assert_eq!(
+            worded(&["has changes"], Some((State::Merged, 9))),
+            "landed, uncommitted changes"
+        );
+        assert_eq!(
+            worded(&["not in the default branch", "has changes"], None),
+            "not in the default branch, uncommitted changes"
+        );
+        assert_eq!(
+            worded(
+                &["pull request open", "has changes"],
+                Some((State::Open, 64))
+            ),
+            "pull request #64 open, uncommitted changes"
+        );
+        assert_eq!(
+            worded(
+                &["pull request closed without merging"],
+                Some((State::Closed, 74))
+            ),
+            "pull request #74 closed without merging"
+        );
+    }
+
+    #[test]
+    fn the_footer_names_each_part_that_applies() {
+        let mut plan = rich();
+        plan.records_to_prune = vec![stale("balai", "gone")];
+
+        assert_eq!(
+            footer(&plan),
+            "\nDry run: nothing removed. Run balai clean to remove 4 worktrees, prune stale\n\
+records in 1 repository and review 5.\n"
+        );
+
+        plan.records_to_prune.clear();
+        plan.reviews.truncate(1);
+        assert_eq!(
+            footer(&plan),
+            "\nDry run: nothing removed. Run balai clean to remove 4 worktrees and review 1.\n"
+        );
+
+        plan.to_remove.truncate(1);
+        plan.reviews.clear();
+        assert_eq!(
+            footer(&plan),
+            "\nDry run: nothing removed. Run balai clean to remove 1 worktree.\n"
+        );
+
+        plan.to_remove.clear();
+        assert_eq!(footer(&plan), "");
+    }
+
+    #[test]
+    fn the_empty_state_names_each_root_and_singular_counts() {
+        let plan = Plan {
+            seen: Seen {
+                repositories: 1,
+                worktrees: 1,
+            },
+            ..Plan::default()
+        };
+        let roots = [
+            PathBuf::from("/Users/dev/projects"),
+            PathBuf::from("/Volumes/work"),
+        ];
+        let listing = Listing {
+            plan: &plan,
+            home: Path::new(HOME),
+            roots: &roots,
+            idle_days: 1,
+            width: 80,
+        };
+
+        assert_eq!(
+            Styled::new(&listing, Decision::PLAIN).to_string(),
+            "Nothing to clean. 1 worktree in 1 repository under ~/projects and /Volumes/work,\n\
+none idle for 1 day.\n"
+        );
+    }
+
+    #[test]
+    fn names_two_repositories_with_one_folder_name_by_their_paths() {
+        let mut work = landed("app", "two", "/Users/dev/worktrees/two", 840);
+        work.identity.repo = PathBuf::from("/Users/dev/work/app");
+        let plan = Plan {
+            to_remove: vec![landed("app", "one", "/Users/dev/worktrees/one", 840), work],
+            ..Plan::default()
+        };
+
+        let shown = plain(&plan);
+
+        assert!(shown.contains("\n  ~/projects/app\n"), "{shown}");
+        assert!(shown.contains("\n  ~/work/app\n"), "{shown}");
     }
 }

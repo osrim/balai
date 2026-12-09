@@ -1,0 +1,2 @@
+Nothing to clean. 14 worktrees in 3 repositories under ~/projects,
+none idle for 3 days.
