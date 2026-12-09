@@ -484,6 +484,7 @@ mod tests {
     use std::fs;
 
     use crate::gh::State;
+    use crate::progress::{Phase, Progress};
     use crate::screen::Styled;
     use crate::test_support::{
         Fixture, Launched, Reply, STYLED, SUBMODULE, Script, assert_snapshot, commit, git,
@@ -1242,6 +1243,18 @@ uncommitted file. The branch is kept.\n"
 
         fn report(&mut self, value: &dyn Render) {
             self.script.report(value);
+        }
+
+        fn records_to_terminal(&self) -> bool {
+            self.script.records_to_terminal()
+        }
+
+        fn start_progress(&mut self, phase: Phase) {
+            self.script.start_progress(phase);
+        }
+
+        fn progress(&self) -> &dyn Progress {
+            self.script.progress()
         }
 
         fn confirm(&mut self, question: &str) -> Result<bool> {

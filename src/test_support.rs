@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, bail};
@@ -13,7 +14,7 @@ use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
 use crate::landed::{Lookup, PullRequests};
 use crate::plan::Plan;
-use crate::progress::{Progress, Silent};
+use crate::progress::{self, Phase, Progress, Silent};
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
 use crate::screen::{Render, Styled};
 use crate::term::Decision;
@@ -46,6 +47,42 @@ pub struct Script {
     pub offered: Vec<Vec<Choice>>,
     pub shown: String,
     pub reported: String,
+    /// Whether the record of the run goes to a terminal.
+    pub on_terminal: bool,
+    /// Each progress event and each reported text, in order.
+    pub events: Recorder,
+}
+
+/// Records each progress event as text, phases with their items.
+#[derive(Default)]
+pub struct Recorder(Mutex<Vec<String>>);
+
+impl Recorder {
+    pub fn record(&self, event: String) {
+        self.0.lock().unwrap().push(event);
+    }
+
+    pub fn events(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Progress for Recorder {
+    fn phase(&self, phase: Phase) {
+        self.record(match phase {
+            Phase::Discovery { roots } => format!("discovery {roots:?}"),
+            Phase::Counted { activity, items } => format!("{activity} {items:?}"),
+            Phase::Removal { items } => format!("{} {items:?}", progress::REMOVING),
+        });
+    }
+
+    fn started(&self, item: usize) {
+        self.record(format!("started {item}"));
+    }
+
+    fn finished(&self, item: usize) {
+        self.record(format!("finished {item}"));
+    }
 }
 
 impl Script {
@@ -68,8 +105,21 @@ impl Prompt for Script {
     }
 
     fn report(&mut self, value: &dyn Render) {
-        self.reported
-            .push_str(&Styled::new(value, Decision::PLAIN).to_string());
+        let text = Styled::new(value, Decision::PLAIN).to_string();
+        self.reported.push_str(&text);
+        self.events.record(text);
+    }
+
+    fn records_to_terminal(&self) -> bool {
+        self.on_terminal
+    }
+
+    fn start_progress(&mut self, phase: Phase) {
+        self.events.phase(phase);
+    }
+
+    fn progress(&self) -> &dyn Progress {
+        &self.events
     }
 
     fn confirm(&mut self, question: &str) -> Result<bool> {

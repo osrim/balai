@@ -183,6 +183,25 @@ exec \"{real}\" \"$@\"\n",
         log
     }
 
+    /// Makes each `git worktree remove` write `marker` to the terminal, then wait `delay` seconds.
+    pub fn delay_git_worktree_remove(&self, marker: &str, delay: &str) {
+        let git = self.root.join("bin/git");
+        fs::remove_file(&git).expect("remove the git link before writing over it");
+        self.write_script(
+            "git",
+            &format!(
+                "case \" $* \" in\n\
+  *' worktree remove '*)\n\
+    printf '%s' '{marker}' > /dev/tty\n\
+    \"{sleep}\" {delay} || exit 1 ;;\n\
+esac\n\
+exec \"{real}\" \"$@\"\n",
+                real = installed("git").display(),
+                sleep = installed("sleep").display(),
+            ),
+        );
+    }
+
     /// Logs the start and end of each gh call; gh is logged in and finds no pull request.
     pub fn trace_gh(&self) -> PathBuf {
         let log = self.root.join("gh-calls.log");

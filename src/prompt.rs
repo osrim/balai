@@ -3,13 +3,21 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::progress::{Phase, Progress};
 use crate::screen::Render;
 
 pub trait Prompt {
     /// Writes part of the conversation, such as a review card, next to the questions.
     fn show(&mut self, value: &dyn Render);
-    /// Writes a line to the record of the run, such as what was deleted.
+    /// Writes a line to the record of the run, such as what was deleted, above any live line.
     fn report(&mut self, value: &dyn Render);
+    /// Whether the record of the run goes to a terminal, which gets one outcome line per removal
+    /// instead of a line before each.
+    fn records_to_terminal(&self) -> bool;
+    /// Names the work under way on the live line, when there is one, until the next question.
+    fn start_progress(&mut self, phase: Phase);
+    /// Where the work under way reports its items.
+    fn progress(&self) -> &dyn Progress;
     fn confirm(&mut self, question: &str) -> Result<bool>;
     fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice>;
 }

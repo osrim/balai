@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
@@ -298,13 +299,31 @@ fn remove_worktree(planned: &Identity, home: &Path, confirmed: Option<&Losses>) 
 
 fn ensure_unchanged_since_plan(worktree: &Path, planned: &Identity) -> Result<()> {
     match planned.change_at(worktree)? {
-        Some(Change::Head) => bail!("HEAD moved since the plan, so balai kept this worktree"),
-        Some(Change::Branch) => {
-            bail!("the checked-out branch changed since the plan, so balai kept this worktree")
-        }
+        Some(change) => Err(ChangedSincePlan(change).into()),
         None => Ok(()),
     }
 }
+
+/// The checkout no longer matches the plan, so the removal stopped before git ran.
+#[derive(Debug)]
+pub struct ChangedSincePlan(pub Change);
+
+impl ChangedSincePlan {
+    pub fn reason(&self) -> &'static str {
+        match self.0 {
+            Change::Head => "HEAD moved since the plan",
+            Change::Branch => "the checked-out branch changed since the plan",
+        }
+    }
+}
+
+impl fmt::Display for ChangedSincePlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}, so balai kept this worktree", self.reason())
+    }
+}
+
+impl std::error::Error for ChangedSincePlan {}
 
 fn delete_landed_branch(planned: &Identity, default_branch: Option<&str>) -> Result<()> {
     if let Some(branch) = planned.lossy_branch()
@@ -527,6 +546,38 @@ mod tests {
         assert!(error.contains("branch changed"), "{error}");
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
+    }
+
+    /// The error of a landed removal after `change` ran on the planned worktree.
+    fn kept_after(change: impl FnOnce(&Path)) -> anyhow::Error {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let identity = planned(&fixture, &worktree);
+        change(&worktree);
+        match remove(&identity, LANDED, &fixture.home) {
+            Outcome::Kept(error) => error,
+            outcome => panic!("{outcome:?}"),
+        }
+    }
+
+    #[test]
+    fn a_checkout_changed_since_the_plan_gives_its_reason_apart_from_the_kept_clause() {
+        let moved = kept_after(|worktree| commit(worktree, "work.txt", "work"));
+        let switched = kept_after(|worktree| {
+            git(worktree, &["switch", "-q", "-c", "other"]);
+        });
+
+        for (error, reason) in [
+            (moved, "HEAD moved since the plan"),
+            (switched, "the checked-out branch changed since the plan"),
+        ] {
+            let changed = error.downcast_ref::<ChangedSincePlan>();
+            assert_eq!(changed.map(ChangedSincePlan::reason), Some(reason));
+            assert_eq!(
+                format!("{error:#}"),
+                format!("{reason}, so balai kept this worktree")
+            );
+        }
     }
 
     #[test]
