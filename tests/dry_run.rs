@@ -1017,10 +1017,8 @@ fn fails_the_worktrees_of_a_gh_call_that_prints_a_merged_pull_request_and_exits_
     assert_eq!(output.status.code(), Some(1), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
     let entry = failed_worktree(&fixture, &listing, &worktree);
-    assert!(
-        entry[0].ends_with(" feature: gh failed: gh: Something went wrong"),
-        "{listing}"
-    );
+    assert!(entry[0].ends_with(" feature: gh failed"), "{listing}");
+    assert_eq!(entry[2], "    gh: Something went wrong", "{listing}");
 }
 
 #[test]
