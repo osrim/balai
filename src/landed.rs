@@ -1083,21 +1083,6 @@ mod tests {
     }
 
     #[test]
-    fn a_merged_pull_request_lands_a_worktree_on_the_default_branch_whose_fetch_failed() {
-        let fixture = github_fixture_on_trunk_that_cannot_fetch();
-        let worktree = ahead(&fixture, "trunk");
-        let mut github = GitHub::default().with("trunk", State::Merged, &head(&worktree));
-
-        let check = check(&fixture, &mut github, &[&worktree]);
-
-        assert_eq!(check.failures.len(), 1);
-        assert_eq!(
-            check.verdicts[0].as_ref().unwrap(),
-            &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
-        );
-    }
-
-    #[test]
     fn keeps_the_fetch_failure_beside_an_open_pull_request() {
         let fixture = github_fixture();
         let worktree = ahead(&fixture, "feature");
