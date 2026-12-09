@@ -622,12 +622,10 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 mod tests {
     use super::*;
     use crate::gh::State;
+    use crate::progress::{self, Silent};
     use crate::removal::{self, Summary};
-    use std::sync::Mutex;
-
-    use crate::progress::{self, Phase, Progress, Silent};
     use crate::test_support::{
-        DEADLINE, Fixture, GitHub, Reply, SUBMODULE, Script, commit, git, init_submodules,
+        DEADLINE, Fixture, GitHub, Recorder, Reply, SUBMODULE, Script, commit, git, init_submodules,
     };
 
     fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
@@ -642,28 +640,6 @@ mod tests {
             &mut plan,
         );
         plan
-    }
-
-    /// Records each progress event as text, phases with their items.
-    #[derive(Default)]
-    struct Recorder(Mutex<Vec<String>>);
-
-    impl Progress for Recorder {
-        fn phase(&self, phase: Phase) {
-            let text = match phase {
-                Phase::Discovery { roots } => format!("discovery {roots:?}"),
-                Phase::Counted { activity, items } => format!("{activity} {items:?}"),
-            };
-            self.0.lock().unwrap().push(text);
-        }
-
-        fn started(&self, item: usize) {
-            self.0.lock().unwrap().push(format!("started {item}"));
-        }
-
-        fn finished(&self, item: usize) {
-            self.0.lock().unwrap().push(format!("finished {item}"));
-        }
     }
 
     #[test]
@@ -682,7 +658,7 @@ mod tests {
             (1, 1),
             "{plan:?}"
         );
-        let mut events = recorder.0.into_inner().unwrap();
+        let mut events = recorder.events();
         let sizes = events.split_off(events.len() - 2);
         assert_eq!(
             events,
@@ -711,7 +687,7 @@ mod tests {
 
         fixture.plan_reporting(&recorder);
 
-        let events = recorder.0.into_inner().unwrap();
+        let events = recorder.events();
         assert!(
             !events
                 .iter()

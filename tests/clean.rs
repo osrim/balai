@@ -1,9 +1,11 @@
 mod fixture;
 mod pty;
 
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use fixture::{Fixture, age_worktree, commit};
 use pty::{Ended, Pty};
@@ -15,6 +17,9 @@ const CTRL_C: &str = "\x03";
 const ESCAPE: &str = "\x1b";
 const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
+const REMOVE_STARTS: &str = "<git worktree remove starts>";
+const REMOVING: &str = "Removing worktrees, 1 of 1: app landed";
+const SIGINT: i32 = 2;
 
 struct Worktrees {
     fixture: Fixture,
@@ -83,6 +88,98 @@ fn lines_after(ended: &Ended, start: &str) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .cloned()
         .collect()
+}
+
+/// One landed worktree whose `git worktree remove` waits a second, on a UTF-8 terminal.
+fn slow_removal() -> (Worktrees, Pty, Command) {
+    let worktrees = Worktrees::new(true, false);
+    worktrees
+        .fixture
+        .delay_git_worktree_remove(REMOVE_STARTS, "1");
+    let pty = Pty::open();
+    let mut command = worktrees.clean_on(&pty);
+    command
+        .env("LANG", "en_US.UTF-8")
+        .env_remove("LC_ALL")
+        .env_remove("LC_CTYPE");
+    (worktrees, pty, command)
+}
+
+#[test]
+fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_outcome_line() {
+    let (worktrees, pty, command) = slow_removal();
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.press("y");
+    let answered = Instant::now();
+    session.send("\r");
+    session.wait_for(REMOVING);
+    let shown = answered.elapsed();
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(shown <= Duration::from_millis(250), "{shown:?}");
+    let live = ended.output.find(REMOVING).expect("the live line");
+    let starts = ended.output.find(REMOVE_STARTS).expect("the removal");
+    assert!(live < starts, "{:?}", ended.output);
+    let removed = line_starting(&ended, "  ✓ removed  app  landed  ");
+    assert!(removed.ends_with(" kB"), "{screen}");
+    assert!(!screen.contains("Removing worktrees"), "{screen}");
+    assert!(
+        ended
+            .output
+            .contains("\x1b[32m✓\x1b[0m removed  app  landed"),
+        "{:?}",
+        ended.output
+    );
+    assert!(!worktrees.landed().exists());
+}
+
+#[test]
+fn with_stdout_in_a_file_each_removal_names_its_folder_first_and_the_live_line_stays_on_the_terminal()
+ {
+    let (worktrees, pty, mut command) = slow_removal();
+    let record = worktrees.fixture.root.join("record.txt");
+    command.stdout(File::create(&record).expect("record file"));
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.send("y\r");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
+    assert!(ended.output.contains(REMOVING), "{:?}", ended.output);
+    let record = fs::read_to_string(record).expect("record");
+    assert!(
+        record.contains("\nRemoving ~/worktrees/landed\n\nRemoved 1 worktree."),
+        "{record:?}"
+    );
+    assert!(!record.contains("removed"), "{record:?}");
+    assert!(!record.contains(['\x1b', '\r']), "{record:?}");
+    assert!(!worktrees.landed().exists());
+}
+
+#[test]
+fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
+    let (worktrees, pty, command) = slow_removal();
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("(y/N)");
+    session.send("y\r");
+    session.wait_for(REMOVE_STARTS);
+    session.send(CTRL_C);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.signal(), Some(SIGINT), "{:?}", ended.output);
+    let last_draw = ended.output.rfind(REMOVING).expect("the live line");
+    assert!(
+        !ended.output[last_draw..].contains("\r\x1b[K"),
+        "{:?}",
+        ended.output
+    );
+    assert!(worktrees.landed().exists());
 }
 
 #[test]

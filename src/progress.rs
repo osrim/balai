@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{self, Write};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ pub const CHECKING: &str = "Checking repositories";
 pub const FETCHING: &str = "Fetching repositories";
 pub const LOOKING_UP: &str = "Looking up pull requests";
 pub const MEASURING: &str = "Measuring sizes";
+pub const REMOVING: &str = "Removing worktrees";
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const TICK: Duration = Duration::from_millis(100);
@@ -38,10 +39,21 @@ impl Progress for Silent {
 pub enum Phase {
     /// Finding repositories under the roots, written as `~/` paths: no count.
     Discovery { roots: Vec<String> },
+    /// Counts the items finished.
     Counted {
         activity: &'static str,
         items: Vec<String>,
     },
+    /// Removing the landed worktrees one at a time: counts the removals started, so the line
+    /// names each removal before it starts, without waiting for the ticker.
+    Removal { items: Vec<String> },
+}
+
+#[derive(Clone, Copy)]
+enum Count {
+    Finished,
+    /// The items finished and the one after them, for items that run one at a time.
+    InTurn,
 }
 
 /// A phase as the line shows it: the current item is the first one not finished, which is the
@@ -49,7 +61,7 @@ pub enum Phase {
 struct State {
     activity: String,
     items: Vec<String>,
-    counted: bool,
+    count: Option<Count>,
     started: Vec<Option<Instant>>,
     finished: Vec<bool>,
     done: usize,
@@ -58,20 +70,23 @@ struct State {
 
 impl State {
     fn new(phase: Phase, now: Instant) -> Self {
-        let (activity, items, counted) = match phase {
+        let (activity, items, count) = match phase {
             Phase::Discovery { roots } => (
                 format!("Finding repositories under {}", roots.join(", ")),
                 Vec::new(),
-                false,
+                None,
             ),
-            Phase::Counted { activity, items } => (activity.to_owned(), items, true),
+            Phase::Counted { activity, items } => {
+                (activity.to_owned(), items, Some(Count::Finished))
+            }
+            Phase::Removal { items } => (REMOVING.to_owned(), items, Some(Count::InTurn)),
         };
         Self {
             activity,
             started: vec![None; items.len()],
             finished: vec![false; items.len()],
             items,
-            counted,
+            count,
             done: 0,
             last_event: now,
         }
@@ -103,7 +118,13 @@ impl State {
         Line {
             frame,
             activity: &self.activity,
-            count: self.counted.then_some((self.done, self.items.len())),
+            count: self.count.map(|count| {
+                let counted = match count {
+                    Count::Finished => self.done,
+                    Count::InTurn => (self.done + 1).min(self.items.len()),
+                };
+                (counted, self.items.len())
+            }),
             current: current.map(|item| self.items[item].as_str()),
             elapsed: (quiet_since >= QUIET).then(|| now.saturating_duration_since(since).as_secs()),
         }
@@ -245,6 +266,19 @@ impl LiveLine {
     }
 }
 
+impl LiveLine {
+    /// Clears the line, lets `write` put a permanent line where it was, then draws it again.
+    pub fn above<T>(&self, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let mut drawing = self.shared.lock();
+        write!(drawing.writer, "{CLEAR}")?;
+        drawing.writer.flush()?;
+        let written = write();
+        drawing.drawn.clear();
+        drawing.draw();
+        written
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Drawing> {
         self.drawing.lock().unwrap_or_else(PoisonError::into_inner)
@@ -330,7 +364,7 @@ mod tests {
     }
 
     /// The SPEC section 10 screens 03 to 08, as the line text balai draws.
-    fn screens() -> [(&'static str, Line<'static>); 6] {
+    fn screens() -> [(&'static str, Line<'static>); 7] {
         let slow = Line {
             elapsed: Some(24),
             ..line(FETCHING, Some((11, 12)), Some("legacy-api"))
@@ -358,6 +392,17 @@ mod tests {
             (
                 "progress-07-sizes",
                 line(MEASURING, Some((7, 10)), Some("webapp oscar/checkout-v2")),
+            ),
+            (
+                "progress-12-removing",
+                Line {
+                    elapsed: Some(12),
+                    ..line(
+                        REMOVING,
+                        Some((3, 4)),
+                        Some("infra chore/bump-terraform-1.9"),
+                    )
+                },
             ),
             (
                 "progress-08-ascii",
@@ -401,7 +446,7 @@ mod tests {
 
     #[test]
     fn a_line_without_a_frame_starts_with_its_text() {
-        let ascii = &screens()[5].1;
+        let ascii = &screens()[6].1;
 
         assert_eq!(
             ascii.render(80, ASCII),
@@ -485,6 +530,41 @@ mod tests {
         state.finish(0, now);
         assert_eq!(state.line(now, None).current, Some("webapp"));
         assert_eq!(state.line(now, None).count, Some((2, 3)));
+    }
+
+    #[test]
+    fn the_removal_phase_counts_and_names_the_removal_in_flight_from_its_start() {
+        let now = Instant::now();
+        let items = [
+            "balai feat/a",
+            "infra feat/b",
+            "infra chore/c",
+            "webapp fix/d",
+        ];
+        let mut state = State::new(
+            Phase::Removal {
+                items: items.iter().map(|&item| item.to_owned()).collect(),
+            },
+            now,
+        );
+        assert_eq!(
+            state.line(now, SPINNING),
+            line(REMOVING, Some((1, 4)), Some("balai feat/a"))
+        );
+
+        for item in 0..2 {
+            state.start(item, now);
+            state.finish(item, now);
+        }
+        assert_eq!(
+            state.line(now, SPINNING),
+            line(REMOVING, Some((3, 4)), Some("infra chore/c"))
+        );
+        for item in 2..4 {
+            state.start(item, now);
+            state.finish(item, now);
+        }
+        assert_eq!(state.line(now, None).count, Some((4, 4)));
     }
 
     #[test]
@@ -624,6 +704,23 @@ mod tests {
 
         assert!(cleared.ends_with("\r\x1b[K"), "{cleared:?}");
         assert_eq!(written.text(), cleared);
+    }
+
+    #[test]
+    fn a_line_written_above_the_live_line_clears_it_first_and_the_line_is_drawn_again() {
+        let written = Shared::default();
+        let live = LiveLine::start(Box::new(written.clone()), ASCII, 80, discovery());
+        let mut above = written.clone();
+
+        live.above(|| writeln!(above, "  + removed  app  feature  1.2 kB"))
+            .unwrap();
+        let text = written.text();
+        drop(live);
+
+        assert_eq!(
+            text,
+            "\rFinding repositories under ~/projects\x1b[K\r\x1b[K  + removed  app  feature  1.2 kB\n\rFinding repositories under ~/projects\x1b[K"
+        );
     }
 
     #[test]

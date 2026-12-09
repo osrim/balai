@@ -1,0 +1,4 @@
+  [32m✓[0m removed  balai   feat/deliver-mvp-milestone-issues    2.2 MB
+  [32m✓[0m removed  infra   feat/alerts-v2                     401.4 kB
+  [31m✗[0m failed   infra   chore/bump-terraform-1.9  HEAD moved since the plan
+  [32m✓[0m removed  webapp  fix/login-redirect                  42.0 MB

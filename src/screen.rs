@@ -37,6 +37,7 @@ impl<T: Render + ?Sized> fmt::Display for Styled<'_, T> {
 pub struct Stream<W> {
     writer: W,
     decision: Decision,
+    is_terminal: bool,
 }
 
 impl<W: Write> Write for Stream<W> {
@@ -84,14 +85,22 @@ impl Screen {
 }
 
 fn stream<W: IsTerminal>(writer: W, env: &Env) -> Stream<W> {
-    let decision = term::decide(env, writer.is_terminal());
-    Stream { writer, decision }
+    let is_terminal = writer.is_terminal();
+    Stream {
+        writer,
+        decision: term::decide(env, is_terminal),
+        is_terminal,
+    }
 }
 
 impl<O, E> Screen<O, E> {
     /// The colour decisions as (stdout, stderr), read without flushing either stream.
     pub fn decisions(&self) -> (Decision, Decision) {
         (self.out.decision, self.err.decision)
+    }
+
+    pub fn stdout_is_terminal(&self) -> bool {
+        self.out.is_terminal
     }
 
     fn show_live_line(&mut self, live: LiveLine) {
@@ -131,6 +140,20 @@ impl<O: Write, E: Write> Screen<O, E> {
         let out = self.out()?;
         let decision = out.decision;
         write!(out, "{}", Styled::new(value, decision))
+    }
+
+    /// Writes `value` on stdout above the live line, which stays, and flushes it.
+    pub fn record(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
+        self.err.flush()?;
+        let out = &mut self.out;
+        let mut write = || {
+            write!(out, "{}", Styled::new(value, out.decision))?;
+            out.flush()
+        };
+        match &self.live {
+            Some(live) => live.above(write),
+            None => write(),
+        }
     }
 
     pub fn show(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
@@ -186,6 +209,7 @@ mod tests {
         let stream = |name| Stream {
             writer: buffered(name, log),
             decision: Decision::PLAIN,
+            is_terminal: false,
         };
         Screen {
             out: stream("out"),
@@ -234,6 +258,44 @@ mod tests {
             );
             assert!(log.lock().unwrap()[1].ends_with("\r\x1b[K"), "{log:?}");
         }
+    }
+
+    #[test]
+    fn recording_a_line_writes_it_where_the_live_line_was_and_keeps_the_live_line() {
+        let log = Log::default();
+        let mut screen = screen(&log);
+        screen.show_live_line(live_line(&log));
+
+        screen
+            .record(&"  + removed  app  feature  1.2 kB\n".to_owned())
+            .unwrap();
+        drop(screen);
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "live: \rFinding repositories under ~/projects\x1b[K",
+                "live: \r\x1b[K",
+                "out:   + removed  app  feature  1.2 kB\n",
+                "live: \rFinding repositories under ~/projects\x1b[K",
+                "live: \r\x1b[K",
+            ]
+        );
+    }
+
+    #[test]
+    fn recording_without_a_live_line_writes_and_flushes_stdout() {
+        let log = Log::default();
+        let mut screen = screen(&log);
+
+        screen
+            .record(&"Removing ~/worktrees/feature\n".to_owned())
+            .unwrap();
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["out: Removing ~/worktrees/feature\n"]
+        );
     }
 
     #[test]

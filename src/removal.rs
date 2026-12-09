@@ -3,14 +3,15 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::display::count;
+use crate::display::{self, count};
 use crate::plan::{Candidate, Failure, Plan};
+use crate::progress::Phase;
 use crate::prompt::Prompt;
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
-use crate::worktree_removal::{self, Authorization, Outcome};
+use crate::worktree_removal::{self, Authorization, ChangedSincePlan, Outcome};
 use crate::worktrees;
 
 #[derive(Debug, Default)]
@@ -30,24 +31,169 @@ pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summ
         summary.asked = true;
         if prompt.confirm(&question)? {
             summary.confirmed = true;
-            remove_landed(plan, home, summary);
+            remove_landed(plan, home, prompt, summary);
             prune_records(&repositories_to_prune, summary);
         }
     }
     Ok(())
 }
 
-fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
-    for candidate in &plan.to_remove {
+/// Removes each landed worktree in plan order, reporting each one as it starts and ends.
+fn remove_landed(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) {
+    if plan.to_remove.is_empty() {
+        return;
+    }
+    let removals = Removals::planned(plan, home);
+    let on_terminal = prompt.records_to_terminal();
+    prompt.start_progress(Phase::Removal {
+        items: removals.items(),
+    });
+    for (index, candidate) in plan.to_remove.iter().enumerate() {
         let identity = &candidate.identity;
+        prompt.progress().started(index);
+        if !on_terminal {
+            prompt.report(&format!(
+                "Removing {}\n",
+                display::folder(&identity.path, home)
+            ));
+        }
         let landed = Authorization::Landed {
             default_branch: plan
                 .default_branches
                 .get(&identity.repo)
                 .map(String::as_str),
         };
-        summary.record_removal(candidate, worktree_removal::remove(identity, landed, home));
+        let outcome = worktree_removal::remove(identity, landed, home);
+        prompt.progress().finished(index);
+        if on_terminal || !matches!(outcome, Outcome::Removed) {
+            prompt.report(&removals.ended(index, &outcome, on_terminal));
+        }
+        summary.record_removal(candidate, outcome);
     }
+}
+
+/// The landed removals as the record of the run names them, in columns (SPEC section 7).
+struct Removals {
+    rows: Vec<Row>,
+    repository_width: usize,
+    branch_width: usize,
+    size_width: usize,
+}
+
+struct Row {
+    repository: String,
+    branch: String,
+    size: Size,
+}
+
+impl Removals {
+    fn planned(plan: &Plan, home: &Path) -> Self {
+        let repositories = plan.repositories();
+        let row = |candidate: &Candidate| {
+            let identity = &candidate.identity;
+            let branch = identity.lossy_branch();
+            Row {
+                repository: display::escaped(&display::repository(
+                    &identity.repo,
+                    &repositories,
+                    home,
+                )),
+                branch: display::escaped(display::branch(branch.as_deref())),
+                size: candidate.size,
+            }
+        };
+        Self::new(plan.to_remove.iter().map(row).collect())
+    }
+
+    fn new(rows: Vec<Row>) -> Self {
+        let widest = |width: fn(&Row) -> usize| rows.iter().map(width).max().unwrap_or(0);
+        Self {
+            repository_width: widest(|row| row.repository.chars().count()),
+            branch_width: widest(|row| row.branch.chars().count()),
+            size_width: widest(|row| row.size.to_string().chars().count()),
+            rows,
+        }
+    }
+
+    /// The live line's name for each removal.
+    fn items(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .map(|row| format!("{} {}", row.repository, row.branch))
+            .collect()
+    }
+
+    fn ended<'a>(&'a self, index: usize, outcome: &'a Outcome, on_terminal: bool) -> Ended<'a> {
+        Ended {
+            removals: self,
+            row: &self.rows[index],
+            outcome,
+            on_terminal,
+        }
+    }
+}
+
+/// What the record of the run says when one removal ends: on a terminal its outcome line,
+/// elsewhere only what went wrong, under the `Removing <folder>` line.
+struct Ended<'a> {
+    removals: &'a Removals,
+    row: &'a Row,
+    outcome: &'a Outcome,
+    on_terminal: bool,
+}
+
+impl Render for Ended<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let Removals {
+            repository_width,
+            branch_width,
+            size_width,
+            ..
+        } = *self.removals;
+        let Row {
+            repository,
+            branch,
+            size,
+        } = self.row;
+        let (done, fail) = (decision.style(style::DONE), decision.style(style::FAIL));
+        let done_mark = decision.glyph(style::DONE_MARK);
+        let fail_mark = decision.glyph(style::FAIL_MARK);
+        let size = size.to_string();
+        match (self.outcome, self.on_terminal) {
+            (Outcome::Removed | Outcome::RemovedWithBranchError(_), true) => writeln!(
+                f,
+                "  {done}{done_mark}{done:#} removed  {repository:<repository_width$}  \
+{branch:<branch_width$}  {size:>size_width$}"
+            )?,
+            (Outcome::Kept(error), true) => writeln!(
+                f,
+                "  {fail}{fail_mark}{fail:#} failed   {repository:<repository_width$}  {branch}  {}",
+                reason(error)
+            )?,
+            (Outcome::Kept(error), false) => writeln!(f, "  failed: {}", reason(error))?,
+            (Outcome::Removed | Outcome::RemovedWithBranchError(_), false) => {}
+        }
+        if let Outcome::RemovedWithBranchError(error) = self.outcome {
+            let indent = if self.on_terminal { "    " } else { "  " };
+            writeln!(f, "{indent}{}", first_line(error))?;
+        }
+        Ok(())
+    }
+}
+
+/// Why a removal stopped: a checkout that changed since the plan says only what changed, since
+/// the line already says the worktree stayed.
+fn reason(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<ChangedSincePlan>() {
+        Some(changed) => changed.reason().to_owned(),
+        None => first_line(error),
+    }
+}
+
+/// The summary's Failed section holds the whole text.
+fn first_line(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    text.lines().next().unwrap_or_default().to_owned()
 }
 
 fn prune_records(repositories: &[&Path], summary: &mut Summary) {
@@ -153,10 +299,13 @@ mod tests {
     use crate::gh::State;
     use std::time::{Duration, Instant};
 
+    use crate::identity::Change;
     use crate::plan::{StaleRecord, Step, Unanswered};
+    use crate::screen::Styled;
     use crate::test_support::{
-        Fixture, GitHub, NON_UTF8_REF, Reply, SUBMODULE, Script, git, git_command, init_submodules,
-        sgr_codes, strip, styled, text, worktree_on_non_utf8_branch,
+        Fixture, GitHub, NON_UTF8_REF, Reply, STYLED, SUBMODULE, Script, assert_snapshot, commit,
+        git, git_command, init_submodules, sgr_codes, strip, styled, text,
+        worktree_on_non_utf8_branch,
     };
 
     fn finished_with_a_failure() -> Summary {
@@ -194,6 +343,196 @@ mod tests {
             "{styled:?}"
         );
         assert_eq!(sgr_codes(&styled), ["1", "31", "0"]);
+    }
+
+    fn row(repository: &str, branch: &str, bytes: u64) -> Row {
+        Row {
+            repository: repository.to_owned(),
+            branch: branch.to_owned(),
+            size: Size {
+                bytes,
+                is_lower_bound: false,
+            },
+        }
+    }
+
+    /// The removals of screens 12 and 19, the third kept because its HEAD moved.
+    fn removals_of_screen_19() -> (Removals, Vec<Outcome>) {
+        let removals = Removals::new(vec![
+            row("balai", "feat/deliver-mvp-milestone-issues", 2_200_000),
+            row("infra", "feat/alerts-v2", 401_400),
+            row("infra", "chore/bump-terraform-1.9", 319_500),
+            row("webapp", "fix/login-redirect", 42_000_000),
+        ]);
+        let moved = Outcome::Kept(ChangedSincePlan(Change::Head).into());
+        let outcomes = vec![Outcome::Removed, Outcome::Removed, moved, Outcome::Removed];
+        (removals, outcomes)
+    }
+
+    fn ended_lines(shown: usize, decision: Decision) -> String {
+        let (removals, outcomes) = removals_of_screen_19();
+        outcomes
+            .iter()
+            .take(shown)
+            .enumerate()
+            .map(|(index, outcome)| {
+                Styled::new(&removals.ended(index, outcome, true), decision).to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn renders_the_removal_lines_of_screens_12_and_19() {
+        const NO_COLOR: Decision = Decision {
+            colour: false,
+            unicode: true,
+        };
+        for (name, shown) in [("removal-12-removing", 2), ("removal-19-failed", 4)] {
+            let plain = ended_lines(shown, NO_COLOR);
+            let styled = ended_lines(shown, STYLED);
+
+            assert_snapshot(&format!("{name}.txt"), &plain);
+            assert_snapshot(
+                &format!("{name}.ascii.txt"),
+                &ended_lines(shown, Decision::PLAIN),
+            );
+            assert_snapshot(&format!("{name}.ansi"), &styled);
+            assert_eq!(strip(&styled), plain, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_the_marks_of_the_removal_lines_are_styled() {
+        let styled = ended_lines(4, STYLED);
+
+        assert_eq!(
+            sgr_codes(&styled),
+            ["32", "0", "32", "0", "31", "0", "32", "0"]
+        );
+    }
+
+    fn removing(name: &str, fixture: &Fixture) -> String {
+        format!(
+            "Removing {}\n",
+            display::folder(&fixture.home.join("worktrees").join(name), &fixture.home)
+        )
+    }
+
+    /// Two landed worktrees, `failing` and `other`, where `failing` moved on since the plan.
+    fn two_removals_one_failing(on_terminal: bool) -> (Fixture, Summary, Script) {
+        let fixture = Fixture::new();
+        let failing = fixture.worktree("failing");
+        fixture.worktree("other");
+        let plan = fixture.plan();
+        commit(&failing, "late.txt", "late");
+        let mut script = Script::new([Reply::Yes]);
+        script.on_terminal = on_terminal;
+
+        let summary = run(&plan, &fixture.home, &mut script);
+
+        (fixture, summary, script)
+    }
+
+    #[test]
+    fn on_a_terminal_each_removal_shows_on_the_live_line_then_leaves_its_outcome_line() {
+        let (fixture, summary, script) = two_removals_one_failing(true);
+
+        let other_size = summary.freed;
+        assert_eq!(
+            script.events.events(),
+            [
+                r#"Removing worktrees ["app failing", "app other"]"#.to_owned(),
+                "started 0".to_owned(),
+                "finished 0".to_owned(),
+                "  x failed   app  failing  HEAD moved since the plan\n".to_owned(),
+                "started 1".to_owned(),
+                "finished 1".to_owned(),
+                format!("  + removed  app  other    {other_size}\n"),
+            ]
+        );
+        assert_eq!(summary.removed, 1);
+        assert_eq!(summary.failures.len(), 1, "{summary}");
+        assert!(!fixture.home.join("worktrees/other").exists());
+    }
+
+    #[test]
+    fn off_a_terminal_each_removal_names_its_folder_before_it_starts_and_only_failures_after() {
+        let (fixture, summary, script) = two_removals_one_failing(false);
+
+        assert_eq!(
+            script.events.events(),
+            [
+                r#"Removing worktrees ["app failing", "app other"]"#.to_owned(),
+                "started 0".to_owned(),
+                removing("failing", &fixture),
+                "finished 0".to_owned(),
+                "  failed: HEAD moved since the plan\n".to_owned(),
+                "started 1".to_owned(),
+                removing("other", &fixture),
+                "finished 1".to_owned(),
+            ]
+        );
+        assert_eq!(summary.removed, 1);
+        assert_eq!(summary.failures.len(), 1, "{summary}");
+    }
+
+    #[test]
+    fn a_removed_worktree_whose_branch_was_kept_names_the_branch_and_why_under_its_line() {
+        for on_terminal in [true, false] {
+            let fixture = Fixture::new();
+            fixture.worktree("feature");
+            let plan = fixture.plan();
+            fs::write(fixture.repo.join(".git/BISECT_START"), "feature\n").unwrap();
+            let mut script = Script::new([Reply::Yes]);
+            script.on_terminal = on_terminal;
+
+            let summary = run(&plan, &fixture.home, &mut script);
+
+            let kept = format!(
+                "kept the branch feature, used by a rebase or bisect in {}",
+                fixture.repo.join(".git").display()
+            );
+            let expected = if on_terminal {
+                format!("  + removed  app  feature  {}\n    {kept}\n", summary.freed)
+            } else {
+                format!("{}  {kept}\n", removing("feature", &fixture))
+            };
+            assert_eq!(script.reported, expected, "on a terminal: {on_terminal}");
+            assert!(fixture.has_branch("feature"));
+            assert_eq!(summary.removed, 1);
+            let failure = format!("{:#}", summary.failures[0].error);
+            assert!(failure.contains("kept the branch feature"), "{failure}");
+        }
+    }
+
+    #[test]
+    fn a_failure_shows_only_its_first_line() {
+        let failure = Outcome::Kept(anyhow::anyhow!("git failed: fatal: first\nhint: second"));
+        let removals = Removals::new(vec![row("app", "feature", 1_200)]);
+
+        let line = Styled::new(&removals.ended(0, &failure, true), Decision::PLAIN).to_string();
+        let off = Styled::new(&removals.ended(0, &failure, false), Decision::PLAIN).to_string();
+
+        assert_eq!(
+            line,
+            "  x failed   app  feature  git failed: fatal: first\n"
+        );
+        assert_eq!(off, "  failed: git failed: fatal: first\n");
+    }
+
+    #[test]
+    fn declining_reports_no_removal() {
+        for on_terminal in [true, false] {
+            let fixture = Fixture::new();
+            fixture.worktree("feature");
+            let plan = fixture.plan();
+            let mut script = Script::new([Reply::No]);
+            script.on_terminal = on_terminal;
+
+            run(&plan, &fixture.home, &mut script);
+
+            assert_eq!(script.events.events(), Vec::<String>::new());
+        }
     }
 
     fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
