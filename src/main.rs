@@ -37,7 +37,7 @@ use config::Config;
 use inquire::InquireError;
 use inquire::ui::{Attributes, Color, ErrorMessageRenderConfig, RenderConfig, StyleSheet, Styled};
 use plan::Plan;
-use progress::Phase;
+use progress::{Phase, Progress};
 use prompt::{Choice, Interrupted, Launch, Prompt};
 use removal::Summary;
 use rustix::termios::{self, QueueSelector};
@@ -78,7 +78,12 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let _lock = lock::acquire(&home)?;
     let plan = build_plan(&config, &home, env, screen);
     screen.print(&plan)?;
-    let summary = remove_then_review(&plan, &home, &mut Terminal { screen }, &mut prompt::System)?;
+    let summary = remove_then_review(
+        &plan,
+        &home,
+        &mut Terminal { screen, env },
+        &mut prompt::System,
+    )?;
     screen.print(&summary)?;
     if summary.interrupted {
         return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
@@ -137,6 +142,7 @@ const LIST_KEYS: &str = "up/down to move, enter to choose, esc to keep, ctrl-c t
 
 struct Terminal<'a> {
     screen: &'a mut Screen,
+    env: &'a term::Env,
 }
 
 impl Prompt for Terminal<'_> {
@@ -145,7 +151,21 @@ impl Prompt for Terminal<'_> {
     }
 
     fn report(&mut self, value: &dyn Render) {
-        self.screen.print(value).expect("failed printing to stdout");
+        self.screen
+            .record(value)
+            .expect("failed printing to stdout");
+    }
+
+    fn records_to_terminal(&self) -> bool {
+        self.screen.stdout_is_terminal()
+    }
+
+    fn start_progress(&mut self, phase: Phase) {
+        self.screen.start_progress(self.env, phase);
+    }
+
+    fn progress(&self) -> &dyn Progress {
+        self.screen.progress()
     }
 
     fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
