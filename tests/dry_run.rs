@@ -138,7 +138,9 @@ esac\n",
             .env("PATH", self.root.join("bin"))
             .env("GIT_SSH_COMMAND", self.root.join("bin/ssh"))
             .env("GIT_SSH_VARIANT", "simple")
-            .env_remove("XDG_CONFIG_HOME");
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE");
         command
     }
 
@@ -1197,4 +1199,55 @@ fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
         listing.contains(&worktree.display().to_string()),
         "{listing}"
     );
+}
+
+#[test]
+fn writes_no_escape_or_carriage_return_to_files() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.idle_worktree(&repo, "landed");
+    let broken = fixture.idle_worktree(&repo, "broken");
+    fs::write(git_dir(&broken).join("index"), "not an index").expect("corrupt index");
+    let stdout = fixture.root.join("stdout.txt");
+    let stderr = fixture.root.join("stderr.txt");
+
+    let status = fixture
+        .dry_run_command()
+        .env("TERM", "xterm-256color")
+        .env("CLICOLOR", "1")
+        .env("CI", "true")
+        .stdout(File::create(&stdout).expect("stdout file"))
+        .stderr(File::create(&stderr).expect("stderr file"))
+        .status()
+        .expect("balai runs");
+
+    let written = fs::read_to_string(&stdout).expect("stdout")
+        + &fs::read_to_string(&stderr).expect("stderr");
+    assert_eq!(status.code(), Some(1), "{written}");
+    assert!(
+        written.contains("Remove:") && written.contains("Failed:"),
+        "{written}"
+    );
+    assert!(!written.contains(['\x1b', '\r']), "{written:?}");
+}
+
+#[test]
+fn keeps_control_characters_in_paths_with_colour_off() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let plain = fixture.idle_worktree(&repo, "feature");
+    let with_delete = fixture.worktrees().join("fea\x7fture");
+    run(git(&repo, &["worktree", "add", "-q", "-b", "fea-ture"]).arg(&with_delete));
+    age_worktree(&with_delete);
+
+    let output = fixture
+        .dry_run_command()
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("balai runs");
+
+    let listing = text(&output.stdout);
+    let remove = section(&listing, "Remove");
+    line_for(remove, &plain);
+    line_for(remove, &with_delete);
 }

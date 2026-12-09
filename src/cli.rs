@@ -1,8 +1,22 @@
-use clap::{Parser, Subcommand};
+use anstyle::Style;
+use clap::builder::styling::Styles;
+use clap::{ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand};
+
+use crate::style;
+use crate::term::Decision;
+
+const STYLES: Styles = Styles::plain()
+    .header(style::HEADING)
+    .usage(style::HEADING)
+    .literal(style::HEADING)
+    .placeholder(Style::new())
+    .error(style::FAIL.bold())
+    .valid(style::HEADING)
+    .invalid(style::HEADING);
 
 /// Cleans up what software development leaves on your Mac.
 #[derive(Debug, Parser)]
-#[command(version)]
+#[command(version, styles = STYLES)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -21,10 +35,31 @@ pub struct CleanArgs {
     pub dry_run: bool,
 }
 
+/// Parses the arguments; help takes stdout's colour decision, a usage error stderr's.
+pub fn parse(stdout: Decision, stderr: Decision) -> Cli {
+    let command = Cli::command();
+    command
+        .clone()
+        .color(color(stdout))
+        .try_get_matches()
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+        .unwrap_or_else(|error| {
+            let decision = if error.use_stderr() { stderr } else { stdout };
+            error.with_cmd(&command.color(color(decision))).exit()
+        })
+}
+
+fn color(decision: Decision) -> ColorChoice {
+    if decision.colour {
+        ColorChoice::Always
+    } else {
+        ColorChoice::Never
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn definition_is_valid() {

@@ -249,6 +249,64 @@ pub fn text(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// Compares `actual` with `tests/snapshots/<name>`, or rewrites that file when `UPDATE_SNAPSHOTS=1`.
+pub fn assert_snapshot(name: &str, actual: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots")
+        .join(name);
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some_and(|value| value == "1") {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, actual).unwrap();
+        return;
+    }
+    let expected = fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error}; run with UPDATE_SNAPSHOTS=1 to write it",
+            path.display()
+        )
+    });
+    assert!(
+        actual == expected,
+        "{} differs; run with UPDATE_SNAPSHOTS=1 to accept\n--- expected\n{expected}\n--- actual\n{actual}",
+        path.display()
+    );
+}
+
+/// `text` without its SGR sequences (`ESC[<params>m`); any other escape stays.
+pub fn strip(text: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('\x1b') {
+        plain.push_str(&rest[..start]);
+        rest = match sgr_length(&rest[start..]) {
+            Some(length) => &rest[start + length..],
+            None => {
+                plain.push('\x1b');
+                &rest[start + 1..]
+            }
+        };
+    }
+    plain.push_str(rest);
+    plain
+}
+
+/// The parameters of each SGR sequence in `text`, in order: `1` for `ESC[1m`.
+pub fn sgr_codes(text: &str) -> Vec<&str> {
+    text.match_indices('\x1b')
+        .filter_map(|(start, _)| {
+            let length = sgr_length(&text[start..])?;
+            Some(&text[start + 2..start + length - 1])
+        })
+        .collect()
+}
+
+/// The length of the SGR sequence (`ESC[<digits and ;>m`) that opens `text`, if one does.
+fn sgr_length(text: &str) -> Option<usize> {
+    let params = text.strip_prefix("\x1b[")?;
+    let end = params.find(|c: char| !(c.is_ascii_digit() || c == ';'))?;
+    params[end..].starts_with('m').then_some(end + 3)
+}
+
 #[test]
 fn reftable_needs_git_2_46() {
     assert!(has_reftable("git version 2.46.0"));

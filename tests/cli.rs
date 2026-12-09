@@ -1,8 +1,12 @@
-use std::fs;
+mod pty;
+
+use std::fs::{self, File};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
+
+use pty::Pty;
 
 struct Env {
     home: TempDir,
@@ -30,6 +34,18 @@ impl Env {
         command
             .env("HOME", self.home())
             .env_remove("XDG_CONFIG_HOME");
+        command
+    }
+
+    /// A command on a colour terminal, before the variable under test is set.
+    fn terminal_command(&self, args: &[&str]) -> Command {
+        let mut command = self.command();
+        command
+            .args(args)
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR")
+            .env_remove("CLICOLOR_FORCE");
         command
     }
 
@@ -140,4 +156,68 @@ fn clean_without_a_terminal_stops_and_suggests_a_dry_run() {
 #[test]
 fn unknown_command_fails() {
     assert!(!Env::new().balai(&["sweep"]).status.success());
+}
+
+#[test]
+fn help_on_a_terminal_styles_headings_and_literals_bold() {
+    let pty = Pty::open();
+    let mut command = Env::new().terminal_command(&["--help"]);
+    command.stdout(pty.stdio()).stderr(Stdio::null());
+
+    let (status, help) = pty.run(command);
+
+    assert!(status.success(), "{help}");
+    assert!(help.contains("\x1b[1mUsage:\x1b[0m"), "{help:?}");
+    assert!(help.contains("\x1b[1mCommands:\x1b[0m"), "{help:?}");
+    assert!(help.contains("\x1b[1mclean\x1b[0m"), "{help:?}");
+    let plain = help.replace("\x1b[1m", "").replace("\x1b[0m", "");
+    assert!(!plain.contains('\x1b'), "{help:?}");
+}
+
+#[test]
+fn help_on_a_terminal_is_plain_with_no_color_clicolor_0_or_a_dumb_terminal() {
+    for (name, value) in [("NO_COLOR", "1"), ("CLICOLOR", "0"), ("TERM", "dumb")] {
+        let pty = Pty::open();
+        let mut command = Env::new().terminal_command(&["--help"]);
+        command
+            .env(name, value)
+            .stdout(pty.stdio())
+            .stderr(Stdio::null());
+
+        let (status, help) = pty.run(command);
+
+        assert!(status.success(), "{help}");
+        assert!(help.contains("Usage:"), "{help:?}");
+        assert!(!help.contains('\x1b'), "{name}={value}: {help:?}");
+    }
+}
+
+#[test]
+fn a_usage_error_on_a_terminal_has_a_bold_red_error_label() {
+    let pty = Pty::open();
+    let mut command = Env::new().terminal_command(&["sweep"]);
+    command.stdout(Stdio::null()).stderr(pty.stdio());
+
+    let (status, error) = pty.run(command);
+
+    assert_eq!(status.code(), Some(2), "{error}");
+    assert!(error.contains("\x1b[1m\x1b[31merror:\x1b[0m"), "{error:?}");
+}
+
+#[test]
+fn a_usage_error_follows_stderr_not_stdout() {
+    let env = Env::new();
+    let stderr = env.home().join("stderr.txt");
+    let pty = Pty::open();
+    let mut command = env.terminal_command(&["sweep"]);
+    command
+        .stdout(pty.stdio())
+        .stderr(File::create(&stderr).expect("stderr file"));
+
+    let (status, _) = pty.run(command);
+
+    let error = fs::read_to_string(&stderr).expect("stderr");
+    assert_eq!(status.code(), Some(2), "{error}");
+    assert!(error.contains("error:"), "{error:?}");
+    assert!(!error.contains('\x1b'), "{error:?}");
 }

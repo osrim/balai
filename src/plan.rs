@@ -2,7 +2,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::gh::PullRequest;
+use crate::screen::Render;
 use crate::size::Size;
+use crate::style;
+use crate::term::Decision;
 
 #[derive(Debug, Default)]
 pub struct Plan {
@@ -73,11 +76,19 @@ impl Plan {
 
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.render(f, Decision::PLAIN)
+    }
+}
+
+impl Render for Plan {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let heading = decision.style(style::HEADING);
+        let failed = decision.style(style::FAIL_HEADING);
         if self.to_remove.is_empty() && self.reviews.is_empty() {
             writeln!(f, "No idle worktrees.")?;
         }
         if !self.to_remove.is_empty() {
-            writeln!(f, "Remove:")?;
+            writeln!(f, "{heading}Remove:{heading:#}")?;
             for candidate in &self.to_remove {
                 writeln!(f, "  {}  {}", candidate.path.display(), candidate.size)?;
             }
@@ -88,7 +99,7 @@ impl fmt::Display for Plan {
             if !self.to_remove.is_empty() {
                 writeln!(f)?;
             }
-            writeln!(f, "Review:")?;
+            writeln!(f, "{heading}Review:{heading:#}")?;
             for review in &self.reviews {
                 write!(
                     f,
@@ -104,7 +115,7 @@ impl fmt::Display for Plan {
             }
         }
         if !self.skipped.is_empty() {
-            writeln!(f, "\nSkipped:")?;
+            writeln!(f, "\n{heading}Skipped:{heading:#}")?;
             for skipped in &self.skipped {
                 writeln!(f, "  {}: {}", skipped.path.display(), skipped.reason)?;
             }
@@ -112,7 +123,7 @@ impl fmt::Display for Plan {
         if !self.records_to_prune.is_empty() {
             writeln!(
                 f,
-                "\nWorktree records to prune: {}",
+                "\n{heading}Worktree records to prune: {}{heading:#}",
                 self.records_to_prune.len()
             )?;
             for record in &self.records_to_prune {
@@ -120,17 +131,132 @@ impl fmt::Display for Plan {
             }
         }
         if !self.skipped_checks.is_empty() {
-            writeln!(f, "\nSkipped checks:")?;
+            writeln!(f, "\n{heading}Skipped checks:{heading:#}")?;
             for check in &self.skipped_checks {
                 writeln!(f, "  {check}")?;
             }
         }
         if !self.failures.is_empty() {
-            writeln!(f, "\nFailed:")?;
+            writeln!(f, "\n{failed}Failed:{failed:#}")?;
             for failure in &self.failures {
                 writeln!(f, "  {}: {:#}", failure.path.display(), failure.error)?;
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gh::State;
+    use crate::test_support::{assert_snapshot, sgr_codes, strip};
+
+    const COLOUR: Decision = Decision { colour: true };
+
+    fn candidate(path: &str, bytes: u64) -> Candidate {
+        Candidate {
+            path: PathBuf::from(path),
+            size: Size {
+                bytes,
+                is_lower_bound: false,
+            },
+            repo: PathBuf::from("/Users/dev/projects/app"),
+            head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            branch: Some("feature".to_owned()),
+            reference: None,
+            delete_branch: true,
+        }
+    }
+
+    fn every_section() -> Plan {
+        Plan {
+            to_remove: vec![
+                candidate("/Users/dev/worktrees/app/landed", 12_300_000),
+                candidate("/Users/dev/worktrees/app/merged", 840),
+            ],
+            reviews: vec![
+                Review {
+                    candidate: candidate("/Users/dev/worktrees/app/open", 4_500),
+                    reasons: vec!["pull request is open", "has uncommitted changes"],
+                    pull_request: Some(PullRequest {
+                        state: State::Open,
+                        head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                        url: "https://github.com/acme/app/pull/7".to_owned(),
+                    }),
+                    default_branch: Some("main".to_owned()),
+                    github_repository: Some("acme/app".to_owned()),
+                },
+                Review {
+                    candidate: candidate("/Users/dev/worktrees/app/local", 2_000_000_000),
+                    reasons: vec!["not in the default branch"],
+                    pull_request: None,
+                    default_branch: Some("main".to_owned()),
+                    github_repository: None,
+                },
+            ],
+            skipped: vec![Skipped {
+                path: PathBuf::from("/Users/dev/worktrees/app/locked"),
+                reason: "locked, folder missing".to_owned(),
+            }],
+            records_to_prune: vec![StaleRecord {
+                repo: PathBuf::from("/Users/dev/projects/app"),
+                path: PathBuf::from("/Users/dev/worktrees/app/gone"),
+            }],
+            skipped_checks: vec!["gh isn't installed: 1 worktree affected".to_owned()],
+            failures: vec![Failure {
+                path: PathBuf::from("/Users/dev/projects/broken"),
+                error: anyhow::anyhow!("not a git repository").context("git worktree list failed"),
+            }],
+        }
+    }
+
+    #[test]
+    fn every_section_renders_as_the_plain_snapshot() {
+        assert_snapshot("plan-every-section.txt", &every_section().to_string());
+    }
+
+    #[test]
+    fn styles_never_change_a_word() {
+        let plan = every_section();
+
+        assert_eq!(strip(&plan.styled(COLOUR).to_string()), plan.to_string());
+    }
+
+    #[test]
+    fn headings_are_bold_and_the_failed_heading_bold_red() {
+        let styled = every_section().styled(COLOUR).to_string();
+
+        for heading in [
+            "Remove:",
+            "Review:",
+            "Skipped:",
+            "Worktree records to prune: 1",
+            "Skipped checks:",
+        ] {
+            let bold = format!("\x1b[1m{heading}\x1b[0m\n");
+            assert!(styled.contains(&bold), "{heading} not bold in {styled:?}");
+        }
+        assert!(
+            styled.contains("\n\x1b[1m\x1b[31mFailed:\x1b[0m\n"),
+            "{styled:?}"
+        );
+    }
+
+    #[test]
+    fn red_appears_only_with_bold_on_the_failed_heading() {
+        let styled = every_section().styled(COLOUR).to_string();
+
+        let five_bold_headings = ["1", "0"].repeat(5);
+        let failed_heading = ["1", "31", "0"];
+        assert_eq!(
+            sgr_codes(&styled),
+            [&five_bold_headings[..], &failed_heading].concat()
+        );
+    }
+
+    #[test]
+    fn an_empty_plan_says_there_are_no_idle_worktrees() {
+        assert_snapshot("plan-empty.txt", &Plan::default().to_string());
     }
 }

@@ -9,7 +9,10 @@ use crate::git;
 use crate::plan::{Candidate, Failure, Plan};
 use crate::prompt::Prompt;
 use crate::safety;
+use crate::screen::Render;
 use crate::size::Size;
+use crate::style;
+use crate::term::Decision;
 use crate::worktrees;
 
 #[derive(Debug, Default)]
@@ -183,6 +186,12 @@ impl Summary {
 
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.render(f, Decision::PLAIN)
+    }
+}
+
+impl Render for Summary {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         if self.confirmed || self.removed > 0 {
             writeln!(
                 f,
@@ -198,7 +207,8 @@ impl fmt::Display for Summary {
             writeln!(f, "\nNothing removed.")?;
         }
         if !self.failures.is_empty() {
-            writeln!(f, "\nFailed:")?;
+            let failed = decision.style(style::FAIL_HEADING);
+            writeln!(f, "\n{failed}Failed:{failed:#}")?;
             for failure in &self.failures {
                 writeln!(f, "  {}: {:#}", failure.path.display(), failure.error)?;
             }
@@ -218,8 +228,48 @@ mod tests {
     use super::*;
     use crate::plan::StaleRecord;
     use crate::test_support::{
-        Fixture, Reply, SUBMODULE, Script, git, git_command, init_submodules, text,
+        Fixture, Reply, SUBMODULE, Script, git, git_command, init_submodules, sgr_codes, strip,
+        text,
     };
+
+    fn finished_with_a_failure() -> Summary {
+        Summary {
+            asked: true,
+            confirmed: true,
+            interrupted: true,
+            removed: 2,
+            freed: Size {
+                bytes: 12_300_000,
+                is_lower_bound: false,
+            },
+            pruned: 1,
+            failures: vec![Failure {
+                path: PathBuf::from("/Users/dev/worktrees/app/moved"),
+                error: anyhow::anyhow!("HEAD moved since the plan"),
+            }],
+        }
+    }
+
+    #[test]
+    fn summary_styles_never_change_a_word() {
+        let summary = finished_with_a_failure();
+        let styled = summary.styled(Decision { colour: true }).to_string();
+
+        assert_eq!(strip(&styled), summary.to_string());
+    }
+
+    #[test]
+    fn summary_failed_heading_is_bold_red_and_nothing_else_is_styled() {
+        let styled = finished_with_a_failure()
+            .styled(Decision { colour: true })
+            .to_string();
+
+        assert!(
+            styled.contains("\n\x1b[1m\x1b[31mFailed:\x1b[0m\n"),
+            "{styled:?}"
+        );
+        assert_eq!(sgr_codes(&styled), ["1", "31", "0"]);
+    }
 
     fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
         let mut summary = Summary::default();
