@@ -6,62 +6,38 @@ use anyhow::{Context, Result, bail};
 
 use crate::git;
 use crate::plan::{Candidate, Failure, Plan};
+use crate::prompt::Prompt;
 use crate::safety;
 use crate::size::Size;
 use crate::worktrees;
 
-pub trait Confirm {
-    fn confirm(&mut self, question: &str) -> Result<bool>;
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub enum Confirmation {
-    #[default]
-    NotAsked,
-    Declined,
-    Confirmed,
-}
-
 #[derive(Debug, Default)]
 pub struct Summary {
-    pub confirmation: Confirmation,
+    pub asked: bool,
+    pub confirmed: bool,
+    pub interrupted: bool,
     pub removed: usize,
     pub freed: Size,
     pub pruned: usize,
     pub failures: Vec<Failure>,
 }
 
-pub fn run(plan: &Plan, home: &Path, confirm: &mut dyn Confirm) -> Result<Summary> {
-    let Some(question) = question(plan) else {
-        return Ok(Summary::default());
-    };
-    if !confirm.confirm(&question)? {
-        return Ok(Summary {
-            confirmation: Confirmation::Declined,
-            ..Summary::default()
-        });
+pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<()> {
+    if let Some(question) = question(plan) {
+        summary.asked = true;
+        if prompt.confirm(&question)? {
+            summary.confirmed = true;
+            remove_landed(plan, home, summary);
+            prune_records(plan, summary);
+        }
     }
-    let mut summary = Summary {
-        confirmation: Confirmation::Confirmed,
-        ..Summary::default()
-    };
-    remove_landed(plan, home, &mut summary);
-    prune_records(plan, &mut summary);
-    Ok(summary)
+    Ok(())
 }
 
 fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
     for candidate in &plan.to_remove {
-        if let Err(error) = remove_worktree(candidate, home) {
-            summary.failures.push(Failure {
-                path: candidate.path.clone(),
-                error,
-            });
-            continue;
-        }
-        summary.removed += 1;
-        summary.freed = summary.freed + candidate.size;
-        if candidate.delete_branch
+        if summary.record_removal(candidate, remove_worktree(candidate, home))
+            && candidate.delete_branch
             && let Some(branch) = &candidate.branch
             && let Err(error) = delete_branch_at(&candidate.repo, branch, &candidate.head)
         {
@@ -115,11 +91,21 @@ fn question(plan: &Plan) -> Option<String> {
 
 fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
     let path = safety::removable(&candidate.path, home)?;
-    let head = git::output(git::at(&path).args(["rev-parse", "HEAD"]))?;
+    ensure_unchanged_since_plan(&path, candidate)?;
+    git::output(
+        git::at(&candidate.repo)
+            .args(["worktree", "remove"])
+            .arg(&path),
+    )?;
+    Ok(())
+}
+
+pub fn ensure_unchanged_since_plan(worktree: &Path, candidate: &Candidate) -> Result<()> {
+    let head = git::output(git::at(worktree).args(["rev-parse", "HEAD"]))?;
     if head.trim_ascii_end() != candidate.head.as_bytes() {
         bail!("HEAD moved since the plan, so balai kept this worktree");
     }
-    let checked_out = git::query(git::at(&path).args(["symbolic-ref", "-q", "HEAD"]))?;
+    let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
     let planned = candidate
         .branch
         .as_ref()
@@ -128,11 +114,6 @@ fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
     {
         bail!("the checked-out branch changed since the plan, so balai kept this worktree");
     }
-    git::output(
-        git::at(&candidate.repo)
-            .args(["worktree", "remove"])
-            .arg(&path),
-    )?;
     Ok(())
 }
 
@@ -167,7 +148,7 @@ fn remove_branch_config(repo: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
-fn count(n: usize, noun: &str) -> String {
+pub fn count(n: usize, noun: &str) -> String {
     if n == 1 {
         format!("1 {noun}")
     } else {
@@ -175,20 +156,40 @@ fn count(n: usize, noun: &str) -> String {
     }
 }
 
+impl Summary {
+    pub fn record_removal(&mut self, candidate: &Candidate, removal: Result<()>) -> bool {
+        match removal {
+            Ok(()) => {
+                self.removed += 1;
+                self.freed = self.freed + candidate.size;
+                true
+            }
+            Err(error) => {
+                self.failures.push(Failure {
+                    path: candidate.path.clone(),
+                    error,
+                });
+                false
+            }
+        }
+    }
+}
+
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.confirmation {
-            Confirmation::NotAsked => return Ok(()),
-            Confirmation::Declined => return writeln!(f, "\nNothing removed."),
-            Confirmation::Confirmed => writeln!(
+        if self.confirmed || self.removed > 0 {
+            writeln!(
                 f,
                 "\nRemoved {}. Freed: {}",
                 count(self.removed, "worktree"),
                 self.freed
-            )?,
+            )?;
         }
         if self.pruned > 0 {
             writeln!(f, "Pruned {}.", count(self.pruned, "worktree record"))?;
+        }
+        if self.asked && !self.confirmed && self.removed == 0 {
+            writeln!(f, "\nNothing removed.")?;
         }
         if !self.failures.is_empty() {
             writeln!(f, "\nFailed:")?;
@@ -196,135 +197,25 @@ impl fmt::Display for Summary {
                 writeln!(f, "  {}: {:#}", failure.path.display(), failure.error)?;
             }
         }
+        if self.interrupted {
+            writeln!(f, "\nStopped. Everything not listed above is untouched.")?;
+        }
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::fs;
-    use std::path::PathBuf;
-    use std::process::Command;
-    use std::time::{Duration, SystemTime};
 
-    use crate::worktrees;
+    use super::*;
+    use crate::test_support::{Fixture, Reply, Script, git, text};
 
-    struct Answer {
-        yes: bool,
-        asked: Vec<String>,
-    }
-
-    impl Answer {
-        fn yes() -> Self {
-            Self {
-                yes: true,
-                asked: Vec::new(),
-            }
-        }
-
-        fn no() -> Self {
-            Self {
-                yes: false,
-                asked: Vec::new(),
-            }
-        }
-    }
-
-    impl Confirm for Answer {
-        fn confirm(&mut self, question: &str) -> Result<bool> {
-            self.asked.push(question.to_owned());
-            Ok(self.yes)
-        }
-    }
-
-    struct Fixture {
-        _dir: tempfile::TempDir,
-        home: PathBuf,
-        repo: PathBuf,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let home = dir.path().canonicalize().unwrap().join("home");
-            let repo = home.join("projects/app");
-            fs::create_dir_all(&repo).unwrap();
-            git(&repo, &["init", "-q", "-b", "main"]);
-            fs::write(repo.join("README.md"), "hello\n").unwrap();
-            git(&repo, &["add", "."]);
-            git(&repo, &["commit", "-q", "-m", "first"]);
-            Self {
-                _dir: dir,
-                home,
-                repo,
-            }
-        }
-
-        fn worktree(&self, name: &str) -> PathBuf {
-            self.worktree_at(&self.home.join("worktrees").join(name), name)
-        }
-
-        fn worktree_at(&self, path: &Path, branch: &str) -> PathBuf {
-            git(
-                &self.repo,
-                &["worktree", "add", "-q", "-b", branch, &text(path)],
-            );
-            path.to_owned()
-        }
-
-        fn plan(&self) -> Plan {
-            worktrees::plan(
-                &[self.home.join("projects")],
-                Duration::ZERO,
-                SystemTime::now() + Duration::from_secs(60),
-                &self.home,
-            )
-        }
-
-        fn has_branch(&self, name: &str) -> bool {
-            Command::new("git")
-                .arg("-C")
-                .arg(&self.repo)
-                .args([
-                    "show-ref",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{name}"),
-                ])
-                .status()
-                .unwrap()
-                .success()
-        }
-
-        fn records(&self) -> String {
-            git(&self.repo, &["worktree", "list", "--porcelain"])
-        }
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
-
-    fn text(path: &Path) -> String {
-        path.display().to_string()
+    fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
+        let mut summary = Summary::default();
+        super::run(plan, home, script, &mut summary).unwrap();
+        assert!(script.is_done(), "the script has replies left");
+        summary
     }
 
     #[test]
@@ -335,7 +226,7 @@ mod tests {
         let plan = fixture.plan();
         assert_eq!(plan.to_remove.len(), 2, "{plan}");
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(!first.exists());
         assert!(!second.exists());
@@ -355,12 +246,12 @@ mod tests {
         let gone = fixture.worktree("gone");
         fs::remove_dir_all(&gone).unwrap();
         let plan = fixture.plan();
-        let mut answer = Answer::no();
+        let mut answer = Script::new([Reply::No]);
 
-        run(&plan, &fixture.home, &mut answer).unwrap();
+        run(&plan, &fixture.home, &mut answer);
 
-        assert_eq!(answer.asked.len(), 1);
-        let question = &answer.asked[0];
+        assert_eq!(answer.questions.len(), 1);
+        let question = &answer.questions[0];
         assert!(question.contains("2 landed worktrees"), "{question}");
         assert!(question.contains(" kB"), "{question}");
         assert!(question.contains("1 worktree record"), "{question}");
@@ -374,12 +265,12 @@ mod tests {
         fs::remove_dir_all(&gone).unwrap();
         let plan = fixture.plan();
 
-        let summary = run(&plan, &fixture.home, &mut Answer::no()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::No]));
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
         assert!(fixture.records().contains(&text(&gone)));
-        assert_eq!(summary.confirmation, Confirmation::Declined);
+        assert!(!summary.confirmed);
         assert_eq!(summary.removed, 0);
         assert!(summary.to_string().contains("Nothing removed"), "{summary}");
     }
@@ -388,11 +279,11 @@ mod tests {
     fn asks_nothing_when_there_is_nothing_to_do() {
         let fixture = Fixture::new();
         let plan = fixture.plan();
-        let mut answer = Answer::yes();
+        let mut answer = Script::new([]);
 
-        let summary = run(&plan, &fixture.home, &mut answer).unwrap();
+        let summary = run(&plan, &fixture.home, &mut answer);
 
-        assert!(answer.asked.is_empty());
+        assert!(answer.questions.is_empty());
         assert_eq!(summary.to_string(), "");
     }
 
@@ -403,7 +294,7 @@ mod tests {
         fs::remove_dir_all(&gone).unwrap();
         let plan = fixture.plan();
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(!fixture.records().contains(&text(&gone)));
         assert_eq!(summary.pruned, 1);
@@ -418,7 +309,7 @@ mod tests {
         let plan = fixture.plan();
         fs::write(failing.join("notes.txt"), "new since the plan\n").unwrap();
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(failing.exists());
         assert!(fixture.has_branch("failing"));
@@ -436,7 +327,7 @@ mod tests {
         let plan = fixture.plan();
         let elsewhere = tempfile::tempdir().unwrap();
 
-        let summary = run(&plan, elsewhere.path(), &mut Answer::yes()).unwrap();
+        let summary = run(&plan, elsewhere.path(), &mut Script::new([Reply::Yes]));
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
@@ -456,7 +347,7 @@ mod tests {
         git(&fixture.repo, &["branch", "kept"]);
         let plan = fixture.plan();
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert_eq!(summary.removed, 1, "{summary}");
         assert!(!path.exists());
@@ -476,7 +367,7 @@ mod tests {
         let plan = fixture.plan();
         assert_eq!(plan.to_remove.len(), 1, "{plan}");
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(!path.exists());
         assert!(fixture.has_branch("main"));
@@ -493,7 +384,7 @@ mod tests {
         );
         let plan = fixture.plan();
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(!fixture.has_branch("feature"));
         assert!(summary.failures.is_empty(), "{summary}");
@@ -553,7 +444,7 @@ mod tests {
         );
         let plan = fixture.plan();
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(!fixture.has_branch("feature"));
         assert!(summary.failures.is_empty(), "{summary}");
@@ -569,7 +460,7 @@ mod tests {
         let plan = fixture.plan();
         git(&worktree, &["switch", "-q", "-c", "other"]);
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
@@ -588,7 +479,7 @@ mod tests {
         assert_eq!(plan.records_to_prune.len(), 1, "{plan}");
         fs::rename(&away, &back).unwrap();
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(fixture.records().contains(&text(&back)));
         assert_eq!(summary.pruned, 0);
@@ -601,7 +492,7 @@ mod tests {
         let plan = fixture.plan();
         fs::write(failing.join("notes.txt"), "new since the plan\n").unwrap();
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(summary.to_string().contains("Freed: 0 B"), "{summary}");
     }
@@ -615,7 +506,7 @@ mod tests {
         git(&worktree, &["add", "."]);
         git(&worktree, &["commit", "-q", "-m", "work"]);
 
-        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);

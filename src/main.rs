@@ -5,10 +5,15 @@ mod git;
 mod landed;
 mod lock;
 mod plan;
+mod prompt;
 mod removal;
+mod review;
 mod safety;
 mod size;
 mod worktrees;
+
+#[cfg(test)]
+mod test_support;
 
 use std::env;
 use std::io::{self, IsTerminal};
@@ -22,9 +27,11 @@ use clap::Parser;
 use cli::{CleanArgs, Cli, Command};
 use config::Config;
 use plan::Plan;
-use removal::Confirm;
+use prompt::{Choice, Interrupted, Launch, Prompt};
+use removal::Summary;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const STOPPED_BY_CTRL_C: u8 = 130;
 
 fn main() -> anyhow::Result<ExitCode> {
     match Cli::parse().command {
@@ -48,11 +55,30 @@ fn clean(args: &CleanArgs) -> anyhow::Result<ExitCode> {
     let _lock = lock::acquire(&home)?;
     let plan = build_plan(&config, &home);
     print!("{plan}");
-    let summary = removal::run(&plan, &home, &mut Terminal)?;
+    let summary = remove_then_review(&plan, &home, &mut Terminal, &mut prompt::System)?;
     print!("{summary}");
+    if summary.interrupted {
+        return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
+    }
     Ok(exit_code(
         plan.failures.is_empty() && summary.failures.is_empty(),
     ))
+}
+
+fn remove_then_review(
+    plan: &Plan,
+    home: &Path,
+    prompt: &mut dyn Prompt,
+    launch: &mut dyn Launch,
+) -> anyhow::Result<Summary> {
+    let mut summary = Summary::default();
+    let answered = removal::run(plan, home, prompt, &mut summary)
+        .and_then(|()| review::ask_each(plan, home, prompt, launch, &mut summary));
+    match answered {
+        Err(error) if error.is::<Interrupted>() => summary.interrupted = true,
+        answered => answered?,
+    }
+    Ok(summary)
 }
 
 fn build_plan(config: &Config, home: &Path) -> Plan {
@@ -70,11 +96,36 @@ fn exit_code(succeeded: bool) -> ExitCode {
 
 struct Terminal;
 
-impl Confirm for Terminal {
+impl Prompt for Terminal {
+    fn show(&mut self, text: &str) {
+        eprint!("{text}");
+    }
+
     fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
-        Ok(dialoguer::Confirm::new()
+        let answer = dialoguer::Confirm::new()
             .with_prompt(question)
             .default(false)
-            .interact()?)
+            .interact_opt();
+        Ok(stopped_on_ctrl_c(answer)?.unwrap_or(false))
     }
+
+    fn choose(&mut self, question: &str, choices: &[Choice]) -> anyhow::Result<Choice> {
+        let keep = choices
+            .iter()
+            .position(|choice| *choice == Choice::Keep)
+            .unwrap_or_default();
+        let answer = dialoguer::Select::new()
+            .with_prompt(question)
+            .items(choices)
+            .default(keep)
+            .interact_opt();
+        Ok(stopped_on_ctrl_c(answer)?.map_or(Choice::Keep, |index| choices[index]))
+    }
+}
+
+fn stopped_on_ctrl_c<T>(answer: dialoguer::Result<T>) -> anyhow::Result<T> {
+    answer.map_err(|error| match error {
+        dialoguer::Error::IO(io) if io.kind() == io::ErrorKind::Interrupted => Interrupted.into(),
+        error => error.into(),
+    })
 }
