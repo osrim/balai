@@ -17,9 +17,9 @@ Mac.
   browser, its branch on GitHub, or its folder in Finder, or delete only the
   worktree after a second question.
 - Prunes the records of worktrees whose folders are gone.
-- Shows the plan, with sizes, before it removes anything. The worktrees to
-  review come first by what deleting them would lose, uncommitted changes at
-  the top. A dry run stops there.
+- Shows the plan, with sizes, before it removes anything. It sorts the
+  worktrees to review by what deleting them would lose, uncommitted changes
+  first. A dry run stops there.
 
 ## Safety
 
