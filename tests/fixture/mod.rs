@@ -241,6 +241,14 @@ exec \"{real}\" \"$@\"\n",
         path
     }
 
+    /// Makes `~/code` the only root, so worktrees under it can be removed.
+    pub fn code_root(&self) -> PathBuf {
+        let code = self.root.join("home/code");
+        fs::create_dir_all(&code).expect("code root");
+        self.write_config(&format!("roots = [{code:?}]\n"));
+        code
+    }
+
     pub fn dry_run_command(&self) -> Command {
         self.command(&["clean", "--dry-run"])
     }
@@ -287,6 +295,13 @@ exec \"{real}\" \"$@\"\n",
         assert!(output.status.success(), "{}", text(&output.stderr));
         text(&output.stdout)
     }
+}
+
+/// An idle worktree on a new branch `name` at `path`, linked to `repo`.
+pub fn idle_worktree_at(repo: &Path, path: &Path, name: &str) -> PathBuf {
+    run(git(repo, &["worktree", "add", "-q", "-b", name]).arg(path));
+    age_worktree(path);
+    path.to_owned()
 }
 
 pub fn installed(program: &str) -> PathBuf {
