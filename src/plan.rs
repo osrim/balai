@@ -69,6 +69,26 @@ impl Plan {
         repositories
     }
 
+    /// Adds everything `other` holds after what this plan holds.
+    pub fn append(&mut self, other: Plan) {
+        let Plan {
+            to_remove,
+            reviews,
+            skipped,
+            records_to_prune,
+            skipped_checks,
+            failures,
+            default_branches,
+        } = other;
+        self.to_remove.extend(to_remove);
+        self.reviews.extend(reviews);
+        self.skipped.extend(skipped);
+        self.records_to_prune.extend(records_to_prune);
+        self.skipped_checks.extend(skipped_checks);
+        self.failures.extend(failures);
+        self.default_branches.extend(default_branches);
+    }
+
     pub fn repositories_with_stale_records(&self) -> Vec<&Path> {
         let mut repositories: Vec<&Path> = Vec::new();
         for record in &self.records_to_prune {

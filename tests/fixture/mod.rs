@@ -24,7 +24,7 @@ impl Fixture {
         fs::create_dir_all(root.join("projects")).expect("projects dir");
         fs::create_dir_all(root.join("home/worktrees")).expect("worktrees dir");
         fs::create_dir_all(root.join("bin")).expect("bin dir");
-        symlink(installed_git(), root.join("bin/git")).expect("git on the test PATH");
+        symlink(installed("git"), root.join("bin/git")).expect("git on the test PATH");
         let fixture = Self { _dir: dir, root };
         fixture.write_script(
             "ssh",
@@ -116,7 +116,47 @@ esac\n",
             &format!(
                 "printf '%s\\n' \"$*\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
                 log.display(),
-                installed_git().display()
+                installed("git").display()
+            ),
+        );
+        log
+    }
+
+    /// Logs the start and end of each `git fetch`, which waits `delay` seconds before it runs.
+    pub fn trace_git_fetches(&self, delay: &str) -> PathBuf {
+        let log = self.root.join("fetches.log");
+        let git = self.root.join("bin/git");
+        fs::remove_file(&git).expect("remove the git link before writing over it");
+        self.write_script(
+            "git",
+            &format!(
+                "case \" $* \" in\n\
+  *' fetch '*)\n\
+    echo start >> \"{log}\"\n\
+    \"{sleep}\" {delay} || exit 1\n\
+    \"{real}\" \"$@\"\n\
+    status=$?\n\
+    echo end >> \"{log}\"\n\
+    exit $status ;;\n\
+esac\n\
+exec \"{real}\" \"$@\"\n",
+                log = log.display(),
+                real = installed("git").display(),
+                sleep = installed("sleep").display(),
+            ),
+        );
+        log
+    }
+
+    /// Logs the start and end of each gh call; gh is logged in and finds no pull request.
+    pub fn trace_gh(&self) -> PathBuf {
+        let log = self.root.join("gh-calls.log");
+        self.write_script(
+            "gh",
+            &format!(
+                "echo \"start $1 $2\" >> \"{log}\"\n\"{sleep}\" 0.05 || exit 1\necho end >> \"{log}\"\n",
+                log = log.display(),
+                sleep = installed("sleep").display(),
             ),
         );
         log
@@ -175,11 +215,11 @@ esac\n",
     }
 }
 
-pub fn installed_git() -> PathBuf {
+pub fn installed(program: &str) -> PathBuf {
     env::split_paths(&env::var_os("PATH").expect("PATH is set"))
-        .map(|dir| dir.join("git"))
+        .map(|dir| dir.join(program))
         .find(|path| path.is_file())
-        .expect("git is installed")
+        .unwrap_or_else(|| panic!("{program} is installed"))
 }
 
 pub fn head(worktree: &Path) -> String {

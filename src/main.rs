@@ -1,6 +1,7 @@
 mod cli;
 mod config;
 mod display;
+mod fetch;
 mod gh;
 mod git;
 mod identity;
