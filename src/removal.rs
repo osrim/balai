@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::git;
 use crate::plan::{Candidate, Failure, Plan};
@@ -55,9 +55,7 @@ fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
         {
             summary.failures.push(Failure {
                 path: candidate.path.clone(),
-                error: error.context(format!(
-                    "removed the worktree, but kept the branch {branch}"
-                )),
+                error: error.context("removed the worktree"),
             });
         }
     }
@@ -117,9 +115,31 @@ fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
 
 fn delete_branch_at(repo: &Path, branch: &str, head: &str) -> Result<()> {
     let reference = format!("refs/heads/{branch}");
-    let tip = git::query(git::at(repo).args(["rev-parse", "--verify", "--quiet", &reference]))?;
-    if tip.as_deref().map(<[u8]>::trim_ascii_end) == Some(head.as_bytes()) {
-        git::output(git::at(repo).args(["branch", "-D", branch]))?;
+    let checked_out_in =
+        git::output(git::at(repo).args(["for-each-ref", "--format=%(worktreepath)", &reference]))?;
+    let checked_out_in = checked_out_in.trim_ascii();
+    if !checked_out_in.is_empty() {
+        bail!(
+            "kept the branch {branch}, checked out in {}",
+            String::from_utf8_lossy(checked_out_in)
+        );
+    }
+    git::output(git::at(repo).args(["update-ref", "-d", &reference, head]))
+        .with_context(|| format!("kept the branch {branch}"))?;
+    remove_branch_config(repo, branch)
+        .with_context(|| format!("deleted the branch {branch}, but kept its config"))
+}
+
+fn remove_branch_config(repo: &Path, branch: &str) -> Result<()> {
+    let names =
+        git::output(git::at(repo).args(["config", "--local", "--name-only", "--list", "-z"]))?;
+    let section = format!("branch.{branch}");
+    let key_prefix = format!("{section}.");
+    if names
+        .split(|byte| *byte == 0)
+        .any(|name| name.starts_with(key_prefix.as_bytes()))
+    {
+        git::output(git::at(repo).args(["config", "--local", "--remove-section", &section]))?;
     }
     Ok(())
 }
@@ -438,6 +458,52 @@ mod tests {
         assert!(!path.exists());
         assert!(fixture.has_branch("main"));
         assert!(summary.failures.is_empty(), "{summary}");
+    }
+
+    #[test]
+    fn deletes_the_branch_config_with_the_branch() {
+        let fixture = Fixture::new();
+        fixture.worktree("feature");
+        git(
+            &fixture.repo,
+            &["config", "branch.feature.remote", "origin"],
+        );
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(!fixture.has_branch("feature"));
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(!git(&fixture.repo, &["config", "--list"]).contains("branch.feature."));
+    }
+
+    #[test]
+    fn keeps_and_reports_a_branch_whose_tip_moved() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["branch", "feature"]);
+        let planned = git(&fixture.repo, &["rev-parse", "feature"]);
+        git(
+            &fixture.repo,
+            &["commit", "-q", "--allow-empty", "-m", "later"],
+        );
+        git(&fixture.repo, &["branch", "-f", "feature", "main"]);
+
+        let result = delete_branch_at(&fixture.repo, "feature", planned.trim());
+
+        assert!(result.is_err());
+        assert!(fixture.has_branch("feature"));
+    }
+
+    #[test]
+    fn keeps_a_branch_checked_out_in_another_worktree() {
+        let fixture = Fixture::new();
+        fixture.worktree("feature");
+        let head = git(&fixture.repo, &["rev-parse", "feature"]);
+
+        let result = delete_branch_at(&fixture.repo, "feature", head.trim());
+
+        assert!(result.is_err());
+        assert!(fixture.has_branch("feature"));
     }
 
     #[test]
