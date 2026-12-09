@@ -4,7 +4,7 @@ use std::fmt;
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
@@ -22,8 +22,9 @@ const POLL: Duration = Duration::from_millis(10);
 
 const INTERRUPTS: [c_int; 3] = [SIGINT, SIGTERM, SIGHUP];
 
-/// Set by the signal handler, so the thread the signal lands on knows before it runs on.
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// The signal that interrupted balai, or 0. Set by the signal handler, so the thread the
+/// signal lands on knows before it runs on.
+static INTERRUPTED_BY: AtomicUsize = AtomicUsize::new(0);
 
 /// The process groups of the calls still running, ended when balai is interrupted.
 static RUNNING: Mutex<Vec<Pid>> = Mutex::new(Vec::new());
@@ -65,18 +66,31 @@ pub fn seconds(duration: Duration) -> String {
 /// The calls run in their own sessions, so the terminal's signals no longer reach them.
 pub fn end_calls_on_interrupt() -> io::Result<()> {
     for signal in INTERRUPTS {
-        signal_hook::flag::register(signal, &INTERRUPTED)?;
+        record_interrupt(signal)?;
     }
     let mut signals = Signals::new(INTERRUPTS)?;
     thread::Builder::new()
         .name("interrupt".to_owned())
         .spawn(move || {
             if let Some(signal) = signals.forever().next() {
-                kill_all();
-                let _ = signal_hook::low_level::emulate_default_handler(signal);
+                end_by(signal);
             }
         })?;
+    // A signal that came before the listener was registered reached only the handler.
+    halt_if_interrupted();
     Ok(())
+}
+
+fn record_interrupt(signal: c_int) -> io::Result<()> {
+    let value = usize::try_from(signal).map_err(io::Error::other)?;
+    signal_hook::flag::register_usize(signal, &INTERRUPTED_BY, value).map(drop)
+}
+
+fn interrupted_by() -> Option<c_int> {
+    match INTERRUPTED_BY.load(Ordering::SeqCst) {
+        0 => None,
+        signal => c_int::try_from(signal).ok(),
+    }
 }
 
 fn kill_all() {
@@ -85,12 +99,17 @@ fn kill_all() {
     }
 }
 
-/// Once balai is interrupted, never returns: the interrupt thread ends balai by the signal,
-/// so nothing that the signal cut short is reported.
+/// Once balai is interrupted, kills every running call and ends balai by the signal, so
+/// nothing that the signal cut short is reported.
 pub fn halt_if_interrupted() {
-    while INTERRUPTED.load(Ordering::SeqCst) {
-        thread::park();
+    if let Some(signal) = interrupted_by() {
+        end_by(signal);
     }
+}
+
+fn end_by(signal: c_int) {
+    kill_all();
+    let _ = signal_hook::low_level::emulate_default_handler(signal);
 }
 
 fn running() -> MutexGuard<'static, Vec<Pid>> {
@@ -149,7 +168,7 @@ impl Call {
         let mut running = running();
         let child = command.spawn()?;
         let group = Pid::from_child(&child);
-        if INTERRUPTED.load(Ordering::SeqCst) {
+        if interrupted_by().is_some() {
             let _ = kill_process_group(group, Signal::KILL);
         }
         running.push(group);
@@ -251,6 +270,7 @@ impl Drain {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
@@ -410,6 +430,68 @@ mod tests {
         let (pid, session) = session.into_inner().unwrap().expect("the command started");
         assert_eq!(session, pid);
         assert_ne!(session, getsid(None).unwrap());
+    }
+
+    /// Makes the copy of the test binary play the interrupted balai.
+    const INTERRUPTED_RUN: &str = "BALAI_TEST_INTERRUPTED_RUN";
+
+    #[test]
+    fn ctrl_c_before_the_listener_starts_still_ends_balai_by_sigint_and_its_calls() {
+        if let Some(dir) = env::var_os(INTERRUPTED_RUN) {
+            let pid_file = Path::new(&dir).join("pid");
+            let script = format!(
+                "echo $$ > {:?}.new; mv {0:?}.new {0:?}; exec sleep 60",
+                pid_file
+            );
+            thread::spawn(move || run(&mut sh(&script), LONG, || false));
+            while !pid_file.exists() {
+                thread::sleep(POLL);
+            }
+            record_interrupt(SIGINT).unwrap();
+            signal_hook::low_level::raise(SIGINT).unwrap();
+            end_calls_on_interrupt().unwrap();
+            halt_if_interrupted();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut copy = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "detached::tests::ctrl_c_before_the_listener_starts_still_ends_balai_by_sigint_and_its_calls",
+            ])
+            .env(INTERRUPTED_RUN, dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid_file = dir.path().join("pid");
+        let started = Instant::now();
+        while !pid_file.exists() {
+            assert!(started.elapsed() < LONG, "the call didn't start");
+            thread::sleep(POLL);
+        }
+
+        let interrupted = Instant::now();
+        let status = loop {
+            if let Some(status) = copy.try_wait().unwrap() {
+                break status;
+            }
+            if interrupted.elapsed() > Duration::from_secs(1) {
+                copy.kill().unwrap();
+                panic!("still running 1 s after the interrupt");
+            }
+            thread::sleep(POLL);
+        };
+
+        assert_eq!(status.signal(), Some(SIGINT), "{status:?}");
+        let ended = Instant::now();
+        while is_running(&pid_file) {
+            assert!(
+                ended.elapsed() < Duration::from_secs(1),
+                "the call still runs"
+            );
+            thread::sleep(POLL);
+        }
     }
 
     #[test]
