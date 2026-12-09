@@ -185,7 +185,9 @@ fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
 }
 
 fn path_from_line(output: &[u8]) -> PathBuf {
-    PathBuf::from(OsStr::from_bytes(output.trim_ascii_end()))
+    PathBuf::from(OsStr::from_bytes(
+        output.strip_suffix(b"\n").unwrap_or(output),
+    ))
 }
 
 #[cfg(test)]
@@ -231,6 +233,14 @@ worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points
         let entries = parse_list(b"worktree /repo\0\0worktree /wt/odd\nname\0\0");
 
         assert_eq!(entries[1].path, PathBuf::from("/wt/odd\nname"));
+    }
+
+    #[test]
+    fn path_from_line_keeps_trailing_whitespace_in_the_path() {
+        assert_eq!(
+            path_from_line(b"/repos/bare \n"),
+            PathBuf::from("/repos/bare ")
+        );
     }
 
     #[test]
