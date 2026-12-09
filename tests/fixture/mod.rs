@@ -132,9 +132,13 @@ esac\n",
     }
 
     pub fn dry_run_command(&self) -> Command {
+        self.command(&["clean", "--dry-run"])
+    }
+
+    pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_balai"));
         command
-            .args(["clean", "--dry-run"])
+            .args(args)
             .env("HOME", self.root.join("home"))
             .env("PATH", self.root.join("bin"))
             .env("GIT_SSH_COMMAND", self.root.join("bin/ssh"))

@@ -1,20 +1,40 @@
+#![allow(dead_code, reason = "each test crate uses part of the harness")]
+
+mod screen;
+
 use std::fs::File;
-use std::io::{ErrorKind, Read};
-use std::os::fd::OwnedFd;
-use std::process::{Command, ExitStatus, Stdio};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, OFlags};
-use rustix::io::Errno;
+use rustix::io::{Errno, ioctl_fionread};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{LocalModes, Termios, Winsize, tcgetattr, tcsetwinsize};
 
-/// A pseudo-terminal: give its `stdio()` to a command's streams, then `run` it.
+pub use screen::Screen;
+
+const COLUMNS: u16 = 80;
+const ROWS: u16 = 24;
+const PATIENCE: Duration = Duration::from_secs(20);
+const QUIET: Duration = Duration::from_millis(100);
+
+/// A pseudo-terminal: give its `stdio()` to a command's streams, then `run` or `spawn` it.
 pub struct Pty {
     controller: OwnedFd,
     terminal: OwnedFd,
+    rows: u16,
 }
 
 impl Pty {
     pub fn open() -> Self {
+        Self::with_rows(ROWS)
+    }
+
+    pub fn with_rows(rows: u16) -> Self {
         let controller = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("open a pty");
         grantpt(&controller).expect("grant the pty");
         unlockpt(&controller).expect("unlock the pty");
@@ -25,9 +45,11 @@ impl Pty {
             Mode::empty(),
         )
         .expect("open the pty terminal");
+        set_size(&controller, COLUMNS, rows);
         Self {
             controller,
             terminal,
+            rows,
         }
     }
 
@@ -35,24 +57,178 @@ impl Pty {
         Stdio::from(self.terminal.try_clone().expect("clone the pty terminal"))
     }
 
+    pub fn modes(&self) -> Termios {
+        tcgetattr(&self.terminal).expect("read the terminal modes")
+    }
+
     /// Runs `command` to its exit, and returns its status and every byte it wrote to the pty.
-    pub fn run(self, mut command: Command) -> (ExitStatus, String) {
-        let mut child = command.spawn().expect("command starts");
+    pub fn run(self, command: Command) -> (ExitStatus, String) {
+        let ended = self.spawn(command).finish();
+        (ended.status, ended.output)
+    }
+
+    pub fn spawn(self, mut command: Command) -> Session {
+        let child = command.spawn().expect("command starts");
         drop(command);
-        drop(self.terminal);
-        let mut controller = File::from(self.controller);
-        let mut written = Vec::new();
-        let mut buffer = [0; 4096];
-        loop {
-            match controller.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(length) => written.extend_from_slice(&buffer[..length]),
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => break,
-                Err(error) => panic!("read the pty: {error}"),
-            }
+        let controller = File::from(self.controller);
+        let output = Arc::default();
+        let reader = {
+            let mut controller = controller.try_clone().expect("clone the pty controller");
+            let output = Arc::clone(&output);
+            thread::spawn(move || read_all(&mut controller, &output))
+        };
+        Session {
+            child,
+            controller,
+            terminal: self.terminal,
+            output,
+            reader,
+            resizes: Vec::new(),
+            rows: self.rows,
         }
-        let status = child.wait().expect("command exits");
-        (status, String::from_utf8_lossy(&written).into_owned())
+    }
+}
+
+/// A command running on a pty, read as it writes.
+pub struct Session {
+    child: Child,
+    controller: File,
+    terminal: OwnedFd,
+    output: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
+    resizes: Vec<(usize, u16)>,
+    rows: u16,
+}
+
+pub struct Ended {
+    pub status: ExitStatus,
+    pub modes: Termios,
+    pub output: String,
+    pub screen: Screen,
+}
+
+impl Session {
+    /// Waits until the command has written `text` and waits for a key.
+    pub fn wait_for_question(&self, text: &str) {
+        self.wait_until(&format!("{text:?}"), || self.output().contains(text));
+        self.wait_for_a_key();
+    }
+
+    pub fn send(&mut self, keys: &str) {
+        self.controller
+            .write_all(keys.as_bytes())
+            .expect("type into the pty");
+    }
+
+    /// Types `keys`, then waits until the command has read them and waits for the next key.
+    pub fn press(&mut self, keys: &str) {
+        self.send(keys);
+        self.wait_for_a_key();
+    }
+
+    pub fn set_columns(&mut self, columns: u16) {
+        self.resizes.push((self.written(), columns));
+        set_size(&self.controller, columns, self.rows);
+    }
+
+    pub fn finish(mut self) -> Ended {
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("check the command") {
+                break status;
+            }
+            if started.elapsed() > PATIENCE {
+                self.child.kill().expect("stop the command");
+                panic!("the command did not exit:\n{:?}", self.output());
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        let modes = tcgetattr(&self.terminal).expect("read the terminal modes");
+        drop(self.terminal);
+        self.reader.join().expect("pty reader");
+        let output = String::from_utf8(self.output.lock().expect("pty output").clone())
+            .expect("UTF-8 output");
+        let mut screen = Screen::new(COLUMNS, self.rows);
+        let mut fed = 0;
+        for (at, columns) in self.resizes {
+            screen.feed(&output[fed..at]);
+            screen.set_columns(columns);
+            fed = at;
+        }
+        screen.feed(&output[fed..]);
+        Ended {
+            status,
+            modes,
+            output,
+            screen,
+        }
+    }
+
+    /// Keys sent before the command reads in raw mode can be lost: Ctrl-C would become a signal.
+    fn wait_for_a_key(&self) {
+        let mut written = self.written();
+        let mut quiet_since = Instant::now();
+        self.wait_until("the command to read a key", || {
+            if self.written() != written {
+                written = self.written();
+                quiet_since = Instant::now();
+            }
+            quiet_since.elapsed() > QUIET && self.unread_input() == 0 && self.reads_raw_keys()
+        });
+    }
+
+    fn reads_raw_keys(&self) -> bool {
+        let modes = tcgetattr(&self.terminal).expect("read the terminal modes");
+        !modes.local_modes.contains(LocalModes::ICANON)
+    }
+
+    fn unread_input(&self) -> u64 {
+        ioctl_fionread(&self.terminal).expect("count unread input")
+    }
+
+    fn written(&self) -> usize {
+        self.output.lock().expect("pty output").len()
+    }
+
+    fn output(&self) -> String {
+        String::from_utf8_lossy(&self.output.lock().expect("pty output")).into_owned()
+    }
+
+    fn wait_until(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(
+                started.elapsed() < PATIENCE,
+                "waited for {what}:\n{:?}",
+                self.output()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn set_size(controller: impl AsFd, columns: u16, rows: u16) {
+    let size = Winsize {
+        ws_row: rows,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    tcsetwinsize(controller, size).expect("set the pty size");
+}
+
+fn read_all(controller: &mut File, output: &Mutex<Vec<u8>>) {
+    let mut buffer = [0; 4096];
+    loop {
+        match controller.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(length) => output
+                .lock()
+                .expect("pty output")
+                .extend_from_slice(&buffer[..length]),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => break,
+            Err(error) => panic!("read the pty: {error}"),
+        }
     }
 }
