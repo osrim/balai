@@ -1,0 +1,439 @@
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::Path;
+
+use anyhow::{Result, bail};
+
+use crate::git;
+use crate::plan::{Candidate, Failure, Plan};
+use crate::safety;
+use crate::size::Size;
+
+pub trait Confirm {
+    fn confirm(&mut self, question: &str) -> Result<bool>;
+}
+
+#[derive(Debug, Default)]
+pub struct Summary {
+    pub declined: bool,
+    pub removed: usize,
+    pub freed: Size,
+    pub pruned: usize,
+    pub failures: Vec<Failure>,
+}
+
+pub fn run(plan: &Plan, home: &Path, confirm: &mut dyn Confirm) -> Result<Summary> {
+    let Some(question) = question(plan) else {
+        return Ok(Summary::default());
+    };
+    if !confirm.confirm(&question)? {
+        return Ok(Summary {
+            declined: true,
+            ..Summary::default()
+        });
+    }
+    let mut summary = Summary::default();
+    remove_landed(plan, home, &mut summary);
+    prune_records(plan, &mut summary);
+    Ok(summary)
+}
+
+fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
+    for candidate in &plan.to_remove {
+        if let Err(error) = remove_worktree(candidate, home) {
+            summary.failures.push(Failure {
+                path: candidate.path.clone(),
+                error,
+            });
+            continue;
+        }
+        summary.removed += 1;
+        summary.freed = summary.freed + candidate.size;
+        if let Some(branch) = &candidate.branch
+            && let Err(error) = delete_branch_at(&candidate.repo, branch, &candidate.head)
+        {
+            summary.failures.push(Failure {
+                path: candidate.path.clone(),
+                error: error.context(format!(
+                    "removed the worktree, but kept the branch {branch}"
+                )),
+            });
+        }
+    }
+}
+
+fn prune_records(plan: &Plan, summary: &mut Summary) {
+    let repos: BTreeSet<&Path> = plan
+        .records_to_prune
+        .iter()
+        .map(|record| record.repo.as_path())
+        .collect();
+    for repo in repos {
+        match git::output(git::at(repo).args(["worktree", "prune"])) {
+            Ok(_) => {
+                summary.pruned += plan
+                    .records_to_prune
+                    .iter()
+                    .filter(|record| record.repo == repo)
+                    .count();
+            }
+            Err(error) => summary.failures.push(Failure {
+                path: repo.to_owned(),
+                error,
+            }),
+        }
+    }
+}
+
+fn question(plan: &Plan) -> Option<String> {
+    let total: Size = plan.to_remove.iter().map(|candidate| candidate.size).sum();
+    let remove = format!(
+        "{} ({total})",
+        count(plan.to_remove.len(), "landed worktree")
+    );
+    let prune = count(plan.records_to_prune.len(), "worktree record");
+    match (plan.to_remove.is_empty(), plan.records_to_prune.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("Remove {remove}?")),
+        (true, false) => Some(format!("Prune {prune}?")),
+        (false, false) => Some(format!("Remove {remove} and prune {prune}?")),
+    }
+}
+
+fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
+    safety::removable(&candidate.path, home)?;
+    let head = git::output(git::at(&candidate.path).args(["rev-parse", "HEAD"]))?;
+    if head.trim_ascii_end() != candidate.head.as_bytes() {
+        bail!("HEAD moved since the plan, so balai kept this worktree");
+    }
+    git::output(
+        git::at(&candidate.repo)
+            .args(["worktree", "remove"])
+            .arg(&candidate.path),
+    )?;
+    Ok(())
+}
+
+fn delete_branch_at(repo: &Path, branch: &str, head: &str) -> Result<()> {
+    let reference = format!("refs/heads/{branch}");
+    let tip = git::query(git::at(repo).args(["rev-parse", "--verify", "--quiet", &reference]))?;
+    if tip.as_deref().map(<[u8]>::trim_ascii_end) == Some(head.as_bytes()) {
+        git::output(git::at(repo).args(["branch", "-D", branch]))?;
+    }
+    Ok(())
+}
+
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.declined {
+            return writeln!(f, "\nNothing removed.");
+        }
+        if self.removed > 0 {
+            writeln!(
+                f,
+                "\nRemoved {}. Freed: {}",
+                count(self.removed, "worktree"),
+                self.freed
+            )?;
+        }
+        if self.pruned > 0 {
+            writeln!(f, "Pruned {}.", count(self.pruned, "worktree record"))?;
+        }
+        if !self.failures.is_empty() {
+            writeln!(f, "\nFailed:")?;
+            for failure in &self.failures {
+                writeln!(f, "  {}: {:#}", failure.path.display(), failure.error)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::{Duration, SystemTime};
+
+    use crate::worktrees;
+
+    struct Answer {
+        yes: bool,
+        asked: Vec<String>,
+    }
+
+    impl Answer {
+        fn yes() -> Self {
+            Self {
+                yes: true,
+                asked: Vec::new(),
+            }
+        }
+
+        fn no() -> Self {
+            Self {
+                yes: false,
+                asked: Vec::new(),
+            }
+        }
+    }
+
+    impl Confirm for Answer {
+        fn confirm(&mut self, question: &str) -> Result<bool> {
+            self.asked.push(question.to_owned());
+            Ok(self.yes)
+        }
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        home: PathBuf,
+        repo: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().canonicalize().unwrap().join("home");
+            let repo = home.join("projects/app");
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            fs::write(repo.join("README.md"), "hello\n").unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", "first"]);
+            Self {
+                _dir: dir,
+                home,
+                repo,
+            }
+        }
+
+        fn worktree(&self, name: &str) -> PathBuf {
+            self.worktree_at(&self.home.join("worktrees").join(name), name)
+        }
+
+        fn worktree_at(&self, path: &Path, branch: &str) -> PathBuf {
+            git(
+                &self.repo,
+                &["worktree", "add", "-q", "-b", branch, &text(path)],
+            );
+            path.to_owned()
+        }
+
+        fn plan(&self) -> Plan {
+            worktrees::plan(
+                &[self.home.join("projects")],
+                Duration::ZERO,
+                SystemTime::now() + Duration::from_secs(60),
+                &self.home,
+            )
+        }
+
+        fn has_branch(&self, name: &str) -> bool {
+            Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args([
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{name}"),
+                ])
+                .status()
+                .unwrap()
+                .success()
+        }
+
+        fn records(&self) -> String {
+            git(&self.repo, &["worktree", "list", "--porcelain"])
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn text(path: &Path) -> String {
+        path.display().to_string()
+    }
+
+    #[test]
+    fn yes_removes_each_landed_worktree_and_its_branch() {
+        let fixture = Fixture::new();
+        let first = fixture.worktree("first");
+        let second = fixture.worktree("second");
+        let plan = fixture.plan();
+        assert_eq!(plan.to_remove.len(), 2, "{plan}");
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(!first.exists());
+        assert!(!second.exists());
+        assert!(!fixture.has_branch("first"));
+        assert!(!fixture.has_branch("second"));
+        assert_eq!(summary.removed, 2);
+        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(summary.freed.bytes > 0);
+        assert!(summary.to_string().contains("Freed"), "{summary}");
+    }
+
+    #[test]
+    fn asks_once_naming_the_worktrees_their_size_and_the_records_to_prune() {
+        let fixture = Fixture::new();
+        fixture.worktree("first");
+        fixture.worktree("second");
+        let gone = fixture.worktree("gone");
+        fs::remove_dir_all(&gone).unwrap();
+        let plan = fixture.plan();
+        let mut answer = Answer::no();
+
+        run(&plan, &fixture.home, &mut answer).unwrap();
+
+        assert_eq!(answer.asked.len(), 1);
+        let question = &answer.asked[0];
+        assert!(question.contains("2 landed worktrees"), "{question}");
+        assert!(question.contains(" kB"), "{question}");
+        assert!(question.contains("1 worktree record"), "{question}");
+    }
+
+    #[test]
+    fn no_removes_nothing() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let gone = fixture.worktree("gone");
+        fs::remove_dir_all(&gone).unwrap();
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::no()).unwrap();
+
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("feature"));
+        assert!(fixture.records().contains(&text(&gone)));
+        assert!(summary.declined);
+        assert_eq!(summary.removed, 0);
+        assert!(summary.to_string().contains("Nothing removed"), "{summary}");
+    }
+
+    #[test]
+    fn asks_nothing_when_there_is_nothing_to_do() {
+        let fixture = Fixture::new();
+        let plan = fixture.plan();
+        let mut answer = Answer::yes();
+
+        let summary = run(&plan, &fixture.home, &mut answer).unwrap();
+
+        assert!(answer.asked.is_empty());
+        assert_eq!(summary.to_string(), "");
+    }
+
+    #[test]
+    fn yes_prunes_records_whose_folders_are_gone() {
+        let fixture = Fixture::new();
+        let gone = fixture.worktree("gone");
+        fs::remove_dir_all(&gone).unwrap();
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(!fixture.records().contains(&text(&gone)));
+        assert_eq!(summary.pruned, 1);
+    }
+
+    #[test]
+    fn a_failed_removal_is_reported_and_the_others_continue() {
+        let fixture = Fixture::new();
+        let failing = fixture.worktree("failing");
+        let other = fixture.worktree("other");
+        let plan = fixture.plan();
+        fs::write(failing.join("notes.txt"), "new since the plan\n").unwrap();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(failing.exists());
+        assert!(fixture.has_branch("failing"));
+        assert!(!other.exists());
+        assert_eq!(summary.removed, 1);
+        assert_eq!(summary.failures.len(), 1, "{summary}");
+        assert_eq!(summary.failures[0].path, failing);
+        assert!(summary.to_string().contains("Failed"), "{summary}");
+    }
+
+    #[test]
+    fn refuses_a_path_outside_home_at_removal_time() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let plan = fixture.plan();
+        let elsewhere = tempfile::tempdir().unwrap();
+
+        let summary = run(&plan, elsewhere.path(), &mut Answer::yes()).unwrap();
+
+        assert!(worktree.exists());
+        assert!(fixture.has_branch("feature"));
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("outside your home folder"), "{failure}");
+    }
+
+    #[test]
+    fn deletes_no_branch_for_a_detached_worktree() {
+        let fixture = Fixture::new();
+        let path = fixture.home.join("worktrees/detached");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", "--detach", &text(&path)],
+        );
+        git(&fixture.repo, &["branch", "kept"]);
+        let plan = fixture.plan();
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert_eq!(summary.removed, 1, "{summary}");
+        assert!(!path.exists());
+        assert!(fixture.has_branch("main"));
+        assert!(fixture.has_branch("kept"));
+    }
+
+    #[test]
+    fn does_not_remove_a_worktree_whose_head_moved_since_the_plan() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let plan = fixture.plan();
+        fs::write(worktree.join("work.txt"), "work\n").unwrap();
+        git(&worktree, &["add", "."]);
+        git(&worktree, &["commit", "-q", "-m", "work"]);
+
+        let summary = run(&plan, &fixture.home, &mut Answer::yes()).unwrap();
+
+        assert!(worktree.exists());
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("HEAD moved"), "{failure}");
+    }
+}
