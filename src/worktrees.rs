@@ -382,7 +382,7 @@ fn names(output: &[u8]) -> impl Iterator<Item = &OsStr> {
         .map(OsStr::from_bytes)
 }
 
-pub fn path_from_line(output: &[u8]) -> PathBuf {
+fn path_from_line(output: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(
         output.strip_suffix(b"\n").unwrap_or(output),
     ))
