@@ -172,7 +172,13 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
     session.send(CTRL_C);
     let ended = session.finish();
 
-    assert_eq!(ended.status.signal(), Some(SIGINT), "{:?}", ended.output);
+    assert_eq!(
+        ended.status.signal(),
+        Some(SIGINT),
+        "{:?}\n{:?}",
+        ended.status,
+        ended.output
+    );
     let last_draw = ended.output.rfind(REMOVING).expect("the live line");
     assert!(
         !ended.output[last_draw..].contains("\r\x1b[K"),
