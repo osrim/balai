@@ -1,0 +1,17 @@
+# Unattended runs don't fetch by default
+
+An interactive run fetches the default branch before the landed check. An
+unattended run doesn't, unless the user turns fetching on in setup. A fetch
+over SSH can trigger a passphrase prompt, or an approval dialog from an agent
+such as 1Password or Secretive, at a time when nobody is at the Mac. Without
+a fetch, the landed check uses the last fetched refs. Stale refs can only hide
+a landing, never invent one, so the cost is that a landed worktree waits for a
+later run, and setup says so.
+
+## Considered options
+
+- **Always fetch, with prompts turned off and a timeout:** this still leaves
+  approval dialogs from SSH agents.
+- **Ask GitHub through `gh` whether HEAD is in the default branch:** this
+  avoids SSH, but works only for GitHub remotes and adds a second way to run
+  the same check.
