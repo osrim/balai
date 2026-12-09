@@ -176,15 +176,13 @@ pub fn head(worktree: &Path) -> String {
 pub fn git(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
+        // Detached auto maintenance would keep writing to the repo after git returns.
+        .args(["-c", "maintenance.auto=false"])
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        // Detached auto maintenance would keep writing to the repo after git returns.
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
-        .env("GIT_CONFIG_VALUE_0", "false")
         .env("GIT_AUTHOR_NAME", "Test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test")
