@@ -42,6 +42,16 @@ impl Fixture {
         repo
     }
 
+    fn cloned_repo(&self, name: &str, default_branch: &str) -> (PathBuf, PathBuf) {
+        let upstream = self.root.join("upstream").join(name);
+        init_repo_on(&upstream, default_branch);
+        let repo = self.projects().join(name);
+        run(git(&self.projects(), &["clone", "-q"])
+            .arg(&upstream)
+            .arg(&repo));
+        (upstream, repo)
+    }
+
     fn worktree(&self, repo: &Path, name: &str) -> PathBuf {
         let path = self.root.join("worktrees").join(name);
         git(repo, &["worktree", "add", "-q", "-b", name]).arg(&path);
@@ -93,12 +103,38 @@ fn run(command: &mut Command) -> String {
 }
 
 fn init_repo(path: &Path) {
+    init_repo_on(path, "main");
+}
+
+fn init_repo_on(path: &Path, branch: &str) {
     fs::create_dir_all(path).expect("repo dir");
-    run(&mut git(path, &["init", "-q", "-b", "main"]));
+    run(&mut git(path, &["init", "-q", "-b", branch]));
     fs::write(path.join("README.md"), "hello\n").expect("readme");
     fs::write(path.join(".gitignore"), "ignored/\n").expect("gitignore");
     run(&mut git(path, &["add", "."]));
     run(&mut git(path, &["commit", "-q", "-m", "first"]));
+}
+
+fn commit(dir: &Path, name: &str) {
+    fs::write(dir.join(name), "work\n").expect("work file");
+    run(&mut git(dir, &["add", "."]));
+    run(&mut git(dir, &["commit", "-q", "-m", name]));
+}
+
+fn section<'a>(listing: &'a str, title: &str) -> &'a str {
+    let header = format!("{title}:\n");
+    let Some(start) = listing.find(&header) else {
+        return "";
+    };
+    let body = &listing[start + header.len()..];
+    body.find("\n\n").map_or(body, |end| &body[..end])
+}
+
+fn line_for<'a>(text: &'a str, path: &Path) -> &'a str {
+    let path = path.display().to_string();
+    text.lines()
+        .find(|line| line.contains(&path))
+        .unwrap_or_else(|| panic!("{path} missing from:\n{text}"))
 }
 
 fn git_dir(worktree: &Path) -> PathBuf {
@@ -411,4 +447,180 @@ fn reports_a_failed_worktree_lists_the_others_and_exits_1() {
         .nth(1)
         .unwrap_or_else(|| panic!("no failed section in:\n{stdout}"));
     assert!(failed.contains(&broken.display().to_string()), "{stdout}");
+}
+
+#[test]
+fn removes_a_landed_clean_worktree() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+
+    let listing = fixture.listing();
+
+    line_for(section(&listing, "Remove"), &worktree);
+    assert!(section(&listing, "Review").is_empty(), "{listing}");
+}
+
+#[test]
+fn reviews_a_worktree_that_is_not_in_the_default_branch() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.worktree(&repo, "feature");
+    commit(&worktree, "work.txt");
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("not in the default branch"), "{listing}");
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+}
+
+#[test]
+fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let changed = fixture.worktree(&repo, "changed");
+    fs::write(changed.join("README.md"), "changed\n").expect("change file");
+    age_worktree(&changed);
+    let untracked = fixture.worktree(&repo, "untracked");
+    fs::write(untracked.join("notes.txt"), "new\n").expect("untracked file");
+    age_worktree(&untracked);
+
+    let listing = fixture.listing();
+
+    let review = section(&listing, "Review");
+    assert!(
+        line_for(review, &changed).contains("has changes"),
+        "{listing}"
+    );
+    assert!(
+        line_for(review, &untracked).contains("has changes"),
+        "{listing}"
+    );
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+}
+
+#[test]
+fn shows_every_reason_for_a_review() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.worktree(&repo, "feature");
+    commit(&worktree, "work.txt");
+    fs::write(worktree.join("notes.txt"), "new\n").expect("untracked file");
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("not in the default branch"), "{listing}");
+    assert!(line.contains("has changes"), "{listing}");
+}
+
+#[test]
+fn uses_the_local_default_branch_without_a_remote() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let landed = fixture.idle_worktree(&repo, "landed");
+    let ahead = fixture.worktree(&repo, "ahead");
+    commit(&ahead, "work.txt");
+    age_worktree(&ahead);
+
+    let listing = fixture.listing();
+
+    line_for(section(&listing, "Remove"), &landed);
+    let line = line_for(section(&listing, "Review"), &ahead);
+    assert!(line.contains("not in the default branch"), "{listing}");
+}
+
+#[test]
+fn uses_the_branch_origin_head_points_at() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "trunk");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+
+    let listing = fixture.listing();
+
+    line_for(section(&listing, "Remove"), &worktree);
+}
+
+#[test]
+fn reviews_worktrees_when_the_remote_has_no_default_branch() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "trunk");
+    run(&mut git(
+        &repo,
+        &["remote", "set-head", "origin", "--delete"],
+    ));
+    let worktree = fixture.idle_worktree(&repo, "feature");
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("default branch not found"), "{listing}");
+}
+
+#[test]
+fn fetches_the_default_branch_before_the_check() {
+    let fixture = Fixture::new();
+    let (upstream, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.worktree(&repo, "feature");
+    commit(&worktree, "work.txt");
+    run(&mut git(&worktree, &["push", "-q", "origin", "feature"]));
+    run(&mut git(
+        &upstream,
+        &["merge", "-q", "--ff-only", "feature"],
+    ));
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    line_for(section(&listing, "Remove"), &worktree);
+}
+
+#[test]
+fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
+    let fixture = Fixture::new();
+    let (upstream, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.worktree(&repo, "feature");
+    commit(&worktree, "work.txt");
+    run(&mut git(&worktree, &["push", "-q", "origin", "feature"]));
+    run(&mut git(&upstream, &["branch", "-q", "-D", "feature"]));
+    run(&mut git(&repo, &["fetch", "-q", "--prune", "origin"]));
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    line_for(section(&listing, "Review"), &worktree);
+}
+
+#[test]
+fn reviews_the_worktrees_of_a_repository_whose_fetch_failed_and_exits_1() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    let missing = fixture.root.join("missing");
+    run(git(&repo, &["remote", "set-url", "origin"]).arg(&missing));
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("fetch failed"), "{listing}");
+    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    line_for(section(&listing, "Failed"), &repo);
+}
+
+#[test]
+fn fetches_nothing_for_a_repository_without_idle_worktrees() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.worktree(&repo, "busy");
+    let missing = fixture.root.join("missing");
+    run(git(&repo, &["remote", "set-url", "origin"]).arg(&missing));
+
+    let output = fixture.dry_run();
+
+    assert!(output.status.success(), "{}", text(&output.stdout));
 }

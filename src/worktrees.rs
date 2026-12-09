@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 
 use crate::git;
-use crate::plan::{Failure, IdleWorktree, Plan, Skipped};
+use crate::landed;
+use crate::plan::{Candidate, Failure, Plan, Review, Skipped};
 use crate::size;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
@@ -21,11 +22,7 @@ pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime) -> Plan {
     let mut plan = Plan::default();
     for repo in find_repositories(roots, &mut plan) {
         match list(&repo) {
-            Ok(entries) => {
-                for entry in entries.into_iter().skip(1) {
-                    plan_worktree(entry, cutoff, &mut plan);
-                }
-            }
+            Ok(entries) => plan_repository(&repo, entries, cutoff, &mut plan),
             Err(error) => plan.failures.push(Failure { path: repo, error }),
         }
     }
@@ -118,35 +115,101 @@ fn parse_list(output: &[u8]) -> Vec<Entry> {
     entries
 }
 
-fn plan_worktree(entry: Entry, cutoff: SystemTime, plan: &mut Plan) {
+fn plan_repository(repo: &Path, entries: Vec<Entry>, cutoff: SystemTime, plan: &mut Plan) {
+    let idle: Vec<PathBuf> = entries
+        .into_iter()
+        .skip(1)
+        .filter_map(|entry| idle_unlocked(entry, cutoff, plan))
+        .collect();
+    if idle.is_empty() {
+        return;
+    }
+    let default_branch = match landed::fetched_default_branch(repo) {
+        Ok(Some(reference)) => Ok(reference),
+        Ok(None) => Err("default branch not found"),
+        Err(error) => {
+            plan.failures.push(Failure {
+                path: repo.to_owned(),
+                error,
+            });
+            Err("fetch failed")
+        }
+    };
+    for path in idle {
+        match review_reasons(&path, &default_branch) {
+            Ok(reasons) => {
+                let candidate = Candidate {
+                    size: size::measure(&path),
+                    path,
+                };
+                if reasons.is_empty() {
+                    plan.to_remove.push(candidate);
+                } else {
+                    plan.reviews.push(Review { candidate, reasons });
+                }
+            }
+            Err(error) => plan.failures.push(Failure { path, error }),
+        }
+    }
+}
+
+fn idle_unlocked(entry: Entry, cutoff: SystemTime, plan: &mut Plan) -> Option<PathBuf> {
     if entry.prunable {
         plan.records_to_prune.push(entry.path);
-        return;
+        return None;
     }
     if entry.locked.is_some() && !entry.path.exists() {
         plan.skipped.push(Skipped {
             path: entry.path,
             reason: "locked, folder missing".to_owned(),
         });
-        return;
+        return None;
     }
     match is_idle(&entry.path, cutoff) {
-        Ok(false) => {}
+        Ok(false) => None,
         Ok(true) => match entry.locked {
-            Some(reason) => plan.skipped.push(Skipped {
-                path: entry.path,
-                reason: lock_reason(&reason),
-            }),
-            None => plan.idle_worktrees.push(IdleWorktree {
-                size: size::measure(&entry.path),
-                path: entry.path,
-            }),
+            Some(reason) => {
+                plan.skipped.push(Skipped {
+                    path: entry.path,
+                    reason: lock_reason(&reason),
+                });
+                None
+            }
+            None => Some(entry.path),
         },
-        Err(error) => plan.failures.push(Failure {
-            path: entry.path,
-            error,
-        }),
+        Err(error) => {
+            plan.failures.push(Failure {
+                path: entry.path,
+                error,
+            });
+            None
+        }
     }
+}
+
+fn review_reasons(
+    worktree: &Path,
+    default_branch: &Result<String, &'static str>,
+) -> Result<Vec<&'static str>> {
+    let mut reasons = Vec::new();
+    match default_branch {
+        Ok(reference) => {
+            if !landed::head_is_in(worktree, reference)? {
+                reasons.push("not in the default branch");
+            }
+        }
+        Err(reason) => reasons.push(reason),
+    }
+    if !is_clean(worktree)? {
+        reasons.push("has changes");
+    }
+    Ok(reasons)
+}
+
+fn is_clean(worktree: &Path) -> Result<bool> {
+    let status =
+        git::output(git::at(worktree).args(["--no-optional-locks", "status", "--porcelain"]))?;
+    Ok(status.is_empty())
 }
 
 fn lock_reason(reason: &str) -> String {
