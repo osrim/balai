@@ -88,23 +88,57 @@ impl Fixture {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make executable");
     }
 
-    pub fn gh(&self, logged_in: bool, pull_requests: &[(&str, &str, &str)]) {
-        let lines: String = pull_requests
-            .iter()
-            .map(|(state, head, url)| format!("{state}\t{head}\t{url}\n"))
-            .collect();
+    /// Answers `gh api graphql` with the pull requests given as (branch, state, head, url).
+    pub fn gh(&self, logged_in: bool, pull_requests: &[(&str, &str, &str, &str)]) {
+        self.gh_with_answer(logged_in, pull_requests, &self.gh_answer());
+    }
+
+    pub fn gh_with_answer(
+        &self,
+        logged_in: bool,
+        pull_requests: &[(&str, &str, &str, &str)],
+        answer: &str,
+    ) {
+        for (branch, state, head, url) in pull_requests {
+            let rows = self.gh_db().join(branch);
+            let mut text = fs::read_to_string(&rows).unwrap_or_default();
+            text.push_str(&format!("{state}\t{head}\t{url}\n"));
+            fs::write(rows, text).expect("pull request rows");
+        }
         self.write_script(
             "gh",
             &format!(
                 "printf '%s\\n' \"$*\" >> \"{log}\"\n\
 case \"$1 $2\" in\n\
   'auth status') exit {status} ;;\n\
-  'pr list') printf '%s' '{lines}' ;;\n\
+  'api graphql')\n{answer} ;;\n\
 esac\n",
                 log = self.gh_log().display(),
                 status = if logged_in { 0 } else { 1 },
             ),
         );
+    }
+
+    /// Prints the rows of each `-f bN=<branch>` from `ghdb/<branch>`, then that alias's last page.
+    pub fn gh_answer(&self) -> String {
+        r#"for arg; do
+  case $arg in
+    b[0-9]*=*)
+      alias=${arg%%=*}
+      rows="DB/${arg#*=}"
+      if [ -f "$rows" ]; then
+        while IFS= read -r row; do printf '%s\t%s\n' "$alias" "$row"; done < "$rows"
+      fi
+      printf '%s\tPAGE\tfalse\t\n' "$alias" ;;
+  esac
+done"#
+            .replace("DB", &self.gh_db().display().to_string())
+    }
+
+    pub fn gh_db(&self) -> PathBuf {
+        let db = self.root.join("ghdb");
+        fs::create_dir_all(&db).expect("gh db");
+        db
     }
 
     /// Puts a `git` on the test PATH that logs each call's arguments before running the real one.
@@ -154,8 +188,9 @@ exec \"{real}\" \"$@\"\n",
         self.write_script(
             "gh",
             &format!(
-                "echo \"start $1 $2\" >> \"{log}\"\n\"{sleep}\" 0.05 || exit 1\necho end >> \"{log}\"\n",
+                "echo \"start $1 $2\" >> \"{log}\"\n\"{sleep}\" 0.05 || exit 1\n{answer}\necho end >> \"{log}\"\n",
                 log = log.display(),
+                answer = self.gh_answer(),
                 sleep = installed("sleep").display(),
             ),
         );
