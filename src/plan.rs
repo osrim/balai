@@ -115,3 +115,77 @@ impl fmt::Display for Plan {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gh::State;
+    use crate::test_support::assert_snapshot;
+
+    fn candidate(path: &str, bytes: u64) -> Candidate {
+        Candidate {
+            path: PathBuf::from(path),
+            size: Size {
+                bytes,
+                is_lower_bound: false,
+            },
+            repo: PathBuf::from("/Users/dev/projects/app"),
+            head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            branch: Some("feature".to_owned()),
+            reference: None,
+            delete_branch: true,
+        }
+    }
+
+    fn every_section() -> Plan {
+        Plan {
+            to_remove: vec![
+                candidate("/Users/dev/worktrees/app/landed", 12_300_000),
+                candidate("/Users/dev/worktrees/app/merged", 840),
+            ],
+            reviews: vec![
+                Review {
+                    candidate: candidate("/Users/dev/worktrees/app/open", 4_500),
+                    reasons: vec!["pull request is open", "has uncommitted changes"],
+                    pull_request: Some(PullRequest {
+                        state: State::Open,
+                        head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                        url: "https://github.com/acme/app/pull/7".to_owned(),
+                    }),
+                    default_branch: Some("main".to_owned()),
+                    github_repository: Some("acme/app".to_owned()),
+                },
+                Review {
+                    candidate: candidate("/Users/dev/worktrees/app/local", 2_000_000_000),
+                    reasons: vec!["not in the default branch"],
+                    pull_request: None,
+                    default_branch: Some("main".to_owned()),
+                    github_repository: None,
+                },
+            ],
+            skipped: vec![Skipped {
+                path: PathBuf::from("/Users/dev/worktrees/app/locked"),
+                reason: "locked, folder missing".to_owned(),
+            }],
+            records_to_prune: vec![StaleRecord {
+                repo: PathBuf::from("/Users/dev/projects/app"),
+                path: PathBuf::from("/Users/dev/worktrees/app/gone"),
+            }],
+            skipped_checks: vec!["gh isn't installed: 1 worktree affected".to_owned()],
+            failures: vec![Failure {
+                path: PathBuf::from("/Users/dev/projects/broken"),
+                error: anyhow::anyhow!("not a git repository").context("git worktree list failed"),
+            }],
+        }
+    }
+
+    #[test]
+    fn every_section_renders_as_the_plain_snapshot() {
+        assert_snapshot("plan-every-section.txt", &every_section().to_string());
+    }
+
+    #[test]
+    fn an_empty_plan_says_there_are_no_idle_worktrees() {
+        assert_snapshot("plan-empty.txt", &Plan::default().to_string());
+    }
+}
