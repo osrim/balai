@@ -55,9 +55,10 @@ attached, so an unattended run never waits for input.
   its main checkout, which it resolves through git's common directory.
 - When a repository's main checkout or bare repository is under a root, balai
   looks at all of its linked worktrees, wherever they are. When it is outside
-  every root, balai looks only at the linked worktrees under a root, never runs
-  `git worktree prune` for it, and lists its stale records under the roots as
-  skipped.
+  every root, balai looks only at the linked worktrees under a root after
+  resolving symlinks, never runs `git worktree prune` for it, and lists its
+  stale records under the roots, and each linked worktree whose folder it can't
+  resolve, as skipped.
 - Each root starts with `/` or `~/`, or is `~` alone. When a root has any
   other form, such as `projects` or `~other/projects`, balai stops with an
   error that names the root and the config file, and exits with code 1. It
