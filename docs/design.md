@@ -187,7 +187,9 @@ attached, so an unattended run never waits for input.
 ### Safety
 
 - balai never removes a path outside `$HOME`, or `$HOME` itself, after
-  resolving symlinks. This applies to paths from user-defined targets too.
+  resolving symlinks. This applies to paths from user-defined targets too,
+  but not to command targets: their tools remove files wherever they can
+  write, such as `brew autoremove` in `/opt/homebrew`.
   balai checks a worktree against this rule twice. When it builds the plan,
   it lists a clean landed worktree outside `$HOME` as skipped, which keeps
   exit code 0. Right before each removal, including a review's Delete, it
