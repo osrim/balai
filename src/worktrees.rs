@@ -1,12 +1,13 @@
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::gh::{PullRequest, State};
 use crate::git;
@@ -68,7 +69,7 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
             .collect();
         children.sort();
         for child in children {
-            match common_dir(&child, root) {
+            match common_dir_within(&child, root) {
                 Ok(common_dir) => {
                     if common_dirs.insert(common_dir) {
                         repositories.push(child);
@@ -97,13 +98,36 @@ fn looks_like_repository(dir: &Path) -> bool {
     is_checkout || is_bare
 }
 
-fn common_dir(dir: &Path, root: &Path) -> Result<PathBuf> {
-    let output = git::output(
-        git::at(dir)
-            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-            .env("GIT_CEILING_DIRECTORIES", root),
-    )?;
+fn common_dir_within(dir: &Path, root: &Path) -> Result<PathBuf> {
+    read_common_dir(git::at(dir).env("GIT_CEILING_DIRECTORIES", root))
+}
+
+pub fn common_dir(repo: &Path) -> Result<PathBuf> {
+    read_common_dir(&mut git::at(repo))
+}
+
+fn read_common_dir(command: &mut Command) -> Result<PathBuf> {
+    let output =
+        git::output(command.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
     Ok(path_from_line(&output))
+}
+
+/// Counts the records `git worktree prune` removed, including any that went stale after the plan.
+pub fn prune_records(repo: &Path) -> Result<usize> {
+    let records = common_dir(repo)?.join("worktrees");
+    let before = record_names(&records)?;
+    git::output(git::at(repo).args(["worktree", "prune"]))?;
+    let after = record_names(&records)?;
+    Ok(before.difference(&after).count())
+}
+
+fn record_names(records: &Path) -> Result<HashSet<OsString>> {
+    let names = match fs::read_dir(records) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.file_name())).collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(error) => Err(error),
+    };
+    names.with_context(|| format!("can't read {}", records.display()))
 }
 
 #[derive(Debug, PartialEq)]
@@ -114,10 +138,6 @@ struct Entry {
     reference: Option<Vec<u8>>,
     locked: Option<String>,
     prunable: bool,
-}
-
-pub fn recorded_paths(repo: &Path) -> Result<Vec<PathBuf>> {
-    Ok(list(repo)?.into_iter().map(|entry| entry.path).collect())
 }
 
 fn list(repo: &Path) -> Result<Vec<Entry>> {
@@ -391,7 +411,7 @@ fn names(output: &[u8]) -> impl Iterator<Item = &OsStr> {
         .map(OsStr::from_bytes)
 }
 
-pub fn path_from_line(output: &[u8]) -> PathBuf {
+fn path_from_line(output: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(
         output.strip_suffix(b"\n").unwrap_or(output),
     ))
