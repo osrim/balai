@@ -127,17 +127,32 @@ impl Runtime {
                 used.insert(image_id(&row[0]).to_owned());
             }
         }
+        let image_ls = |filter: &[&str]| {
+            let mut rest = vec!["image", "ls", "--no-trunc"];
+            rest.extend(filter);
+            rest.extend([
+                "--format",
+                "{{.ID}}\t{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}",
+            ]);
+            list(&rest)
+        };
+        let old_images = match image_ls(&["--filter", &until(cutoff)]) {
+            Ok(rows) => rows,
+            // Docker before Engine 25 can't list images by `until`; its prune reads the creation time.
+            Err(_) => {
+                let mut old = Vec::new();
+                for row in image_ls(&[])? {
+                    let [_, created, _] = fields(&row)?;
+                    if created_at(created)? < cutoff {
+                        old.push(row);
+                    }
+                }
+                old
+            }
+        };
         let mut images: Vec<(String, Vec<String>)> = Vec::new();
-        for row in list(&[
-            "image",
-            "ls",
-            "--no-trunc",
-            "--filter",
-            &until(cutoff),
-            "--format",
-            "{{.ID}}\t{{.Repository}}:{{.Tag}}",
-        ])? {
-            let [id, name] = fields(&row)?;
+        for row in old_images {
+            let [id, _, name] = fields(&row)?;
             let id = image_id(id);
             let name = if name == "<none>:<none>" {
                 id.chars().take(12).collect()
@@ -764,11 +779,11 @@ mod tests {
                 (
                     "image ls",
                     &[
-                        "sha256:aaa\tweb:latest".to_owned(),
-                        "sha256:bbb\tpostgres:16".to_owned(),
-                        "sha256:ccc\tredis:7.0".to_owned(),
-                        "sha256:ccc\tredis:7".to_owned(),
-                        "sha256:ddd0123456789abcdef\t<none>:<none>".to_owned(),
+                        format!("sha256:aaa\t{NEW}\tweb:latest"),
+                        format!("sha256:bbb\t{NEW}\tpostgres:16"),
+                        format!("sha256:ccc\t{NEW}\tredis:7.0"),
+                        format!("sha256:ccc\t{NEW}\tredis:7"),
+                        format!("sha256:ddd0123456789abcdef\t{NEW}\t<none>:<none>"),
                     ],
                 ),
                 (
@@ -826,10 +841,45 @@ mod tests {
                 "container inspect --format {{.Image}} c3 c4".to_owned(),
                 format!(
                     "image ls --no-trunc --filter until={CUTOFF} --format {{{{.ID}}}}\t\
-                     {{{{.Repository}}}}:{{{{.Tag}}}}"
+                     {{{{.CreatedAt}}}}\t{{{{.Repository}}}}:{{{{.Tag}}}}"
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn docker_before_engine_25_has_its_images_compared_by_creation_time() {
+        let fakes = Fakes::new();
+        let cases = format!(
+            "  'image ls --no-trunc --filter'*) \
+             echo \"Error response from daemon: invalid filter 'until'\" >&2; exit 1 ;;\n{}",
+            lists(
+                "colima",
+                &[
+                    (
+                        "container ls --all",
+                        &[format!("c1\t{OLD}\told-web-1"), format!("c2\t{OLD}\tdb-1")],
+                    ),
+                    ("container ls --no-trunc", &["c2".to_owned()]),
+                    ("container inspect", &["sha256:aaa".to_owned()]),
+                    (
+                        "image ls --no-trunc --format",
+                        &[
+                            format!("sha256:aaa\t{OLD}\tpostgres:16"),
+                            format!("sha256:bbb\t{OLD}\tredis:7"),
+                            format!("sha256:ccc\t{NEW}\tweb:latest"),
+                        ],
+                    ),
+                ],
+            )
+        );
+        let containers = planned(vec![fakes.runtime(Kind::Docker, &cases)]);
+
+        assert_eq!(
+            render(&*containers.listing(VIEW)),
+            "\n+ Prune Docker  size unknown\n  container  old-web-1\n  image      redis:7\n"
+        );
+        assert!(!containers.has_failed_steps());
     }
 
     #[test]
