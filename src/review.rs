@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use crate::display::{self, count};
 use crate::gh::PullRequest;
 use crate::git;
-use crate::plan::{Candidate, Failure, Plan, Review};
+use crate::plan::{Candidate, Failure, Plan, Review, Step};
 use crate::prompt::{Choice, Launch, Prompt};
 use crate::removal::{self, Summary};
 use crate::safety;
@@ -44,7 +44,7 @@ pub fn ask_each(
             Ok(card) => card,
             Err(error) => {
                 summary.failures.push(Failure {
-                    path: review.candidate.identity.path.clone(),
+                    step: Step::Worktree(review.candidate.identity.clone()),
                     error,
                 });
                 continue;
@@ -67,7 +67,10 @@ fn ask(
     let choices = choices(review);
     loop {
         match prompt.choose(QUESTION, &choices)? {
-            Choice::Keep => return Ok(()),
+            Choice::Keep => {
+                summary.kept_reviews += 1;
+                return Ok(());
+            }
             Choice::Delete => {
                 if delete(review, card, home, prompt, summary)? {
                     return Ok(());
@@ -160,9 +163,8 @@ fn delete(
         Ok(losses) => losses,
         Err(error) => {
             summary.failures.push(Failure {
-                path: identity.path.clone(),
-                error: error
-                    .context("can't read what deleting would discard, so balai kept this worktree"),
+                step: Step::Worktree(identity.clone()),
+                error: error.context("can't read what deleting would discard, so it was kept"),
             });
             return Ok(true);
         }
@@ -178,6 +180,7 @@ fn delete(
         return Ok(false);
     }
     if summary.record_removal(candidate, remove(candidate, &losses, home)) {
+        summary.removed_reviews += 1;
         prompt.report(&Deleted {
             repository: &card.heading.repository,
             branch: &card.heading.branch,
@@ -216,7 +219,7 @@ fn remove(candidate: &Candidate, confirmed: &Losses, home: &Path) -> Result<()> 
     remove.args(["worktree", "remove"]);
     if confirmed.need_force() {
         if status(&path)? != confirmed.status {
-            bail!("its uncommitted files changed after you confirmed, so balai kept this worktree");
+            bail!("its uncommitted files changed after you confirmed, so it was kept");
         }
         remove.arg("--force");
     }
@@ -510,19 +513,14 @@ mod tests {
     use crate::gh::State;
     use crate::screen::Styled;
     use crate::test_support::{
-        Fixture, Launched, Reply, STYLED, Script, assert_snapshot, commit, git, init_submodules,
-        strip, text, worktree_on_non_utf8_branch,
+        Fixture, Launched, Reply, STYLED, Script, UNICODE_PLAIN, assert_snapshot, commit, git,
+        init_submodules, report, strip, text, worktree_on_non_utf8_branch,
     };
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
 
     mod screens {
         use super::*;
-
-        const UNICODE_PLAIN: Decision = Decision {
-            colour: false,
-            unicode: true,
-        };
 
         fn heading(number: usize, repository: &str, branch: &str) -> Heading {
             Heading {
@@ -1166,8 +1164,9 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
+        assert_eq!(summary.kept_reviews, 1);
         assert!(launched.commands.is_empty());
-        assert!(summary.to_string().contains("Nothing removed"), "{summary}");
+        assert!(report(&summary).contains("Nothing removed"), "{summary}");
     }
 
     #[test]
@@ -1212,8 +1211,15 @@ uncommitted file. The branch is kept.\n"
         assert!(!worktree.exists());
         assert!(fixture.has_branch("feature"));
         assert_eq!(summary.removed, 1, "{summary}");
+        assert_eq!(summary.removed_reviews, 1, "{summary}");
+        assert_eq!(summary.kept_reviews, 0, "{summary}");
+        assert!(summary.deleted_branches.is_empty(), "{summary}");
         assert!(summary.freed.bytes > 0);
         assert!(summary.failures.is_empty(), "{summary}");
+        assert!(
+            report(&summary).starts_with("\nRemoved 1 review. Freed: "),
+            "{summary}"
+        );
         let size = plan.reviews[0].candidate.size;
         assert_eq!(
             script.reported,
@@ -1347,11 +1353,8 @@ uncommitted file. The branch is kept.\n"
         assert_eq!(script.questions, [QUESTION, QUESTION]);
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        assert_eq!(summary.failures[0].path, worktree);
-        assert!(
-            failure(&summary).contains("so balai kept this worktree"),
-            "{summary}"
-        );
+        assert_eq!(summary.failures[0].step.path(), worktree);
+        assert!(failure(&summary).contains("so it was kept"), "{summary}");
     }
 
     #[test]
@@ -1589,7 +1592,7 @@ uncommitted file. The branch is kept.\n"
         assert_eq!(script.questions.len(), 1);
         assert!(first.exists());
         assert!(second.exists());
-        assert!(summary.to_string().contains("Stopped"), "{summary}");
+        assert!(report(&summary).contains("Stopped"), "{summary}");
     }
 
     #[test]

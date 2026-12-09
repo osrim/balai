@@ -87,7 +87,12 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let plan = build_plan(&config, &home);
     screen.print(&listing(&plan))?;
     let summary = remove_then_review(&plan, &home, &mut Terminal { screen }, &mut prompt::System)?;
-    screen.print(&summary)?;
+    screen.print(&removal::Report {
+        summary: &summary,
+        repositories: &plan.repositories(),
+        home: &home,
+        width,
+    })?;
     if summary.interrupted {
         return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
     }

@@ -1,8 +1,9 @@
+use std::fmt;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process::{Command, Output};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 
 pub fn at(dir: &Path) -> Command {
     let mut command = Command::new("git");
@@ -33,11 +34,25 @@ fn run(command: &mut Command) -> Result<Output> {
 }
 
 fn failure(output: &Output) -> anyhow::Error {
-    anyhow!(
-        "git failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    )
+    Failed {
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    }
+    .into()
 }
+
+/// A git command that exited with an error, with what git wrote to stderr.
+#[derive(Debug)]
+pub struct Failed {
+    pub stderr: String,
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "git failed: {}", self.stderr)
+    }
+}
+
+impl std::error::Error for Failed {}
 
 pub fn is_not_installed(error: &anyhow::Error) -> bool {
     error

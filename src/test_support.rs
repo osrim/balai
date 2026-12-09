@@ -10,6 +10,7 @@ use anyhow::Result;
 
 use crate::plan::Plan;
 use crate::prompt::{Choice, Interrupted, Launch, Prompt};
+use crate::removal::{Report, Summary};
 use crate::screen::{Render, Styled};
 use crate::term::Decision;
 use crate::worktrees;
@@ -25,9 +26,21 @@ pub const STYLED: Decision = Decision {
     unicode: true,
 };
 
-/// `value` rendered with colour on and Unicode glyphs.
-pub fn styled(value: &(impl Render + ?Sized)) -> String {
-    Styled::new(value, STYLED).to_string()
+/// Colour off and Unicode glyphs, as with NO_COLOR on a UTF-8 terminal.
+pub const UNICODE_PLAIN: Decision = Decision {
+    colour: false,
+    unicode: true,
+};
+
+/// The summary as balai prints it, without colour, for a home of `/Users/dev`.
+pub fn report(summary: &Summary) -> String {
+    let report = Report {
+        summary,
+        repositories: &[],
+        home: Path::new("/Users/dev"),
+        width: 80,
+    };
+    Styled::new(&report, Decision::PLAIN).to_string()
 }
 
 #[derive(Debug)]

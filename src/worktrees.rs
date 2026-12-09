@@ -13,7 +13,7 @@ use crate::gh::{PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{self, Origin, PullRequestRule};
-use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
+use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord, Step};
 use crate::safety;
 use crate::size;
 
@@ -39,7 +39,10 @@ pub fn plan(roots: &[PathBuf], idle_period: Duration, now: SystemTime, home: &Pa
                     &mut plan,
                 );
             }
-            Err(error) => plan.failures.push(Failure { path: repo, error }),
+            Err(error) => plan.failures.push(Failure {
+                step: Step::Repository(repo),
+                error,
+            }),
         }
     }
     plan.skipped_checks
@@ -60,7 +63,7 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
             }
             Err(error) => {
                 plan.failures.push(Failure {
-                    path: root.clone(),
+                    step: Step::Root(root.clone()),
                     error: error.into(),
                 });
                 continue;
@@ -85,7 +88,10 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
                         .push("worktrees: git isn't installed".to_owned());
                     return Vec::new();
                 }
-                Err(error) => plan.failures.push(Failure { path: child, error }),
+                Err(error) => plan.failures.push(Failure {
+                    step: Step::Repository(child),
+                    error,
+                }),
             }
         }
     }
@@ -237,7 +243,7 @@ fn plan_repository(
         Ok(()) => resolved_default.clone().ok_or("default branch not found"),
         Err(error) => {
             plan.failures.push(Failure {
-                path: repo.to_owned(),
+                step: Step::Repository(repo.to_owned()),
                 error,
             });
             Err("fetch failed")
@@ -245,7 +251,7 @@ fn plan_repository(
     };
     let origin = landed::origin(repo).unwrap_or_else(|error| {
         plan.failures.push(Failure {
-            path: repo.to_owned(),
+            step: Step::Repository(repo.to_owned()),
             error,
         });
         Origin::Missing
@@ -259,7 +265,7 @@ fn plan_repository(
                 Ok(review) => review,
                 Err(error) => {
                     plan.failures.push(Failure {
-                        path: identity.path,
+                        step: Step::Worktree(identity),
                         error,
                     });
                     continue;
@@ -281,7 +287,7 @@ fn plan_repository(
                 Ok(true) => reasons.push("has submodules"),
                 Err(error) => {
                     plan.failures.push(Failure {
-                        path: identity.path,
+                        step: Step::Worktree(identity),
                         error,
                     });
                     continue;
@@ -349,7 +355,7 @@ fn plan_worktree_entry(
         },
         Err(error) => {
             plan.failures.push(Failure {
-                path: identity.path,
+                step: Step::Worktree(identity),
                 error,
             });
             None

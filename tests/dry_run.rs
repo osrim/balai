@@ -49,6 +49,31 @@ fn line_for(fixture: &Fixture, text: &str, path: &Path) -> String {
         .to_string()
 }
 
+/// The lines of the Failed entry that starts with `start`, under `  x `.
+fn failed_entry(listing: &str, start: &str) -> Vec<String> {
+    let failed = section(listing, "Failed");
+    let entry = format!("  x {start}");
+    let mut lines = failed.lines().skip_while(|line| !line.starts_with(&entry));
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("no Failed entry {entry:?} in:\n{listing}"));
+    std::iter::once(first)
+        .chain(lines.take_while(|line| line.starts_with("    ")))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Asserts the Failed section names the fetch of `app` with git's message on its own lines.
+fn assert_failed_fetch(listing: &str) {
+    let entry = failed_entry(listing, "app: ");
+    assert!(
+        entry[0].starts_with("  x app: can't fetch ") && entry[0].ends_with(" from origin"),
+        "{listing}"
+    );
+    assert!(entry.len() > 1, "{listing}");
+    assert!(entry[1].starts_with("    fatal: "), "{listing}");
+}
+
 fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
     for entry in fs::read_dir(dir).expect("read dir") {
         let path = entry.expect("dir entry").path();
@@ -359,11 +384,13 @@ fn reports_a_failed_worktree_lists_the_others_and_exits_1() {
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains(&fixture.shown(&healthy)), "{stdout}");
-    let failed = stdout
-        .split("Failed")
-        .nth(1)
-        .unwrap_or_else(|| panic!("no failed section in:\n{stdout}"));
-    assert!(failed.contains(&broken.display().to_string()), "{stdout}");
+    let entry = failed_entry(&stdout, "app broken: ");
+    assert_eq!(
+        entry[1],
+        format!("    {}", fixture.shown(&broken)),
+        "{stdout}"
+    );
+    assert!(entry[2].starts_with("    "), "git's message: {stdout}");
 }
 
 #[test]
@@ -596,7 +623,7 @@ fn reviews_the_worktrees_of_a_repository_whose_fetch_failed_and_exits_1() {
     let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("fetch failed"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
-    line_for(&fixture, section(&listing, "Failed"), &repo);
+    assert_failed_fetch(&listing);
 }
 
 #[test]
@@ -995,7 +1022,7 @@ fn a_merged_pull_request_lands_a_worktree_whose_fetch_failed() {
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
     line_for(&fixture, section(&listing, "Remove"), &worktree);
-    line_for(&fixture, section(&listing, "Failed"), &repo);
+    assert_failed_fetch(&listing);
 }
 
 #[test]
@@ -1019,7 +1046,7 @@ fn a_merged_pull_request_lands_a_worktree_on_the_default_branch_whose_fetch_fail
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
     line_for(&fixture, section(&listing, "Remove"), &worktree);
-    line_for(&fixture, section(&listing, "Failed"), &repo);
+    assert_failed_fetch(&listing);
 }
 
 #[test]
