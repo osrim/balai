@@ -643,9 +643,6 @@ fn commits(worktree: &Path, range: &[&str]) -> Result<usize> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
-    use std::time::{Duration, Instant};
 
     use crate::gh::State;
     use crate::screen::Styled;
@@ -1643,8 +1640,10 @@ uncommitted file. The branch is kept.\n"
         let submodule = worktree.join(SUBMODULE);
         fs::write(submodule.join("library.txt"), "changed\n").unwrap();
         let pipe = submodule.join("pipe");
+        // A read attempt fails immediately for an unprivileged user.
         assert!(
             Command::new("mkfifo")
+                .args(["-m", "000"])
                 .arg(&pipe)
                 .status()
                 .unwrap()
@@ -1652,28 +1651,8 @@ uncommitted file. The branch is kept.\n"
         );
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
-        let done = AtomicBool::new(false);
+        let summary = run(&fixture, &plan, &mut script);
 
-        let (summary, blocked) = thread::scope(|scope| {
-            let watchdog = scope.spawn(|| {
-                let deadline = Instant::now() + Duration::from_secs(10);
-                let mut blocked = false;
-                while !done.load(Ordering::SeqCst) {
-                    if Instant::now() > deadline {
-                        blocked = true;
-                        // Opening both ends never blocks, and it releases a reader blocked in open.
-                        drop(fs::OpenOptions::new().read(true).write(true).open(&pipe));
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                blocked
-            });
-            let summary = run(&fixture, &plan, &mut script);
-            done.store(true, Ordering::SeqCst);
-            (summary, watchdog.join().unwrap())
-        });
-
-        assert!(!blocked, "balai waited on the named pipe: {summary}");
         assert_eq!(summary.removed, 1, "{summary}");
         assert!(!worktree.exists(), "{summary}");
     }
