@@ -207,6 +207,23 @@ pub fn init_repo_on(path: &Path, branch: &str) {
     run(&mut git(path, &["commit", "-q", "-m", "first"]));
 }
 
+pub fn submodule(dir: &Path, args: &[&str]) -> Command {
+    let mut command = git(dir, &["-c", "protocol.file.allow=always", "submodule"]);
+    command.args(args);
+    command
+}
+
+pub fn add_submodule(repo: &Path, url: &Path, path: &str) {
+    run(submodule(repo, &["add", "-q"]).arg(url).arg(path));
+}
+
+pub fn init_submodule(worktree: &Path, path: &str) {
+    run(&mut submodule(
+        worktree,
+        &["update", "--init", "-q", "--", path],
+    ));
+}
+
 pub fn commit(dir: &Path, name: &str) {
     fs::write(dir.join(name), "work\n").expect("work file");
     run(&mut git(dir, &["add", "."]));

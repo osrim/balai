@@ -43,7 +43,8 @@ const STOPPED_BY_CTRL_C: u8 = 130;
 fn main() -> anyhow::Result<ExitCode> {
     let env = term::Env::from_process();
     let mut screen = Screen::new(&env);
-    match cli::parse(screen.out()?.decision, screen.err()?.decision).command {
+    let (stdout, stderr) = screen.decisions();
+    match cli::parse(stdout, stderr).command {
         Command::Clean(args) => clean(&args, &env, &mut screen),
     }
 }
@@ -169,7 +170,7 @@ impl Terminal<'_> {
         }
         write!(err, "{SAVE_CURSOR}")?;
         err.flush()?;
-        Ok(err.decision)
+        Ok(self.screen.decisions().1)
     }
 
     /// After Ctrl-C, replaces what the prompt left on screen with its question and `stopped`.
@@ -180,8 +181,8 @@ impl Terminal<'_> {
     ) -> anyhow::Result<T> {
         match answer {
             Err(InquireError::OperationInterrupted) => {
+                let strong = self.screen.decisions().1.style(style::STRONG);
                 let err = self.screen.err()?;
-                let strong = err.decision.style(style::STRONG);
                 writeln!(
                     err,
                     "{RESTORE_CURSOR}{ERASE_BELOW}? {question} {strong}stopped{strong:#}"

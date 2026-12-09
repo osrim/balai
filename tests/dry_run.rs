@@ -60,12 +60,7 @@ fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
     let library = fixture.root.join("library");
     init_repo(&library);
     let submodule = "vendor/shared library";
-    run(git(
-        &repo,
-        &["-c", "protocol.file.allow=always", "submodule", "add", "-q"],
-    )
-    .arg(&library)
-    .arg(submodule));
+    add_submodule(&repo, &library, submodule);
     let embedded = "embedded";
     run(git(&repo, &["clone", "-q"]).arg(&library).arg(embedded));
     run(&mut git(&repo, &["add", embedded]));
@@ -73,19 +68,7 @@ fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
 
     let uninitialized = fixture.worktree(&repo, "uninitialized");
     let initialized = fixture.worktree(&repo, "initialized");
-    run(&mut git(
-        &initialized,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "update",
-            "--init",
-            "-q",
-            "--",
-            submodule,
-        ],
-    ));
+    init_submodule(&initialized, submodule);
     let populated = fixture.worktree(&repo, "populated");
     run(git(&populated, &["clone", "-q"])
         .arg(&library)
@@ -422,26 +405,11 @@ fn reviews_a_landed_worktree_with_a_dirty_submodule_despite_ignore_config() {
     let vendor = fixture.root.join("upstream/vendor");
     init_repo(&vendor);
     let repo = fixture.repo("app");
-    run(git(
-        &repo,
-        &["-c", "protocol.file.allow=always", "submodule", "add", "-q"],
-    )
-    .arg(&vendor)
-    .arg("vendor"));
+    add_submodule(&repo, &vendor, "vendor");
     run(&mut git(&repo, &["commit", "-q", "-m", "add vendor"]));
     run(&mut git(&repo, &["config", "diff.ignoreSubmodules", "all"]));
     let worktree = fixture.worktree(&repo, "feature");
-    run(&mut git(
-        &worktree,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "update",
-            "-q",
-            "--init",
-        ],
-    ));
+    init_submodule(&worktree, "vendor");
     fs::write(worktree.join("vendor/README.md"), "changed\n").expect("change submodule");
     age_worktree(&worktree);
     age(&worktree.join("vendor"));
@@ -895,6 +863,30 @@ fn a_merged_pull_request_lands_a_worktree_whose_fetch_failed() {
     let fixture = Fixture::new();
     let repo = fixture.github_repo("app");
     let worktree = idle_worktree_ahead(&fixture, &repo, "feature");
+    break_github_fetch(&repo);
+    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
+
+    let output = fixture.dry_run();
+
+    let listing = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{listing}");
+    line_for(section(&listing, "Remove"), &worktree);
+    line_for(section(&listing, "Failed"), &repo);
+}
+
+#[test]
+fn a_merged_pull_request_lands_a_worktree_on_the_default_branch_whose_fetch_failed() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    run(&mut git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    ));
+    let worktree = idle_worktree_ahead(&fixture, &repo, "trunk");
     break_github_fetch(&repo);
     fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
 

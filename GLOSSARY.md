@@ -51,7 +51,7 @@ _Avoid_: inactive, stale
 
 **Stale record**:
 A repository's record of a worktree whose folder is gone. `git worktree prune`
-removes every stale record of a repository at once.
+removes every stale record of a repository at once, and keeps the locked ones.
 
 ### Runs
 
