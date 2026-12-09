@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::git;
 use crate::identity::Identity;
@@ -18,6 +19,16 @@ use crate::size;
 use crate::worktree_removal::Refusal;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
+const DISCOVERY_OVERRIDES: [&str; 5] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+];
+const GITFILE_PREFIX: &[u8] = b"gitdir: ";
+const DELETED_TAG: &[u8] = b"R ";
+const LISTED_TAGS: [&[u8]; 4] = [b"H ", b"S ", b"M ", b"? "];
 
 pub fn plan(
     roots: &[PathBuf],
@@ -351,22 +362,54 @@ fn lock_reason(reason: &str) -> String {
 }
 
 pub fn git_dir(worktree: &Path) -> Result<PathBuf> {
+    if let Some(git_dir) = gitfile_target(worktree) {
+        return Ok(git_dir);
+    }
     Ok(path_from_line(&git::output(
         git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
     )?))
 }
 
+/// The git folder a `.git` file names, read as git reads it, or `None` when git could resolve it differently.
+fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
+    if DISCOVERY_OVERRIDES
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+    {
+        return None;
+    }
+    let gitfile = worktree.join(".git");
+    if !fs::symlink_metadata(&gitfile).ok()?.is_file() {
+        return None;
+    }
+    let contents = fs::read(gitfile).ok()?;
+    let target = contents.strip_prefix(GITFILE_PREFIX)?;
+    let end = target
+        .iter()
+        .rposition(|byte| !matches!(byte, b'\n' | b'\r'))
+        .map_or(0, |last| last + 1);
+    let target = &target[..end];
+    if target.is_empty() || target.iter().any(|byte| matches!(byte, 0 | b'\n' | b'\r')) {
+        return None;
+    }
+    let git_dir = worktree.join(OsStr::from_bytes(target));
+    let is_linked_git_dir = git_dir.join("HEAD").is_file() && git_dir.join("commondir").is_file();
+    is_linked_git_dir.then_some(git_dir)
+}
+
 fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
-    let deleted = git::output(git::at(worktree).args(["ls-files", "--deleted", "-z"]))?;
-    let files = git::output(git::at(worktree).args([
+    let listing = git::output(git::at(worktree).args([
         "ls-files",
         "--cached",
+        "--deleted",
         "--others",
         "--exclude-standard",
+        "-t",
         "-z",
     ]))?;
-    let worktree_files = names(&files).map(|name| worktree.join(name));
-    let deletion_folders = names(&deleted).filter_map(|name| {
+    let (deleted, files) = split_deleted(&listing)?;
+    let worktree_files = files.into_iter().map(|name| worktree.join(name));
+    let deletion_folders = deleted.into_iter().filter_map(|name| {
         worktree
             .join(name)
             .ancestors()
@@ -387,11 +430,28 @@ fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> 
     Ok(true)
 }
 
-fn names(output: &[u8]) -> impl Iterator<Item = &OsStr> {
-    output
+/// Splits `git ls-files -t` output into the paths git tagged as deleted and every other path.
+fn split_deleted(listing: &[u8]) -> Result<(Vec<&OsStr>, Vec<&OsStr>)> {
+    let mut deleted = Vec::new();
+    let mut files = Vec::new();
+    for entry in listing
         .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(OsStr::from_bytes)
+        .filter(|entry| !entry.is_empty())
+    {
+        let (tag, name) = entry.split_at_checked(2).unwrap_or((entry, &[]));
+        let name = OsStr::from_bytes(name);
+        if tag == DELETED_TAG {
+            deleted.push(name);
+        } else if LISTED_TAGS.contains(&tag) {
+            files.push(name);
+        } else {
+            bail!(
+                "git ls-files listed {:?} with an unknown tag",
+                String::from_utf8_lossy(entry)
+            );
+        }
+    }
+    Ok((deleted, files))
 }
 
 fn path_from_line(output: &[u8]) -> PathBuf {
@@ -576,6 +636,37 @@ worktree /wt/empty\0HEAD 0000000000000000000000000000000000000000\0branch refs/h
         );
 
         assert_eq!(entries[1].identity.path, PathBuf::from("/wt/odd\nname"));
+    }
+
+    #[test]
+    fn split_deleted_separates_deletions_from_cached_skipped_unmerged_and_untracked_paths() {
+        let listing = b"H kept\0R gone\0S sparse\0M conflict\0? new\0H gone\0";
+
+        let (deleted, files) = split_deleted(listing).unwrap();
+
+        assert_eq!(deleted, ["gone"]);
+        assert_eq!(files, ["kept", "sparse", "conflict", "new", "gone"]);
+    }
+
+    #[test]
+    fn split_deleted_fails_on_a_tag_it_does_not_know() {
+        assert!(split_deleted(b"H kept\0K killed\0").is_err());
+        assert!(split_deleted(b"H\0").is_err());
+    }
+
+    #[test]
+    fn asks_git_when_the_gitfile_names_no_linked_git_folder() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let linked = git(&worktree, &["rev-parse", "--absolute-git-dir"]);
+        assert_eq!(
+            gitfile_target(&worktree),
+            Some(PathBuf::from(linked.trim()))
+        );
+        fs::write(worktree.join(".git"), "gitdir: /nowhere\n").unwrap();
+
+        assert_eq!(gitfile_target(&worktree), None);
+        assert!(git_dir(&worktree).is_err());
     }
 
     #[test]
