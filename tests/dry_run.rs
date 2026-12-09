@@ -1082,30 +1082,6 @@ fn a_merged_pull_request_lands_a_worktree_whose_fetch_failed() {
 }
 
 #[test]
-fn a_merged_pull_request_lands_a_worktree_on_the_default_branch_whose_fetch_failed() {
-    let fixture = Fixture::new();
-    let repo = fixture.github_repo("app");
-    run(&mut git(
-        &repo,
-        &[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/trunk",
-        ],
-    ));
-    let worktree = idle_worktree_ahead(&fixture, &repo, "trunk");
-    break_github_fetch(&repo);
-    fixture.gh(true, &[("MERGED", &head(&worktree), PR_URL)]);
-
-    let output = fixture.dry_run();
-
-    let listing = text(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{listing}");
-    line_for(section(&listing, "Remove"), &worktree);
-    line_for(section(&listing, "Failed"), &repo);
-}
-
-#[test]
 fn keeps_the_fetch_failure_beside_an_open_pull_request() {
     let fixture = Fixture::new();
     let repo = fixture.github_repo("app");

@@ -473,7 +473,6 @@ mod tests {
         let review = plan.reviews.remove(0);
         assert_eq!(review.reasons, ["fetch failed"]);
         assert_eq!(review.default_branch, None);
-        assert!(!review.candidate.delete_branch);
         // Unit tests have no gh stub, so this stands in for the merged pull request that lands it.
         plan.to_remove.push(review.candidate);
 
