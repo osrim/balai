@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::git;
-use crate::identity::Identity;
+use crate::identity::{Change, Identity};
 use crate::landed;
 use crate::safety;
 use crate::worktrees;
@@ -297,15 +297,13 @@ fn remove_worktree(planned: &Identity, home: &Path, confirmed: Option<&Losses>) 
 }
 
 fn ensure_unchanged_since_plan(worktree: &Path, planned: &Identity) -> Result<()> {
-    let head = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
-    if head.as_deref().map(<[u8]>::trim_ascii_end) != planned.head.as_deref().map(str::as_bytes) {
-        bail!("HEAD moved since the plan, so balai kept this worktree");
+    match planned.change_at(worktree)? {
+        Some(Change::Head) => bail!("HEAD moved since the plan, so balai kept this worktree"),
+        Some(Change::Branch) => {
+            bail!("the checked-out branch changed since the plan, so balai kept this worktree")
+        }
+        None => Ok(()),
     }
-    let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
-    if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != planned.reference.as_deref() {
-        bail!("the checked-out branch changed since the plan, so balai kept this worktree");
-    }
-    Ok(())
 }
 
 fn delete_landed_branch(planned: &Identity, default_branch: Option<&str>) -> Result<()> {
