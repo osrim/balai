@@ -1,6 +1,9 @@
 use std::fmt;
 use std::io::{self, IsTerminal, Stderr, Stdout, Write};
 
+use rustix::termios;
+
+use crate::progress::{LiveLine, Phase, Progress, Silent};
 use crate::term::{self, Decision, Env};
 
 /// Output that writes its styles only when the decision turns colour on.
@@ -46,10 +49,12 @@ impl<W: Write> Write for Stream<W> {
     }
 }
 
-/// stdout and stderr with their decisions; switching streams flushes the one written last.
+/// stdout and stderr with their decisions, and the live line while planning. Switching streams
+/// flushes the one written last; any write ends the live line first.
 pub struct Screen<O = Stdout, E = Stderr> {
     out: Stream<O>,
     err: Stream<E>,
+    live: Option<LiveLine>,
 }
 
 impl Screen {
@@ -57,7 +62,24 @@ impl Screen {
         Self {
             out: stream(io::stdout(), env),
             err: stream(io::stderr(), env),
+            live: None,
         }
+    }
+
+    /// Draws the live line of `phase` when stderr is a terminal that can move the cursor.
+    pub fn start_progress(&mut self, env: &Env, phase: Phase) {
+        let stderr = io::stderr();
+        if !(stderr.is_terminal() && env.can_move_cursor()) {
+            return;
+        }
+        let columns = termios::tcgetwinsize(&stderr).ok().map(|size| size.ws_col);
+        let width = env.width(columns);
+        self.show_live_line(LiveLine::start(
+            Box::new(stderr),
+            self.err.decision,
+            width,
+            phase,
+        ));
     }
 }
 
@@ -71,21 +93,36 @@ impl<O, E> Screen<O, E> {
     pub fn decisions(&self) -> (Decision, Decision) {
         (self.out.decision, self.err.decision)
     }
+
+    fn show_live_line(&mut self, live: LiveLine) {
+        self.live = Some(live);
+    }
+
+    /// Where planning reports its phases: the live line, or nowhere.
+    pub fn progress(&self) -> &dyn Progress {
+        match &self.live {
+            Some(live) => live,
+            None => &Silent,
+        }
+    }
 }
 
 impl<O: Write, E: Write> Screen<O, E> {
     pub fn out(&mut self) -> io::Result<&mut Stream<O>> {
+        self.live = None;
         self.err.flush()?;
         Ok(&mut self.out)
     }
 
     pub fn err(&mut self) -> io::Result<&mut Stream<E>> {
+        self.live = None;
         self.out.flush()?;
         Ok(&mut self.err)
     }
 
     /// Flushes both streams so a prompt that writes to the terminal itself comes after them.
     pub fn hand_over_to_prompt(&mut self) -> io::Result<()> {
+        self.live = None;
         self.out.flush()?;
         self.err.flush()
     }
@@ -106,15 +143,17 @@ impl<O: Write, E: Write> Screen<O, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress::{LiveLine, Phase};
     use crate::test_support::STYLED;
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    type Log = Arc<Mutex<Vec<String>>>;
 
     /// Holds writes until a flush, then appends them to the shared log under its name.
     struct Buffered {
         name: &'static str,
         pending: Vec<u8>,
-        log: Rc<RefCell<Vec<String>>>,
+        log: Log,
     }
 
     impl Write for Buffered {
@@ -126,30 +165,102 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             if !self.pending.is_empty() {
                 let text = String::from_utf8(std::mem::take(&mut self.pending)).unwrap();
-                self.log.borrow_mut().push(format!("{}: {text}", self.name));
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}: {text}", self.name));
             }
             Ok(())
         }
     }
 
-    fn screen(log: &Rc<RefCell<Vec<String>>>) -> Screen<Buffered, Buffered> {
+    fn buffered(name: &'static str, log: &Log) -> Buffered {
+        Buffered {
+            name,
+            pending: Vec::new(),
+            log: Arc::clone(log),
+        }
+    }
+
+    fn screen(log: &Log) -> Screen<Buffered, Buffered> {
         let stream = |name| Stream {
-            writer: Buffered {
-                name,
-                pending: Vec::new(),
-                log: Rc::clone(log),
-            },
+            writer: buffered(name, log),
             decision: Decision::PLAIN,
         };
         Screen {
             out: stream("out"),
             err: stream("err"),
+            live: None,
+        }
+    }
+
+    /// A live line that logs each draw as `live: <bytes>`.
+    fn live_line(log: &Log) -> LiveLine {
+        let phase = Phase::Discovery {
+            roots: vec!["~/projects".to_owned()],
+        };
+        LiveLine::start(Box::new(buffered("live", log)), Decision::PLAIN, 80, phase)
+    }
+
+    fn without_escapes(log: &Log) -> Vec<String> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.replace(['\r'], "").replace("\x1b[K", ""))
+            .filter(|entry| entry != "live: ")
+            .collect()
+    }
+
+    #[test]
+    fn writing_to_either_stream_clears_the_live_line_first() {
+        for stream in ["out", "err"] {
+            let log = Log::default();
+            let mut screen = screen(&log);
+            screen.show_live_line(live_line(&log));
+
+            match stream {
+                "out" => write!(screen.out().unwrap(), "plan").unwrap(),
+                _ => write!(screen.err().unwrap(), "error").unwrap(),
+            }
+            screen.hand_over_to_prompt().unwrap();
+
+            let expected = match stream {
+                "out" => "out: plan",
+                _ => "err: error",
+            };
+            assert_eq!(
+                without_escapes(&log),
+                ["live: Finding repositories under ~/projects", expected]
+            );
+            assert!(log.lock().unwrap()[1].ends_with("\r\x1b[K"), "{log:?}");
         }
     }
 
     #[test]
+    fn handing_over_to_a_prompt_clears_the_live_line() {
+        let log = Log::default();
+        let mut screen = screen(&log);
+        screen.show_live_line(live_line(&log));
+
+        screen.hand_over_to_prompt().unwrap();
+
+        assert_eq!(log.lock().unwrap().last().unwrap(), "live: \r\x1b[K");
+    }
+
+    #[test]
+    fn dropping_the_screen_clears_the_live_line() {
+        let log = Log::default();
+        let mut screen = screen(&log);
+        screen.show_live_line(live_line(&log));
+
+        drop(screen);
+
+        assert_eq!(log.lock().unwrap().last().unwrap(), "live: \r\x1b[K");
+    }
+
+    #[test]
     fn writing_to_one_stream_flushes_the_other_first() {
-        let log = Rc::default();
+        let log = Log::default();
         let mut screen = screen(&log);
 
         write!(screen.out().unwrap(), "plan").unwrap();
@@ -158,14 +269,14 @@ mod tests {
         screen.err().unwrap();
 
         assert_eq!(
-            *log.borrow(),
+            *log.lock().unwrap(),
             ["out: plan", "err: question", "out: summary"]
         );
     }
 
     #[test]
     fn reading_the_decisions_flushes_neither_stream() {
-        let log = Rc::default();
+        let log = Log::default();
         let mut screen = screen(&log);
         screen.err.decision = STYLED;
 
@@ -174,12 +285,12 @@ mod tests {
         let decisions = screen.decisions();
 
         assert_eq!(decisions, (Decision::PLAIN, STYLED));
-        assert_eq!(*log.borrow(), ["out: plan"]);
+        assert_eq!(*log.lock().unwrap(), ["out: plan"]);
     }
 
     #[test]
     fn handing_over_to_a_prompt_flushes_both_streams() {
-        let log = Rc::default();
+        let log = Log::default();
         let mut screen = screen(&log);
 
         write!(screen.out().unwrap(), "plan").unwrap();
@@ -187,7 +298,7 @@ mod tests {
         write!(screen.err().unwrap(), "note").unwrap();
         screen.hand_over_to_prompt().unwrap();
 
-        assert_eq!(*log.borrow(), ["out: plan", "err: note"]);
+        assert_eq!(*log.lock().unwrap(), ["out: plan", "err: note"]);
     }
 
     struct Heading;
@@ -201,13 +312,13 @@ mod tests {
 
     #[test]
     fn print_renders_with_the_stdout_decision() {
-        let log = Rc::default();
+        let log = Log::default();
         let mut screen = screen(&log);
         screen.out.decision = STYLED;
 
         screen.print(&Heading).unwrap();
         screen.err().unwrap();
 
-        assert_eq!(*log.borrow(), ["out: \x1b[1mRemove:\x1b[0m\n"]);
+        assert_eq!(*log.lock().unwrap(), ["out: \x1b[1mRemove:\x1b[0m\n"]);
     }
 }

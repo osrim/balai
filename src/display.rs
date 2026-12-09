@@ -32,6 +32,16 @@ pub fn branch(name: Option<&str>) -> &str {
     name.unwrap_or("(detached HEAD)")
 }
 
+/// A repository as the live line names it.
+pub fn folder_name(repo: &Path) -> String {
+    escaped(
+        &repo
+            .file_name()
+            .unwrap_or(repo.as_os_str())
+            .to_string_lossy(),
+    )
+}
+
 /// The main checkout's folder name, or its `~/` path when another repository shares that name.
 pub fn repository(repo: &Path, repositories: &[&Path], home: &Path) -> String {
     let name = repo.file_name().unwrap_or(repo.as_os_str());

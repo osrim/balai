@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ const QUIET: Duration = Duration::from_millis(100);
 pub struct Pty {
     controller: OwnedFd,
     terminal: OwnedFd,
+    columns: u16,
     rows: u16,
 }
 
@@ -37,6 +38,10 @@ impl Pty {
     }
 
     pub fn with_rows(rows: u16) -> Self {
+        Self::with_size(COLUMNS, rows)
+    }
+
+    pub fn with_size(columns: u16, rows: u16) -> Self {
         let controller = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("open a pty");
         grantpt(&controller).expect("grant the pty");
         unlockpt(&controller).expect("unlock the pty");
@@ -47,10 +52,11 @@ impl Pty {
             Mode::empty(),
         )
         .expect("open the pty terminal");
-        set_size(&controller, COLUMNS, rows);
+        set_size(&controller, columns, rows);
         Self {
             controller,
             terminal,
+            columns,
             rows,
         }
     }
@@ -81,22 +87,28 @@ impl Pty {
                 Ok(())
             });
         }
+        let spawned = Instant::now();
         let child = command.spawn().expect("command starts");
         drop(command);
         let controller = File::from(self.controller);
         let output = Arc::default();
+        let first_output = Arc::default();
         let reader = {
             let mut controller = controller.try_clone().expect("clone the pty controller");
             let output = Arc::clone(&output);
-            thread::spawn(move || read_all(&mut controller, &output))
+            let first_output = Arc::clone(&first_output);
+            thread::spawn(move || read_all(&mut controller, &output, &first_output))
         };
         Session {
             child,
             controller,
             terminal: self.terminal,
             output,
+            spawned,
+            first_output,
             reader,
             resizes: Vec::new(),
+            columns: self.columns,
             rows: self.rows,
         }
     }
@@ -108,13 +120,18 @@ pub struct Session {
     controller: File,
     terminal: OwnedFd,
     output: Arc<Mutex<Vec<u8>>>,
+    spawned: Instant,
+    first_output: Arc<OnceLock<Instant>>,
     reader: JoinHandle<()>,
     resizes: Vec<(usize, u16)>,
+    columns: u16,
     rows: u16,
 }
 
 pub struct Ended {
     pub status: ExitStatus,
+    /// From the spawn to the first byte on the pty, `None` when nothing was written.
+    pub first_output: Option<Duration>,
     pub modes: Termios,
     pub output: String,
     pub screen: Screen,
@@ -173,7 +190,7 @@ impl Session {
         self.reader.join().expect("pty reader");
         let output = String::from_utf8(self.output.lock().expect("pty output").clone())
             .expect("UTF-8 output");
-        let mut screen = Screen::new(COLUMNS, self.rows);
+        let mut screen = Screen::new(self.columns, self.rows);
         let mut fed = 0;
         for (at, columns) in self.resizes {
             screen.feed(&output[fed..at]);
@@ -183,6 +200,10 @@ impl Session {
         screen.feed(&output[fed..]);
         Ended {
             status,
+            first_output: self
+                .first_output
+                .get()
+                .map(|first| first.duration_since(self.spawned)),
             modes,
             output,
             screen,
@@ -242,15 +263,18 @@ fn set_size(controller: impl AsFd, columns: u16, rows: u16) {
     tcsetwinsize(controller, size).expect("set the pty size");
 }
 
-fn read_all(controller: &mut File, output: &Mutex<Vec<u8>>) {
+fn read_all(controller: &mut File, output: &Mutex<Vec<u8>>, first_output: &OnceLock<Instant>) {
     let mut buffer = [0; 4096];
     loop {
         match controller.read(&mut buffer) {
             Ok(0) => break,
-            Ok(length) => output
-                .lock()
-                .expect("pty output")
-                .extend_from_slice(&buffer[..length]),
+            Ok(length) => {
+                first_output.get_or_init(Instant::now);
+                output
+                    .lock()
+                    .expect("pty output")
+                    .extend_from_slice(&buffer[..length]);
+            }
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => break,
             Err(error) => panic!("read the pty: {error}"),
