@@ -22,6 +22,11 @@ pub fn fetched_default_branch(repo: &Path) -> Result<Option<String>> {
     Ok(Some(tracking))
 }
 
+pub fn has_commits(worktree: &Path) -> Result<bool> {
+    let commit = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
+    Ok(commit.is_some())
+}
+
 pub fn head_is_in(worktree: &Path, reference: &str) -> Result<bool> {
     let answer =
         git::query(git::at(worktree).args(["merge-base", "--is-ancestor", "HEAD", reference]))?;

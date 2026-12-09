@@ -193,6 +193,7 @@ fn review_reasons(
 ) -> Result<Vec<&'static str>> {
     let mut reasons = Vec::new();
     match default_branch {
+        Ok(_) if !landed::has_commits(worktree)? => reasons.push("no commits"),
         Ok(reference) => {
             if !landed::head_is_in(worktree, reference)? {
                 reasons.push("not in the default branch");

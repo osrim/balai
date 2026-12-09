@@ -145,7 +145,10 @@ fn age_worktree(worktree: &Path) {
     age_files_in(worktree);
     let git_dir = git_dir(worktree);
     for name in ["HEAD", "index", "logs/HEAD"] {
-        age(&git_dir.join(name));
+        let path = git_dir.join(name);
+        if path.exists() {
+            age(&path);
+        }
     }
 }
 
@@ -620,6 +623,24 @@ fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
     let listing = fixture.listing();
 
     line_for(section(&listing, "Review"), &worktree);
+}
+
+#[test]
+fn reviews_a_worktree_without_commits() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.root.join("worktrees/orphan");
+    run(git(
+        &repo,
+        &["worktree", "add", "-q", "--orphan", "-b", "orphan"],
+    )
+    .arg(&worktree));
+    age_worktree(&worktree);
+
+    let listing = fixture.listing();
+
+    let line = line_for(section(&listing, "Review"), &worktree);
+    assert!(line.contains("no commits"), "{listing}");
 }
 
 #[test]
