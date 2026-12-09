@@ -1,0 +1,7 @@
+? What should balai do with this worktree? stopped
+
+Removed 4 landed worktrees. Freed: 44.9 MB
+Deleted 4 branches: feat/deliver-mvp-milestone-issues, feat/alerts-v2,
+  chore/bump-terraform-1.9, fix/login-redirect
+Kept 1 review.
+Stopped.

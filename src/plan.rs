@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::detached;
 use crate::display::{self, count, join_and, plural};
 use crate::gh::PullRequest;
+use crate::git;
 use crate::identity::Identity;
 use crate::landed;
 use crate::screen::Render;
@@ -65,21 +66,21 @@ pub struct StaleRecord {
 
 #[derive(Debug)]
 pub struct Failure {
-    pub path: PathBuf,
+    pub step: Step,
     pub error: anyhow::Error,
 }
 
 /// A host that gave no answer within the deadline, and the repositories it left unchecked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unanswered {
-    pub step: Step,
+    pub call: Call,
     pub host: String,
     pub deadline: Duration,
     pub repositories: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Step {
+pub enum Call {
     Fetch,
     PullRequestLookup,
 }
@@ -93,16 +94,16 @@ impl fmt::Display for Unanswered {
         } else {
             &format!("{count} repositories")
         };
-        match self.step {
-            Step::Fetch => writeln!(
+        match self.call {
+            Call::Fetch => writeln!(
                 f,
-                "  {}: git fetch got no answer within {deadline}\n    {repositories} not fetched: {}",
+                "{}: git fetch got no answer within {deadline}\n    {repositories} not fetched: {}",
                 self.host,
                 self.names()
             ),
-            Step::PullRequestLookup => writeln!(
+            Call::PullRequestLookup => writeln!(
                 f,
-                "  pull request lookup: gh got no answer from {} within {deadline}\n    \
+                "pull request lookup: gh got no answer from {} within {deadline}\n    \
 {repositories} not looked up: {}",
                 self.host,
                 self.names()
@@ -133,6 +134,42 @@ impl Unanswered {
     }
 }
 
+/// What a failed step acted on, which its Failed entry names.
+#[derive(Debug)]
+pub enum Step {
+    /// A configured root folder.
+    Root(PathBuf),
+    Repository(PathBuf),
+    Worktree(Identity),
+}
+
+impl Failure {
+    /// The step's message, and git's own output when git failed.
+    fn message(&self) -> (String, Option<&str>) {
+        let mut messages = Vec::new();
+        for cause in self.error.chain() {
+            if let Some(failed) = cause.downcast_ref::<git::Failed>() {
+                if messages.is_empty() {
+                    messages.push("git failed".to_owned());
+                }
+                return (messages.join(": "), Some(&failed.stderr));
+            }
+            messages.push(cause.to_string());
+        }
+        (messages.join(": "), None)
+    }
+}
+
+#[cfg(test)]
+impl Step {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Root(path) | Self::Repository(path) => path,
+            Self::Worktree(identity) => &identity.path,
+        }
+    }
+}
+
 const CHANGES: &str = "has changes";
 
 impl Review {
@@ -159,7 +196,7 @@ impl Review {
 }
 
 impl Plan {
-    /// Each repository the plan lists, in plan order.
+    /// Each repository the plan lists, failed ones included, in plan order.
     pub fn repositories(&self) -> Vec<&Path> {
         let listed = self
             .to_remove
@@ -171,7 +208,16 @@ impl Plan {
                     .map(|review| &review.candidate.identity.repo),
             )
             .chain(self.skipped.iter().map(|skipped| &skipped.identity.repo))
-            .chain(self.records_to_prune.iter().map(|record| &record.repo));
+            .chain(self.records_to_prune.iter().map(|record| &record.repo))
+            .chain(
+                self.failures
+                    .iter()
+                    .filter_map(|failure| match &failure.step {
+                        Step::Root(_) => None,
+                        Step::Repository(repo) => Some(repo),
+                        Step::Worktree(identity) => Some(&identity.repo),
+                    }),
+            );
         let mut repositories: Vec<&Path> = Vec::new();
         for repo in listed {
             if !repositories.contains(&repo.as_path()) {
@@ -416,17 +462,82 @@ impl Render for Listing<'_> {
         }
         if plan.has_failed_steps() {
             sections.start(f)?;
-            let failed = decision.style(style::FAIL_HEADING);
-            writeln!(f, "{failed}Failed{failed:#}")?;
-            for unanswered in &plan.unanswered {
-                write!(f, "{unanswered}")?;
-            }
-            for failure in &plan.failures {
-                writeln!(f, "  {}: {:#}", failure.path.display(), failure.error)?;
+            let failed = Failed {
+                unanswered: &plan.unanswered,
+                failures: &plan.failures,
+                repositories: &plan.repositories(),
+                home: self.home,
+            };
+            failed.render(f, decision)?;
+        }
+        Ok(())
+    }
+}
+
+/// The Failed section of the plan and of the summary.
+pub struct Failed<'a> {
+    pub unanswered: &'a [Unanswered],
+    pub failures: &'a [Failure],
+    /// The repositories on screen, so two with one folder name are told apart.
+    pub repositories: &'a [&'a Path],
+    pub home: &'a Path,
+}
+
+impl Render for Failed<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let heading = decision.style(style::FAIL_HEADING);
+        let fail = decision.style(style::FAIL);
+        let mark = decision.glyph(style::FAIL_MARK);
+        writeln!(f, "{heading}Failed{heading:#}")?;
+        for unanswered in self.unanswered {
+            write!(f, "  {fail}{mark}{fail:#} {unanswered}")?;
+        }
+        for failure in self.failures {
+            let (message, output) = failure.message();
+            let mut message = lines(&message);
+            let first = message.next().unwrap_or_default();
+            writeln!(
+                f,
+                "  {fail}{mark}{fail:#} {}: {first}",
+                self.subject(&failure.step)
+            )?;
+            let folder = match &failure.step {
+                Step::Worktree(identity) => Some(display::folder(&identity.path, self.home)),
+                Step::Root(_) | Step::Repository(_) => None,
+            };
+            for line in message
+                .map(str::to_owned)
+                .chain(folder)
+                .chain(output.into_iter().flat_map(lines).map(str::to_owned))
+            {
+                writeln!(f, "    {line}")?;
             }
         }
         Ok(())
     }
+}
+
+impl Failed<'_> {
+    fn subject(&self, step: &Step) -> String {
+        let repository =
+            |repo| display::escaped(&display::repository(repo, self.repositories, self.home));
+        match step {
+            Step::Root(path) => display::folder(path, self.home),
+            Step::Repository(repo) => repository(repo),
+            Step::Worktree(identity) => format!(
+                "{} {}",
+                repository(&identity.repo),
+                display::escaped(display::branch(identity.lossy_branch().as_deref()))
+            ),
+        }
+    }
+}
+
+/// The non-blank lines of `text`, without trailing spaces.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
 }
 
 /// Writes the blank line between sections.
@@ -584,7 +695,8 @@ mod tests {
     use super::*;
     use crate::gh::State;
     use crate::screen::Styled;
-    use crate::test_support::{STYLED, assert_snapshot, sgr_codes, strip};
+    use crate::test_support::{Fixture, STYLED, UNICODE_PLAIN, assert_snapshot, sgr_codes, strip};
+    use anyhow::Context;
 
     const HOME: &str = "/Users/dev";
 
@@ -750,9 +862,14 @@ mod tests {
                 ),
             ],
             failures: vec![Failure {
-                path: PathBuf::from("/Users/dev/projects/infra"),
-                error: anyhow::anyhow!("fatal: Could not read from remote repository.")
-                    .context("can't fetch main from origin"),
+                step: Step::Repository(PathBuf::from("/Users/dev/projects/infra")),
+                error: anyhow::Error::new(git::Failed {
+                    stderr: "fatal: '/Users/dev/remotes/infra.git' does not appear to be a git \
+repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the \
+correct access rights\nand the repository exists."
+                        .to_owned(),
+                })
+                .context("can't fetch main from origin"),
             }],
             ..Plan::default()
         }
@@ -774,16 +891,27 @@ mod tests {
         listing(plan, Decision::PLAIN)
     }
 
+    fn failed(failures: &[Failure], repositories: &[&Path], decision: Decision) -> String {
+        let failed = Failed {
+            unanswered: &[],
+            failures,
+            repositories,
+            home: Path::new(HOME),
+        };
+        Styled::new(&failed, decision).to_string()
+    }
+
     fn footer(plan: &Plan) -> String {
         let footer = DryRunFooter { plan, width: 80 };
         Styled::new(&footer, Decision::PLAIN).to_string()
     }
 
-    /// Asserts the rendering matches its snapshot, keeps every word when styled, and fits 80
-    /// columns except for folder lines and the Failed section, whose layout P3-22 sets.
+    /// Asserts the ASCII rendering matches its snapshot, keeps every word when styled, and fits
+    /// 80 columns except for folder lines and the Failed section, where tool output keeps its
+    /// own lines.
     fn assert_screen(name: &str, plan: &Plan, screen: &str) {
         assert_snapshot(name, screen);
-        assert_eq!(strip(&listing(plan, STYLED)), plain(plan));
+        assert_eq!(strip(&listing(plan, STYLED)), listing(plan, UNICODE_PLAIN));
         for line in screen.lines().take_while(|line| *line != "Failed") {
             let is_folder = line.starts_with("      ~/") || line.starts_with("      /");
             assert!(
@@ -870,14 +998,149 @@ mod tests {
     }
 
     #[test]
-    fn renders_the_plan_part_of_screen_25_with_a_wrapped_reason() {
+    fn renders_screen_25_with_a_wrapped_reason_and_git_s_lines_under_the_failed_fetch() {
         let plan = failed_fetch();
 
         assert_screen(
-            "plan-25-failed-fetch.txt",
+            "plan-25-failed-fetch.ascii.txt",
             &plan,
             &(plain(&plan) + &footer(&plan)),
         );
+        assert_snapshot(
+            "plan-25-failed-fetch.txt",
+            &(listing(&plan, UNICODE_PLAIN) + &footer(&plan)),
+        );
+    }
+
+    fn worktree_failure(error: anyhow::Error) -> Failure {
+        Failure {
+            step: Step::Worktree(identity(
+                "infra",
+                Some("chore/bump-terraform-1.9"),
+                "/Users/dev/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01",
+            )),
+            error,
+        }
+    }
+
+    #[test]
+    fn a_failed_worktree_names_its_repository_and_branch_then_its_folder_then_git_s_lines() {
+        let error = anyhow::Error::new(git::Failed {
+            stderr: "fatal: first line\n\nsecond line".to_owned(),
+        })
+        .context("can't remove it");
+        let repositories = [Path::new("/Users/dev/projects/infra")];
+
+        let shown = failed(&[worktree_failure(error)], &repositories, UNICODE_PLAIN);
+
+        assert_eq!(
+            shown,
+            "Failed\n  ✗ infra chore/bump-terraform-1.9: can't remove it\n    \
+~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n    fatal: first line\n    second line\n"
+        );
+    }
+
+    #[test]
+    fn a_failed_detached_worktree_and_a_git_error_without_context() {
+        let mut failure = worktree_failure(
+            git::Failed {
+                stderr: "fatal: refused".to_owned(),
+            }
+            .into(),
+        );
+        if let Step::Worktree(identity) = &mut failure.step {
+            identity.reference = None;
+        }
+
+        let shown = failed(&[failure], &[], Decision::PLAIN);
+
+        assert_eq!(
+            shown,
+            "Failed\n  x infra (detached HEAD): git failed\n    \
+~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n    fatal: refused\n"
+        );
+    }
+
+    #[test]
+    fn a_multi_line_message_keeps_its_later_lines_indented_under_the_entry() {
+        let failure = Failure {
+            step: Step::Repository(PathBuf::from("/Users/dev/projects/app")),
+            error: anyhow::anyhow!("first\nsecond  \n\nthird").context("can't list worktrees"),
+        };
+
+        let shown = failed(&[failure], &[], Decision::PLAIN);
+
+        assert_eq!(
+            shown,
+            "Failed\n  x app: can't list worktrees: first\n    second\n    third\n"
+        );
+    }
+
+    #[test]
+    fn a_failed_root_is_named_by_its_folder() {
+        let failure = |path: &str| Failure {
+            step: Step::Root(PathBuf::from(path)),
+            error: anyhow::anyhow!("Permission denied (os error 13)"),
+        };
+
+        let shown = failed(
+            &[failure("/Users/dev/projects"), failure("/Volumes/work")],
+            &[],
+            Decision::PLAIN,
+        );
+
+        assert_eq!(
+            shown,
+            "Failed\n  x ~/projects: Permission denied (os error 13)\n  \
+x /Volumes/work: Permission denied (os error 13)\n"
+        );
+    }
+
+    #[test]
+    fn a_real_multi_line_git_error_sits_indented_under_its_entry() {
+        let fixture = Fixture::new();
+        let missing = fixture.home.join("missing");
+        let error = git::output(git::at(&fixture.repo).arg("fetch").arg(&missing))
+            .context("can't fetch main from origin")
+            .unwrap_err();
+        let failure = Failure {
+            step: Step::Repository(fixture.repo.clone()),
+            error,
+        };
+
+        let shown = failed(&[failure], &[], Decision::PLAIN);
+
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(
+            lines[..2],
+            ["Failed", "  x app: can't fetch main from origin"]
+        );
+        assert!(lines.len() > 3, "{shown}");
+        assert!(lines[2].starts_with("    fatal: "), "{shown}");
+        for line in &lines[2..] {
+            assert!(
+                line.starts_with("    ") && line.trim() == line.trim_start(),
+                "{shown}"
+            );
+            assert!(!line.trim().is_empty(), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_repository_that_only_failed_still_tells_apart_two_with_one_folder_name() {
+        let mut plan = Plan {
+            to_remove: vec![landed("app", "one", "/Users/dev/worktrees/one", 840)],
+            ..Plan::default()
+        };
+        plan.failures.push(Failure {
+            step: Step::Repository(PathBuf::from("/Users/dev/work/app")),
+            error: anyhow::anyhow!("broken"),
+        });
+
+        let shown = plain(&plan);
+
+        assert!(shown.contains("\n  ~/projects/app\n"), "{shown}");
+        assert!(shown.contains("\n  x ~/work/app: broken\n"), "{shown}");
     }
 
     #[test]
@@ -902,13 +1165,18 @@ mod tests {
             assert!(styled.contains(bold), "{bold:?} not bold in {styled:?}");
         }
         assert!(
-            styled.contains("\n\x1b[1m\x1b[31mFailed\x1b[0m\n"),
+            styled.contains("\n\x1b[1m\x1b[31mFailed\x1b[0m\n  \x1b[31m✗\x1b[0m infra: "),
             "{styled:?}"
         );
         let bold_spans = 3 + 3 + 3 + 1;
         assert_eq!(
             sgr_codes(&styled),
-            [&["1", "0"].repeat(bold_spans)[..], &["1", "31", "0"]].concat()
+            [
+                &["1", "0"].repeat(bold_spans)[..],
+                &["1", "31", "0"],
+                &["31", "0"]
+            ]
+            .concat()
         );
     }
 

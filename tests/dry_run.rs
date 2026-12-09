@@ -116,6 +116,53 @@ fn without_sizes(plan: &str) -> String {
         .collect()
 }
 
+/// The lines of the Failed entry that starts with `start`, under `  x `.
+fn failed_entry(listing: &str, start: &str) -> Vec<String> {
+    let failed = section(listing, "Failed");
+    let entry = format!("  x {start}");
+    let mut lines = failed.lines().skip_while(|line| !line.starts_with(&entry));
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("no Failed entry {entry:?} in:\n{listing}"));
+    std::iter::once(first)
+        .chain(lines.take_while(|line| line.starts_with("    ")))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The lines of the Failed entry whose folder line names the worktree at `path`.
+fn failed_worktree(fixture: &Fixture, listing: &str, path: &Path) -> Vec<String> {
+    let folder = format!("    {}", fixture.shown(path));
+    let failed: Vec<&str> = section(listing, "Failed").lines().collect();
+    let at = failed
+        .iter()
+        .position(|line| *line == folder)
+        .unwrap_or_else(|| panic!("no Failed entry with {folder:?} in:\n{listing}"));
+    let start = failed[..at]
+        .iter()
+        .rposition(|line| line.starts_with("  x "))
+        .unwrap_or_else(|| panic!("no entry line above {folder:?} in:\n{listing}"));
+    let end = failed[at..]
+        .iter()
+        .position(|line| line.starts_with("  x "))
+        .map_or(failed.len(), |next| at + next);
+    failed[start..end]
+        .iter()
+        .map(|&line| line.to_owned())
+        .collect()
+}
+
+/// Asserts the Failed section names the fetch of `app` with git's message on its own lines.
+fn assert_failed_fetch(listing: &str) {
+    let entry = failed_entry(listing, "app: ");
+    assert!(
+        entry[0].starts_with("  x app: can't fetch ") && entry[0].ends_with(" from origin"),
+        "{listing}"
+    );
+    assert!(entry.len() > 1, "{listing}");
+    assert!(entry[1].starts_with("    fatal: "), "{listing}");
+}
+
 fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
     for entry in fs::read_dir(dir).expect("read dir") {
         let path = entry.expect("dir entry").path();
@@ -291,7 +338,7 @@ fn lists_files_of_a_recent_worktree_when_git_resolves_its_git_folder() {
 
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
-    line_for(&fixture, section(&stdout, "Failed"), &worktree);
+    failed_worktree(&fixture, &stdout, &worktree);
 }
 
 #[test]
@@ -307,7 +354,7 @@ fn fails_a_worktree_whose_git_state_cannot_be_read() {
     fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).expect("unlock logs");
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
-    line_for(&fixture, section(&stdout, "Failed"), &worktree);
+    failed_worktree(&fixture, &stdout, &worktree);
 }
 
 #[test]
@@ -591,11 +638,13 @@ fn reports_a_failed_worktree_lists_the_others_and_exits_1() {
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains(&fixture.shown(&healthy)), "{stdout}");
-    let failed = stdout
-        .split("Failed")
-        .nth(1)
-        .unwrap_or_else(|| panic!("no failed section in:\n{stdout}"));
-    assert!(failed.contains(&broken.display().to_string()), "{stdout}");
+    let entry = failed_entry(&stdout, "app broken: ");
+    assert_eq!(
+        entry[1],
+        format!("    {}", fixture.shown(&broken)),
+        "{stdout}"
+    );
+    assert!(entry[2].starts_with("    "), "git's message: {stdout}");
 }
 
 #[test]
@@ -691,7 +740,7 @@ fn reviews_the_worktrees_of_a_repository_whose_fetch_failed_and_exits_1() {
     let line = line_for(&fixture, section(&listing, "Review"), &worktree);
     assert!(line.contains("fetch failed"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
-    line_for(&fixture, section(&listing, "Failed"), &repo);
+    assert_failed_fetch(&listing);
 }
 
 #[test]
@@ -803,14 +852,13 @@ Skipped checks
     );
     let failures: Vec<&str> = failed
         .lines()
-        .filter(|line| line.starts_with("  <root>"))
-        .map(|line| line.split(": git failed").next().unwrap_or(line))
+        .filter(|line| line.starts_with("  x "))
         .collect();
     assert_eq!(
         failures,
         [
-            "  <root>/projects/alpha: can't fetch main from origin",
-            "  <root>/projects/charlie: can't fetch main from origin",
+            "  x alpha: can't fetch main from origin",
+            "  x charlie: can't fetch main from origin",
         ]
     );
 }
@@ -968,8 +1016,11 @@ fn fails_the_worktrees_of_a_gh_call_that_prints_a_merged_pull_request_and_exits_
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
-    let line = line_for(&fixture, section(&listing, "Failed"), &worktree);
-    assert!(line.contains("gh: Something went wrong"), "{listing}");
+    let entry = failed_worktree(&fixture, &listing, &worktree);
+    assert!(
+        entry[0].ends_with(" feature: gh failed: gh: Something went wrong"),
+        "{listing}"
+    );
 }
 
 #[test]
@@ -985,7 +1036,7 @@ fn fails_the_worktrees_of_a_gh_answer_without_its_last_page() {
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
-    line_for(&fixture, section(&listing, "Failed"), &worktree);
+    failed_worktree(&fixture, &listing, &worktree);
 }
 
 #[test]
@@ -1719,8 +1770,8 @@ fn bounds_fetches_and_gh_calls_that_never_answer() {
     }
     assert_eq!(
         section(&listing, "Failed").trim_end(),
-        "  github.com: git fetch got no answer within 1 s\n    1 repository not fetched: app\n  \
-gitlab.example: git fetch got no answer within 1 s\n    1 repository not fetched: lib"
+        "  x github.com: git fetch got no answer within 1 s\n    1 repository not fetched: app\n  \
+x gitlab.example: git fetch got no answer within 1 s\n    1 repository not fetched: lib"
     );
     assert_eq!(
         section(&listing, "Skipped checks"),
@@ -1751,7 +1802,7 @@ fn skips_the_other_fetches_to_a_host_after_its_first_timeout() {
     assert_eq!(events(&fetches).len(), 1, "{:?}", events(&fetches));
     assert_eq!(
         section(&listing, "Failed").trim_end(),
-        "  github.com: git fetch got no answer within 1 s\n    \
+        "  x github.com: git fetch got no answer within 1 s\n    \
 3 repositories not fetched: app0, app1 and 1 more"
     );
     assert_eq!(
@@ -1777,13 +1828,13 @@ fn a_fetch_that_fails_at_once_does_not_skip_its_host() {
     assert_eq!(output.status.code(), Some(1), "{listing}");
     assert_eq!(events(&fetches).len(), 2, "{:?}", events(&fetches));
     line_for(&fixture, section(&listing, "Remove"), &landed);
-    let failure = line_for(&fixture, section(&listing, "Failed"), &refused);
-    assert!(
-        failure.contains("can't fetch main from origin"),
+    let entry = failed_entry(&listing, "app0: ");
+    assert_eq!(
+        entry[0], "  x app0: can't fetch main from origin",
         "{listing}"
     );
     assert!(
-        failure.contains("Permission denied (publickey)."),
+        entry.contains(&"    Permission denied (publickey).".to_owned()),
         "{listing}"
     );
 }
@@ -1861,7 +1912,7 @@ fn fails_the_repositories_not_looked_up_after_a_pull_request_lookup_timeout() {
     }
     assert_eq!(
         section(&listing, "Failed").trim_end(),
-        "  pull request lookup: gh got no answer from github.com within 1 s\n    \
+        "  x pull request lookup: gh got no answer from github.com within 1 s\n    \
 2 repositories not looked up: app0 and app1"
     );
     assert_all_ended(&logged_pids(&gh_calls));

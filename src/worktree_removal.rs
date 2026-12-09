@@ -26,7 +26,8 @@ pub enum Authorization<'a> {
 
 #[derive(Debug)]
 pub enum Outcome {
-    Removed,
+    /// The worktree is gone; a landed removal names the branch it deleted, if any.
+    Removed { deleted_branch: Option<String> },
     /// The worktree is gone, but deleting its landed branch failed, for the reason given.
     RemovedWithBranchError(anyhow::Error),
     /// Nothing changed on disk, for the reason given.
@@ -270,10 +271,12 @@ pub fn remove(planned: &Identity, authorization: Authorization<'_>, home: &Path)
         return Outcome::Kept(error);
     }
     match authorization {
-        Authorization::Reviewed { .. } => Outcome::Removed,
+        Authorization::Reviewed { .. } => Outcome::Removed {
+            deleted_branch: None,
+        },
         Authorization::Landed { default_branch } => {
             match delete_landed_branch(planned, default_branch) {
-                Ok(()) => Outcome::Removed,
+                Ok(deleted_branch) => Outcome::Removed { deleted_branch },
                 Err(error) => Outcome::RemovedWithBranchError(error),
             }
         }
@@ -286,7 +289,7 @@ fn remove_worktree(planned: &Identity, home: &Path, confirmed: Option<&Losses>) 
     if let Some(confirmed) = confirmed
         && Losses::read(planned)?.changed_since(confirmed)
     {
-        bail!("what deleting discards changed after you confirmed, so balai kept this worktree");
+        bail!("what deleting discards changed after you confirmed, so it was kept");
     }
     let mut remove = git::at(&planned.repo);
     remove.args(["worktree", "remove"]);
@@ -319,23 +322,27 @@ impl ChangedSincePlan {
 
 impl fmt::Display for ChangedSincePlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}, so balai kept this worktree", self.reason())
+        write!(f, "{}, so it was kept", self.reason())
     }
 }
 
 impl std::error::Error for ChangedSincePlan {}
 
-fn delete_landed_branch(planned: &Identity, default_branch: Option<&str>) -> Result<()> {
+/// The name of the branch deleted, or `None` for a detached worktree or a protected branch.
+fn delete_landed_branch(
+    planned: &Identity,
+    default_branch: Option<&str>,
+) -> Result<Option<String>> {
     if let Some(branch) = planned.lossy_branch()
         && !landed::is_default_branch(&branch, default_branch)
         && let (Some(reference), Some(head)) = (&planned.reference, &planned.head)
     {
-        delete_branch_at(&planned.repo, reference, head)?;
+        return delete_branch_at(&planned.repo, reference, head).map(Some);
     }
-    Ok(())
+    Ok(None)
 }
 
-fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<()> {
+fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<String> {
     let branch = reference
         .strip_prefix(b"refs/heads/")
         .context("kept a branch that isn't under refs/heads")?;
@@ -368,7 +375,8 @@ fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<()> {
     )
     .with_context(|| format!("kept the branch {name}"))?;
     remove_branch_config(repo, branch)
-        .with_context(|| format!("deleted the branch {name}, but kept its config"))
+        .with_context(|| format!("deleted the branch {name}, but kept its config"))?;
+    Ok(name.into_owned())
 }
 
 /// Mirrors the rebase and bisect checks behind `git branch -D` refusing a branch in use.
@@ -512,6 +520,13 @@ mod tests {
         status.success()
     }
 
+    fn deleted_branch(outcome: Outcome) -> Option<String> {
+        match outcome {
+            Outcome::Removed { deleted_branch } => deleted_branch,
+            outcome => panic!("expected the worktree removed, got {outcome:?}"),
+        }
+    }
+
     fn branch_error(outcome: Outcome) -> String {
         match outcome {
             Outcome::RemovedWithBranchError(error) => format!("{error:#}"),
@@ -533,7 +548,7 @@ mod tests {
 
         let outcome = remove(&planned(&fixture, &worktree), LANDED, &fixture.home);
 
-        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert_eq!(deleted_branch(outcome).as_deref(), Some("feature"));
         assert!(!worktree.exists());
         assert!(!fixture.has_branch("feature"));
     }
@@ -576,7 +591,7 @@ mod tests {
 
         let outcome = remove(&planned(&fixture, &worktree), landed, &fixture.home);
 
-        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert_eq!(deleted_branch(outcome), None);
         assert!(!worktree.exists());
         assert!(fixture.has_branch("trunk"));
     }
@@ -651,10 +666,7 @@ mod tests {
         ] {
             let changed = error.downcast_ref::<ChangedSincePlan>();
             assert_eq!(changed.map(ChangedSincePlan::reason), Some(reason));
-            assert_eq!(
-                format!("{error:#}"),
-                format!("{reason}, so balai kept this worktree")
-            );
+            assert_eq!(format!("{error:#}"), format!("{reason}, so it was kept"));
         }
     }
 
@@ -756,7 +768,7 @@ mod tests {
 
         let outcome = remove(&planned(&fixture, &worktree), LANDED, &fixture.home);
 
-        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert_eq!(deleted_branch(outcome).as_deref(), Some("feature"));
         assert!(!fixture.has_branch("feature"));
         assert!(fixture.has_branch("target"));
     }
@@ -829,7 +841,7 @@ mod tests {
             &fixture.home,
         );
 
-        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert_eq!(deleted_branch(outcome), None);
         assert!(!worktree.exists());
         assert!(fixture.has_branch("feature"));
     }
@@ -884,7 +896,7 @@ mod tests {
             &fixture.home,
         );
 
-        assert!(matches!(outcome, Outcome::Removed), "{outcome:?}");
+        assert_eq!(deleted_branch(outcome), None);
         assert!(!worktree.exists());
         assert!(fixture.has_branch("feature"));
     }

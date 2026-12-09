@@ -14,7 +14,7 @@ use crate::display;
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{self, DefaultBranch, PullRequests, Resolution, Verdict};
-use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
+use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord, Step};
 use crate::progress::{self, Phase, Progress};
 use crate::safety;
 use crate::size::{self, Size};
@@ -165,7 +165,7 @@ impl Repository {
             }
             Err(error) => {
                 found.failures.push(Failure {
-                    path: path.clone(),
+                    step: Step::Repository(path.clone()),
                     error,
                 });
                 Vec::new()
@@ -206,7 +206,7 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
             }
             Err(error) => {
                 plan.failures.push(Failure {
-                    path: root.clone(),
+                    step: Step::Root(root.clone()),
                     error: error.into(),
                 });
                 continue;
@@ -231,7 +231,10 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
                         .push("worktrees: git isn't installed".to_owned());
                     return Vec::new();
                 }
-                Err(error) => plan.failures.push(Failure { path: child, error }),
+                Err(error) => plan.failures.push(Failure {
+                    step: Step::Repository(child),
+                    error,
+                }),
             }
         }
     }
@@ -381,7 +384,7 @@ fn plan_repository(
     );
     plan.failures
         .extend(check.failures.into_iter().map(|error| Failure {
-            path: repo.clone(),
+            step: Step::Repository(repo.clone()),
             error,
         }));
     if let Some(reference) = check.default_branch {
@@ -401,7 +404,7 @@ fn plan_repository(
             Ok(review) => review,
             Err(error) => {
                 plan.failures.push(Failure {
-                    path: identity.path,
+                    step: Step::Worktree(identity),
                     error,
                 });
                 continue;
@@ -423,7 +426,7 @@ fn plan_repository(
                 Ok(true) => reasons.push(Refusal::HasSubmodules.reason()),
                 Err(error) => {
                     plan.failures.push(Failure {
-                        path: identity.path,
+                        step: Step::Worktree(identity),
                         error,
                     });
                     continue;
@@ -486,7 +489,7 @@ fn plan_worktree_entry(
         },
         Err(error) => {
             plan.failures.push(Failure {
-                path: identity.path,
+                step: Step::Worktree(identity),
                 error,
             });
             None

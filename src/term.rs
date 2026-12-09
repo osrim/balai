@@ -77,6 +77,7 @@ pub struct Decision {
 }
 
 impl Decision {
+    #[cfg(test)]
     pub const PLAIN: Self = Self {
         colour: false,
         unicode: false,

@@ -7,7 +7,7 @@ use anyhow::Result;
 use crate::git;
 
 /// A worktree as `git worktree list --porcelain -z` showed it when balai planned.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Identity {
     pub path: PathBuf,
     pub repo: PathBuf,
