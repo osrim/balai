@@ -95,8 +95,12 @@ impl PullRequestRule {
 }
 
 fn branch(worktree: &Path) -> Result<Option<String>> {
-    let name = git::query(git::at(worktree).args(["symbolic-ref", "-q", "--short", "HEAD"]))?;
-    Ok(name.map(|name| String::from_utf8_lossy(name.trim_ascii_end()).into_owned()))
+    let reference = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
+    Ok(reference.and_then(|reference| {
+        String::from_utf8_lossy(reference.trim_ascii_end())
+            .strip_prefix("refs/heads/")
+            .map(str::to_owned)
+    }))
 }
 
 fn head(worktree: &Path) -> Result<String> {

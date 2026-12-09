@@ -746,6 +746,24 @@ fn looks_up_the_pull_requests_of_the_branch_in_the_origin_repository() {
 }
 
 #[test]
+fn looks_up_the_exact_branch_name_when_a_tag_shares_it() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    idle_worktree_ahead(&fixture, &repo, "release");
+    run(&mut git(&repo, &["tag", "release"]));
+    fixture.gh(true, &[]);
+
+    fixture.listing();
+
+    let lookup = fixture
+        .gh_calls()
+        .into_iter()
+        .find(|call| call.starts_with("pr list"))
+        .expect("a pull request lookup");
+    assert!(lookup.contains("--head release "), "{lookup}");
+}
+
+#[test]
 fn ignores_a_merged_pull_request_whose_head_is_another_commit() {
     let fixture = Fixture::new();
     let repo = fixture.github_repo("app");
