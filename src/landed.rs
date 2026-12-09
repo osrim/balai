@@ -8,6 +8,7 @@ use crate::git;
 
 const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
+const GITHUB_HOSTS: [&str; 2] = [gh::HOST, "ssh.github.com"];
 
 pub fn fetched_default_branch(repo: &Path) -> Result<Option<String>> {
     if !has_remote(repo)? {
@@ -117,7 +118,10 @@ fn github_repository(url: &str) -> Option<String> {
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
     let host = host.split_once(':').map_or(host, |(host, _)| host);
-    if !host.eq_ignore_ascii_case(gh::HOST) {
+    if !GITHUB_HOSTS
+        .iter()
+        .any(|github| host.eq_ignore_ascii_case(github))
+    {
         return None;
     }
     let path = path.trim_matches('/');
@@ -171,6 +175,7 @@ mod tests {
             "https://github.com/acme/app.git",
             "https://user@github.com/acme/app/",
             "ssh://git@github.com:22/acme/app.git",
+            "ssh://git@ssh.github.com:443/acme/app.git",
         ] {
             assert_eq!(github_repository(url).as_deref(), Some("acme/app"), "{url}");
         }
