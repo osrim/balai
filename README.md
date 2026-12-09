@@ -137,8 +137,7 @@ balai stops with an error when the config has a key it doesn't know.
 These targets and commands are designed and not built yet. The
 [design](docs/design.md) describes them.
 
-- Removing rebuildable artifacts, such as `node_modules`.
-- Pruning package manager caches and old container data.
+- Pruning old container data.
 - Removing temporary files and logs that AI coding agents leave behind.
 - Unattended runs on a schedule, and a setup command that writes the config
   and the schedule.
@@ -146,9 +145,10 @@ These targets and commands are designed and not built yet. The
 ## balai and Mole
 
 [Mole](https://github.com/tw93/Mole) cleans up macOS in general, including
-system and app caches and the leftovers of uninstalled apps. balai covers what
-software development leaves behind, with git-aware rules for worktrees, and
-leaves general cleanup to Mole.
+system and app caches and the leftovers of uninstalled apps. `mo clean` also
+clears package manager caches, and `mo purge` removes rebuildable artifacts,
+such as `node_modules`. balai covers what software development leaves behind
+that Mole doesn't clean, with git-aware rules for worktrees.
 
 ## Development
 
