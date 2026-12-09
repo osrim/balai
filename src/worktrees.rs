@@ -15,7 +15,7 @@ use crate::identity::Identity;
 use crate::landed::{self, PullRequests, Verdict};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, StaleRecord};
 use crate::safety;
-use crate::size;
+use crate::size::{self, Size};
 use crate::worktree_removal::Refusal;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
@@ -48,8 +48,26 @@ pub fn plan(
             Err(error) => plan.failures.push(Failure { path: repo, error }),
         }
     }
+    measure_sizes(&mut plan);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
     plan
+}
+
+fn measure_sizes(plan: &mut Plan) {
+    let paths: Vec<&Path> = plan
+        .to_remove
+        .iter()
+        .chain(plan.reviews.iter().map(|review| &review.candidate))
+        .map(|candidate| candidate.identity.path.as_path())
+        .collect();
+    let sizes = size::measure_each(&paths, drop);
+    let candidates = plan
+        .to_remove
+        .iter_mut()
+        .chain(plan.reviews.iter_mut().map(|review| &mut review.candidate));
+    for (candidate, size) in candidates.zip(sizes) {
+        candidate.size = size;
+    }
 }
 
 fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
@@ -292,7 +310,7 @@ fn plan_repository(
 
 fn candidate(identity: Identity) -> Candidate {
     Candidate {
-        size: size::measure(&identity.path),
+        size: Size::ZERO,
         identity,
     }
 }

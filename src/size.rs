@@ -1,10 +1,13 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fmt;
-use std::fs;
+use std::fs::{self, Metadata};
 use std::iter::Sum;
 use std::ops::Add;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, mpsc};
+use std::thread;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
@@ -55,32 +58,198 @@ impl fmt::Display for Size {
     }
 }
 
-pub fn measure(path: &Path) -> Size {
-    let mut size = Size::ZERO;
-    walk(path, &mut HashSet::new(), &mut size);
-    size
+const WORKERS: usize = 4;
+
+/// Calls `finished` with a worktree's index as soon as its walk completes.
+pub fn measure_each(worktrees: &[&Path], mut finished: impl FnMut(usize)) -> Vec<Size> {
+    let seen: Vec<Seen> = worktrees.iter().map(|_| Seen::default()).collect();
+    let mut queue = Queue {
+        batches: Vec::new(),
+        sizes: vec![Size::ZERO; worktrees.len()],
+        pending: vec![0; worktrees.len()],
+        busy: 0,
+    };
+    // Workers take the last batch first, so the first worktree is read first.
+    for (index, worktree) in worktrees.iter().enumerate().rev() {
+        let root = read_root(worktree, &seen[index]);
+        queue.sizes[index] = root.size;
+        queue.push(index, worktree, root.subfolders);
+    }
+    for (index, pending) in queue.pending.iter().enumerate() {
+        if *pending == 0 {
+            finished(index);
+        }
+    }
+    let pool = Pool {
+        queue: Mutex::new(queue),
+        ready: Condvar::new(),
+    };
+    let (done, finishing) = mpsc::channel();
+    thread::scope(|scope| {
+        let spawned = (0..WORKERS)
+            .filter(|_| {
+                let (pool, seen, done) = (&pool, &seen, done.clone());
+                thread::Builder::new()
+                    .spawn_scoped(scope, move || pool.work(seen, &done))
+                    .is_ok()
+            })
+            .count();
+        if spawned == 0 {
+            pool.work(&seen, &done);
+        }
+        drop(done);
+        finishing.iter().for_each(&mut finished);
+    });
+    pool.queue.into_inner().unwrap().sizes
 }
 
-fn walk(path: &Path, seen: &mut HashSet<(u64, u64)>, size: &mut Size) {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        size.is_lower_bound = true;
-        return;
+struct Queue {
+    batches: Vec<Batch>,
+    sizes: Vec<Size>,
+    pending: Vec<usize>,
+    busy: usize,
+}
+
+struct Batch {
+    worktree: usize,
+    parent: PathBuf,
+    names: Vec<OsString>,
+}
+
+impl Queue {
+    fn push(&mut self, worktree: usize, parent: &Path, names: Vec<OsString>) {
+        if names.is_empty() {
+            return;
+        }
+        self.pending[worktree] += names.len();
+        self.batches.push(Batch {
+            worktree,
+            parent: parent.to_owned(),
+            names,
+        });
+    }
+
+    fn pop(&mut self) -> Option<(usize, PathBuf)> {
+        let batch = self.batches.last_mut()?;
+        let name = batch.names.pop()?;
+        let folder = (batch.worktree, batch.parent.join(name));
+        if batch.names.is_empty() {
+            self.batches.pop();
+        }
+        Some(folder)
+    }
+}
+
+struct Pool {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+}
+
+impl Pool {
+    fn work(&self, seen: &[Seen], done: &mpsc::Sender<usize>) {
+        while let Some((index, folder)) = self.next() {
+            let listing = read_folder(&folder, &seen[index]);
+            let mut queue = self.queue.lock().unwrap();
+            queue.sizes[index] = queue.sizes[index] + listing.size;
+            queue.push(index, &folder, listing.subfolders);
+            queue.pending[index] -= 1;
+            if queue.pending[index] == 0 {
+                seen[index].forget();
+                let _ = done.send(index);
+            }
+            queue.busy -= 1;
+            self.ready.notify_all();
+        }
+    }
+
+    fn next(&self) -> Option<(usize, PathBuf)> {
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            if let Some(folder) = queue.pop() {
+                queue.busy += 1;
+                return Some(folder);
+            }
+            if queue.busy == 0 {
+                return None;
+            }
+            queue = self.ready.wait(queue).unwrap();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Listing {
+    size: Size,
+    subfolders: Vec<OsString>,
+}
+
+fn read_root(worktree: &Path, seen: &Seen) -> Listing {
+    let Ok(metadata) = fs::symlink_metadata(worktree) else {
+        return Listing {
+            size: Size {
+                bytes: 0,
+                is_lower_bound: true,
+            },
+            subfolders: Vec::new(),
+        };
     };
-    if seen.insert((metadata.dev(), metadata.ino())) {
-        size.bytes += metadata.blocks() * 512;
-    }
-    if !metadata.is_dir() {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(path) else {
-        size.is_lower_bound = true;
-        return;
+    seen.first_sight(&metadata);
+    let mut listing = if metadata.is_dir() {
+        read_folder(worktree, seen)
+    } else {
+        Listing::default()
+    };
+    listing.size.bytes += allocated(&metadata);
+    listing
+}
+
+fn read_folder(folder: &Path, seen: &Seen) -> Listing {
+    let mut listing = Listing::default();
+    let Ok(entries) = fs::read_dir(folder) else {
+        listing.size.is_lower_bound = true;
+        return listing;
     };
     for entry in entries {
-        match entry {
-            Ok(entry) => walk(&entry.path(), seen, size),
-            Err(_) => size.is_lower_bound = true,
+        let Ok(entry) = entry else {
+            listing.size.is_lower_bound = true;
+            continue;
+        };
+        let Ok(metadata) = entry.metadata() else {
+            listing.size.is_lower_bound = true;
+            continue;
+        };
+        if !seen.first_sight(&metadata) {
+            continue;
         }
+        listing.size.bytes += allocated(&metadata);
+        if metadata.is_dir() {
+            listing.subfolders.push(entry.file_name());
+        }
+    }
+    listing
+}
+
+fn allocated(metadata: &Metadata) -> u64 {
+    metadata.blocks() * 512
+}
+
+/// A folder can repeat through an alias such as a firmlink.
+#[derive(Default)]
+struct Seen(Mutex<HashSet<(u64, u64)>>);
+
+impl Seen {
+    fn first_sight(&self, metadata: &Metadata) -> bool {
+        let may_repeat = metadata.is_dir() || metadata.nlink() > 1;
+        !may_repeat
+            || self
+                .0
+                .lock()
+                .unwrap()
+                .insert((metadata.dev(), metadata.ino()))
+    }
+
+    fn forget(&self) {
+        *self.0.lock().unwrap() = HashSet::new();
     }
 }
 
@@ -140,8 +309,50 @@ mod tests {
         );
     }
 
+    fn measure(path: &Path) -> Size {
+        measure_each(&[path], drop)[0]
+    }
+
+    fn serial(path: &Path) -> Size {
+        fn walk(path: &Path, seen: &mut HashSet<(u64, u64)>, size: &mut Size) {
+            let Ok(metadata) = fs::symlink_metadata(path) else {
+                size.is_lower_bound = true;
+                return;
+            };
+            if seen.insert((metadata.dev(), metadata.ino())) {
+                size.bytes += allocated(&metadata);
+            }
+            if !metadata.is_dir() {
+                return;
+            }
+            let Ok(entries) = fs::read_dir(path) else {
+                size.is_lower_bound = true;
+                return;
+            };
+            for entry in entries {
+                match entry {
+                    Ok(entry) => walk(&entry.path(), seen, size),
+                    Err(_) => size.is_lower_bound = true,
+                }
+            }
+        }
+        let mut size = Size::ZERO;
+        walk(path, &mut HashSet::new(), &mut size);
+        size
+    }
+
+    fn wide_tree(root: &Path) {
+        for folder in 0..20 {
+            let folder = root.join(format!("package-{folder}/lib"));
+            fs::create_dir_all(&folder).unwrap();
+            for file in 0..20 {
+                fs::write(folder.join(format!("{file}.js")), vec![1u8; 3_000]).unwrap();
+            }
+        }
+    }
+
     #[test]
-    fn measure_counts_nested_files() {
+    fn counts_nested_files() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("nested")).unwrap();
         fs::write(dir.path().join("nested/data"), vec![1u8; 100_000]).unwrap();
@@ -153,36 +364,177 @@ mod tests {
     }
 
     #[test]
-    fn measure_counts_a_hard_linked_file_once() {
+    fn matches_the_serial_walk_on_an_ordinary_tree() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("data"), vec![1u8; 100_000]).unwrap();
-        let once = measure(dir.path()).bytes;
-        fs::hard_link(dir.path().join("data"), dir.path().join("link")).unwrap();
+        wide_tree(dir.path());
 
-        assert_eq!(measure(dir.path()).bytes, once);
+        assert_eq!(measure(dir.path()), serial(dir.path()));
     }
 
     #[test]
-    fn measure_does_not_follow_symlinks() {
+    fn counts_a_file_hard_linked_across_folders_once() {
+        let dir = tempfile::tempdir().unwrap();
+        wide_tree(dir.path());
+        fs::write(dir.path().join("package-0/data"), vec![1u8; 100_000]).unwrap();
+        let once = measure(dir.path()).bytes;
+        for folder in 1..20 {
+            fs::hard_link(
+                dir.path().join("package-0/data"),
+                dir.path().join(format!("package-{folder}/lib/data")),
+            )
+            .unwrap();
+        }
+
+        assert_eq!(measure(dir.path()).bytes, once);
+        assert_eq!(measure(dir.path()), serial(dir.path()));
+    }
+
+    #[test]
+    fn counts_the_allocated_blocks_of_a_sparse_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sparse = fs::File::create(dir.path().join("sparse")).unwrap();
+        sparse.set_len(16 * 1024 * 1024).unwrap();
+
+        let size = measure(dir.path());
+
+        assert!(size.bytes < 1024 * 1024, "{size:?}");
+        assert_eq!(size, serial(dir.path()));
+    }
+
+    #[test]
+    fn does_not_follow_symlinks() {
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("data"), vec![1u8; 1_000_000]).unwrap();
         let dir = tempfile::tempdir().unwrap();
         symlink(outside.path(), dir.path().join("link")).unwrap();
-
-        assert!(measure(dir.path()).bytes < 1_000_000);
-    }
-
-    #[test]
-    fn measure_is_a_lower_bound_when_a_folder_is_unreadable() {
-        let dir = tempfile::tempdir().unwrap();
-        let locked = dir.path().join("locked");
-        fs::create_dir(&locked).unwrap();
-        fs::write(locked.join("data"), "x").unwrap();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        symlink(dir.path(), dir.path().join("loop")).unwrap();
 
         let size = measure(dir.path());
 
+        assert!(size.bytes < 1_000_000, "{size:?}");
+        assert_eq!(size, serial(dir.path()));
+    }
+
+    #[test]
+    fn is_a_lower_bound_when_a_folder_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        wide_tree(dir.path());
+        let locked = dir.path().join("package-3");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let size = measure(dir.path());
+        let expected = serial(dir.path());
+
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(size.is_lower_bound);
+        assert_eq!(size, expected);
+    }
+
+    #[test]
+    fn is_a_lower_bound_when_the_worktree_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+
+        assert_eq!(
+            measure(&gone),
+            Size {
+                bytes: 0,
+                is_lower_bound: true
+            }
+        );
+        assert_eq!(measure(&gone), serial(&gone));
+    }
+
+    #[test]
+    fn is_a_lower_bound_when_a_queued_folder_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("nested")).unwrap();
+        let seen = Seen::default();
+        let root = read_folder(dir.path(), &seen);
+        let nested = dir.path().join(&root.subfolders[0]);
+        fs::remove_dir(&nested).unwrap();
+
+        let nested = read_folder(&nested, &seen);
+
+        assert!(nested.size.is_lower_bound);
+        assert!(nested.subfolders.is_empty());
+    }
+
+    #[test]
+    fn reads_a_folder_seen_twice_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = fs::symlink_metadata(dir.path()).unwrap();
+        let seen = Seen::default();
+
+        assert!(seen.first_sight(&folder));
+        assert!(!seen.first_sight(&folder));
+    }
+
+    #[test]
+    fn counts_a_file_with_one_name_every_time() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("data"), "x").unwrap();
+        let file = fs::symlink_metadata(dir.path().join("data")).unwrap();
+        let seen = Seen::default();
+
+        assert!(seen.first_sight(&file));
+        assert!(seen.first_sight(&file));
+    }
+
+    #[test]
+    fn measures_each_worktree_separately_in_order() {
+        let small = tempfile::tempdir().unwrap();
+        let large = tempfile::tempdir().unwrap();
+        wide_tree(large.path());
+        fs::hard_link(
+            large.path().join("package-0/lib/0.js"),
+            small.path().join("0.js"),
+        )
+        .unwrap();
+        let worktrees = [large.path(), small.path(), large.path()];
+
+        let sizes = measure_each(&worktrees, drop);
+
+        let expected: Vec<Size> = worktrees.iter().map(|path| serial(path)).collect();
+        assert_eq!(sizes, expected);
+    }
+
+    #[test]
+    fn reports_each_finished_worktree_once() {
+        let large = tempfile::tempdir().unwrap();
+        wide_tree(large.path());
+        let file = large.path().join("package-0/lib/0.js");
+        let gone = large.path().join("gone");
+        let worktrees = [large.path(), file.as_path(), gone.as_path(), large.path()];
+        let mut finished = Vec::new();
+
+        measure_each(&worktrees, |index| finished.push(index));
+
+        finished.sort_unstable();
+        assert_eq!(finished, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn forgets_the_folders_of_a_finished_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        wide_tree(dir.path());
+        let seen = [Seen::default()];
+        let root = read_root(dir.path(), &seen[0]);
+        let mut queue = Queue {
+            batches: Vec::new(),
+            sizes: vec![root.size],
+            pending: vec![0],
+            busy: 0,
+        };
+        queue.push(0, dir.path(), root.subfolders);
+        let pool = Pool {
+            queue: Mutex::new(queue),
+            ready: Condvar::new(),
+        };
+        let (done, _finishing) = mpsc::channel();
+
+        pool.work(&seen, &done);
+
+        assert_eq!(seen[0].0.lock().unwrap().capacity(), 0);
     }
 }

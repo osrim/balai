@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::SystemTime;
 
 use fixture::*;
@@ -245,6 +246,39 @@ fn ignores_recent_gitignored_files() {
     assert!(
         line.contains(" kB"),
         "gitignored files count toward the size: {listing}"
+    );
+}
+
+#[test]
+fn measures_a_deep_folder_exactly_under_a_low_open_file_limit() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    let deepest: PathBuf = ["ignored"]
+        .into_iter()
+        .chain(["d"; 300])
+        .fold(worktree.clone(), |path, name| path.join(name));
+    fs::create_dir_all(&deepest).expect("deep folders");
+    let dry_run = fixture.dry_run_command();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "ulimit -n 256 && exec \"$@\"", "sh"])
+        .arg(dry_run.get_program())
+        .args(dry_run.get_args());
+    for (name, value) in dry_run.get_envs() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+
+    let output = command.output().expect("balai runs");
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let listing = text(&output.stdout);
+    assert!(
+        !line_for(&listing, &worktree).contains("at least"),
+        "{listing}"
     );
 }
 
