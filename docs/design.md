@@ -128,10 +128,11 @@ attached, so an unattended run never waits for input.
   `image prune --all` and `network prune`, each with `--filter until=` the
   plan's cutoff. The plan lists the candidates from each runtime's list
   commands, filtered the same way. Podman's prunes don't report the space they
-  free, so its summary names no size. After the prune, balai trims the VM disk with `fstrim` for
-  Colima (when `docker info` names a Colima VM) and for the Podman machine;
-  Docker Desktop and OrbStack reclaim the space themselves. When no runtime
-  answers, balai reports a skipped check. A run plans it last.
+  free, so its summary names no size. After the prune, balai trims the VM
+  disk with `fstrim` for Colima (when `docker info` names a Colima VM) and for
+  the Podman machine; Docker Desktop and OrbStack reclaim the space
+  themselves. When no runtime answers, balai reports a skipped check. A run
+  plans it last.
 - Worktrees are built into the code, because their rules need git.
 - The Worktrunk trash target is built in and on by default. In each
   repository, it removes the entries that
@@ -166,8 +167,8 @@ attached, so an unattended run never waits for input.
   and the total. When balai can't measure a candidate, the total is a lower bound.
   A command target's size is unknown: the plan says so, and the summary shows
   the command's output. The container target's size is unknown too, and the
-  summary shows the space each runtime reports as freed. A command that exits with an error is a failed step
-  with its output.
+  summary shows the space Docker reports as freed. A command that exits with
+  an error is a failed step with its output.
 - A step that fails is logged, and the run continues.
 - `balai clean` exits with one of these codes, in a dry run too:
   - `0`: the run finished, or found nothing to do. Answering no, keeping a

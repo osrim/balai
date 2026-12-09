@@ -216,9 +216,9 @@ The container target prunes Docker, served by Docker Desktop, OrbStack, or
 Colima, and Podman, when its daemon or machine is running. It removes stopped
 containers, unused images, and unused networks created more than 7 days ago,
 and never pods or volumes. The plan lists them for each runtime, and the
-summary shows the space Docker reports as freed. After the prune, balai trims the disk
-of a Colima or Podman VM, so macOS gets the space back. When no runtime is
-running, the plan lists the target under Skipped checks.
+summary shows the space Docker reports as freed. After the prune, balai trims
+the disk of a Colima or Podman VM, so macOS gets the space back. When no
+runtime is running, the plan lists the target under Skipped checks.
 
 balai stops with an error when the config has a key it doesn't know, when a
 path target lacks `paths` or `older_than`, when a command target lacks
