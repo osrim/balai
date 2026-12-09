@@ -89,19 +89,34 @@ impl Runtime {
                 .collect();
         let mut candidates = Vec::new();
         let mut staying = Vec::new();
+        let mut used_networks = HashSet::new();
+        let container_format = match self.kind {
+            Kind::Docker => "{{.ID}}\t{{.CreatedAt}}\t{{.Names}}",
+            Kind::Podman => "{{.ID}}\t{{.CreatedAt}}\t{{.Pod}}\t{{.Networks}}\t{{.Names}}",
+        };
         for row in list(&[
             "container",
             "ls",
             "--all",
             "--no-trunc",
             "--format",
-            "{{.ID}}\t{{.CreatedAt}}\t{{.Names}}",
+            container_format,
         ])? {
-            let [id, created, names] = fields(&row)?;
-            if !running.contains(id) && created_at(created)? < cutoff {
+            let (id, created, in_pod, networks, names) = match self.kind {
+                Kind::Docker => {
+                    let [id, created, names] = fields(&row)?;
+                    (id, created, false, "", names)
+                }
+                Kind::Podman => {
+                    let [id, created, pod, networks, names] = fields(&row)?;
+                    (id, created, !pod.is_empty(), networks, names)
+                }
+            };
+            if !in_pod && !running.contains(id) && created_at(created)? < cutoff {
                 candidates.push(Candidate::new("container", names));
             } else {
                 staying.push(id.to_owned());
+                used_networks.extend(networks.split(',').map(str::to_owned));
             }
         }
         let mut used = HashSet::new();
@@ -139,42 +154,45 @@ impl Runtime {
                 candidates.push(Candidate::new("image", &names.join(", ")));
             }
         }
-        let (created_field, default_network) = match self.kind {
-            Kind::Docker => ("{{.CreatedAt}}", None),
-            Kind::Podman => ("{{.Created}}", Some("podman")),
+        // Docker's network prune spares only networks of running containers; Podman's, of any.
+        let networks: &[&str] = match self.kind {
+            Kind::Docker => &[
+                "network",
+                "ls",
+                "--filter",
+                "dangling=true",
+                "--format",
+                "{{.CreatedAt}}\t{{.Name}}",
+            ],
+            Kind::Podman => {
+                used_networks.insert("podman".to_owned());
+                &["network", "ls", "--format", "{{.Created}}\t{{.Name}}"]
+            }
         };
-        for row in list(&[
-            "network",
-            "ls",
-            "--filter",
-            "dangling=true",
-            "--format",
-            &format!("{created_field}\t{{{{.Name}}}}"),
-        ])? {
+        for row in list(networks)? {
             let [created, name] = fields(&row)?;
-            if Some(name) != default_network && created_at(created)? < cutoff {
+            if !used_networks.contains(name) && created_at(created)? < cutoff {
                 candidates.push(Candidate::new("network", name));
             }
         }
         Ok(candidates)
     }
 
-    /// The commands that remove what `candidates` lists, never volumes or the build cache.
+    /// The commands that remove what `candidates` lists, never pods, volumes or the build cache.
     fn prune(&self, cutoff: u64) -> Vec<Vec<String>> {
         let until = until(cutoff);
-        let objects: &[&[&str]] = match self.kind {
-            Kind::Docker => &[&["container"], &["image", "--all"], &["network"]],
-            Kind::Podman => &[&["system", "--all"]],
-        };
-        objects
-            .iter()
-            .map(|object| {
-                let mut rest = vec![object[0], "prune"];
-                rest.extend(&object[1..]);
-                rest.extend(["--force", "--filter", &until]);
-                self.arguments(&rest)
-            })
-            .collect()
+        [
+            &["container", "prune"][..],
+            &["image", "prune", "--all"],
+            &["network", "prune"],
+        ]
+        .iter()
+        .map(|prune| {
+            let mut rest = prune.to_vec();
+            rest.extend(["--force", "--filter", &until]);
+            self.arguments(&rest)
+        })
+        .collect()
     }
 
     /// The command that hands the VM's freed blocks back to macOS, for a VM that doesn't do it
@@ -262,8 +280,9 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// The space a prune's output says it reclaimed, a lower bound when a line can't be read.
-fn reclaimed(output: &str) -> Size {
+/// The space a prune's output says it reclaimed, a lower bound when a line can't be read, and
+/// `None` when it says nothing, as Podman's prunes and `docker network prune` don't.
+fn reclaimed(output: &str) -> Option<Size> {
     display::lines(output)
         .filter_map(|line| line.strip_prefix("Total reclaimed space:"))
         .map(|shown| match bytes(shown.trim()) {
@@ -276,7 +295,7 @@ fn reclaimed(output: &str) -> Size {
                 is_lower_bound: true,
             },
         })
-        .sum()
+        .reduce(|total, size| total + size)
 }
 
 /// Bytes of a size the runtimes print, such as `1.2GB`, in powers of 1000.
@@ -322,8 +341,9 @@ enum Ran {
         interrupted: bool,
     },
     Pruned {
-        /// What each runtime reported as freed, but those whose every prune failed.
-        freed: Vec<(&'static str, Size)>,
+        /// What each runtime reported as freed, `None` when it reported nothing, but those whose
+        /// every prune failed.
+        freed: Vec<(&'static str, Option<Size>)>,
         failures: Vec<Failure>,
     },
 }
@@ -407,18 +427,22 @@ impl<'a> Containers<'a> {
         )
     }
 
-    /// Runs the runtime's prunes and trim, and returns what it reported as freed, `None` when
+    /// Runs the runtime's prunes and trim, and returns what they reported as freed, `None` when
     /// every prune failed.
-    fn prune(&self, planned: &Planned, failures: &mut Vec<Failure>) -> Option<Size> {
+    fn prune(&self, planned: &Planned, failures: &mut Vec<Failure>) -> Option<Option<Size>> {
         let failure = |error| Failure {
             step: Step::Command(planned.runtime.name().to_owned()),
             error,
         };
-        let mut freed = None;
+        let mut pruned = false;
+        let mut freed: Option<Size> = None;
         for prune in planned.runtime.prune(self.cutoff) {
             match command::execute(&prune, self.deadlines.command) {
                 Ok(written) => {
-                    freed = Some(freed.unwrap_or(Size::ZERO) + reclaimed(&written.stdout));
+                    pruned = true;
+                    if let Some(size) = reclaimed(&written.stdout) {
+                        freed = Some(freed.unwrap_or(Size::ZERO) + size);
+                    }
                 }
                 Err(error) => failures.push(failure(error)),
             }
@@ -428,7 +452,7 @@ impl<'a> Containers<'a> {
         {
             failures.push(failure(error));
         }
-        freed
+        pruned.then_some(freed)
     }
 }
 
@@ -608,7 +632,10 @@ impl Render for Outcome<'_> {
                 writeln!(f)?;
                 let heading = decision.style(style::HEADING);
                 for (name, size) in freed {
-                    let result = format!("Pruned {name}. Freed {size}.");
+                    let result = match size {
+                        Some(size) => format!("Pruned {name}. Freed {size}."),
+                        None => format!("Pruned {name}."),
+                    };
                     for line in display::wrap_hanging(&result, self.width, 2) {
                         writeln!(f, "{heading}{line}{heading:#}")?;
                     }
@@ -853,32 +880,43 @@ mod tests {
     }
 
     #[test]
-    fn podman_prunes_with_system_prune_trims_its_machine_and_keeps_the_default_network() {
+    fn podman_spares_pods_and_lists_the_networks_its_planned_containers_free() {
         let fakes = Fakes::new();
         let cases = lists(
             "",
             &[
-                ("container ls --all", &[format!("c1\t{OLD}\told-web-1")]),
-                ("image ls", &[]),
+                (
+                    "container ls --all",
+                    &[
+                        format!("c1\t{OLD}\t\told_net\told-web-1"),
+                        format!("c2\t{OLD}\tp1\tpod_net\told-pod-web-1"),
+                        format!("c3\t{NEW}\t\tnew_net,shared\tnew-web-1"),
+                    ],
+                ),
                 (
                     "network ls",
-                    &[format!("{OLD}\tpodman"), format!("{OLD}\told_default")],
+                    &[
+                        format!("{OLD}\tpodman"),
+                        format!("{OLD}\told_net"),
+                        format!("{OLD}\tpod_net"),
+                        format!("{OLD}\tshared"),
+                        format!("{OLD}\told_default"),
+                    ],
                 ),
-                (
-                    "system prune",
-                    &["Total reclaimed space: 3.372GB".to_owned()],
-                ),
+                ("container prune", &["c1".to_owned()]),
             ],
         );
         let mut containers = planned(vec![fakes.runtime(Kind::Podman, &cases)]);
 
         assert_eq!(
             render(&*containers.listing(VIEW)),
-            "\n+ Prune Podman  size unknown\n  container  old-web-1\n  network    old_default\n"
+            "\n+ Prune Podman  size unknown\n  container  old-web-1\n  network    old_net\n  \
+             network    old_default\n"
         );
         assert_eq!(
-            fakes.calls()[4],
-            "network ls --filter dangling=true --format {{.Created}}\t{{.Name}}"
+            fakes.calls()[2],
+            "container ls --all --no-trunc --format \
+             {{.ID}}\t{{.CreatedAt}}\t{{.Pod}}\t{{.Networks}}\t{{.Names}}"
         );
 
         let (script, applied) = apply(&mut containers, vec![Reply::Yes]);
@@ -886,19 +924,18 @@ mod tests {
         applied.unwrap();
         assert_eq!(
             script.questions,
-            ["Remove 1 stopped container with its data and 1 network from Podman?"]
+            ["Remove 1 stopped container with its data and 2 networks from Podman?"]
         );
         assert_eq!(
-            fakes.calls()[5..],
+            fakes.calls()[6..],
             [
-                format!("system prune --all --force --filter until={CUTOFF}"),
+                format!("container prune --force --filter until={CUTOFF}"),
+                format!("image prune --all --force --filter until={CUTOFF}"),
+                format!("network prune --force --filter until={CUTOFF}"),
                 "machine ssh sudo fstrim -a".to_owned(),
             ]
         );
-        assert_eq!(
-            render(&*containers.outcome(VIEW)),
-            "\nPruned Podman. Freed 3.4 GB.\n"
-        );
+        assert_eq!(render(&*containers.outcome(VIEW)), "\nPruned Podman.\n");
     }
 
     #[test]
@@ -1062,12 +1099,12 @@ mod tests {
     fn reclaimed_space_is_summed_in_powers_of_1000() {
         assert_eq!(
             reclaimed("Total reclaimed space: 1.5MB\nTotal reclaimed space: 4.1kB\n"),
-            Size {
+            Some(Size {
                 bytes: 1_504_100,
                 is_lower_bound: false
-            }
+            })
         );
-        assert_eq!(reclaimed("Deleted Networks:\nold_default\n"), Size::ZERO);
-        assert!(reclaimed("Total reclaimed space: lots\n").is_lower_bound);
+        assert_eq!(reclaimed("Deleted Networks:\nold_default\n"), None);
+        assert!(reclaimed("Total reclaimed space: lots\n").is_some_and(|size| size.is_lower_bound));
     }
 }

@@ -215,8 +215,8 @@ output in the summary. A dry run has 30 seconds, and a command 5 minutes.
 The container target prunes Docker, served by Docker Desktop, OrbStack, or
 Colima, and Podman, when its daemon or machine is running. It removes stopped
 containers, unused images, and unused networks created more than 7 days ago,
-and never volumes. The plan lists them for each runtime, and the summary shows
-the space each runtime reports as freed. After the prune, balai trims the disk
+and never pods or volumes. The plan lists them for each runtime, and the
+summary shows the space Docker reports as freed. After the prune, balai trims the disk
 of a Colima or Podman VM, so macOS gets the space back. When no runtime is
 running, the plan lists the target under Skipped checks.
 

@@ -123,12 +123,12 @@ attached, so an unattended run never waits for input.
   prunes Docker when a daemon answers `docker info` (Docker Desktop, OrbStack
   or Colima) and Podman when `podman info` answers, which on macOS needs a
   running machine. In each, it removes stopped containers, unused images and
-  unused networks created more than 7 days before the plan, and never volumes
-  or Docker's build cache. Docker runs `docker container prune`,
-  `docker image prune --all` and `docker network prune`, and Podman runs
-  `podman system prune --all`, each with `--filter until=` the plan's cutoff.
-  The plan lists the candidates from each runtime's list commands, filtered
-  the same way. After the prune, balai trims the VM disk with `fstrim` for
+  unused networks created more than 7 days before the plan, and never pods,
+  volumes or Docker's build cache. Each runtime runs `container prune`,
+  `image prune --all` and `network prune`, each with `--filter until=` the
+  plan's cutoff. The plan lists the candidates from each runtime's list
+  commands, filtered the same way. Podman's prunes don't report the space they
+  free, so its summary names no size. After the prune, balai trims the VM disk with `fstrim` for
   Colima (when `docker info` names a Colima VM) and for the Podman machine;
   Docker Desktop and OrbStack reclaim the space themselves. When no runtime
   answers, balai reports a skipped check. A run plans it last.
