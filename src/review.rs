@@ -315,7 +315,8 @@ fn hash_tree(path: &Path, hasher: &mut DefaultHasher) -> Result<()> {
             child.file_name().hash(hasher);
             hash_tree(&child, hasher)?;
         }
-    } else {
+    } else if metadata.is_file() {
+        // A pipe, socket or device holds no file data, and opening a pipe can block.
         io::copy(&mut File::open(path)?, &mut HashWriter(hasher))?;
     }
     Ok(())
@@ -608,6 +609,9 @@ fn commits(worktree: &Path, range: &[&str]) -> Result<usize> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use crate::gh::State;
     use crate::screen::Styled;
@@ -1513,6 +1517,50 @@ uncommitted file. The branch is kept.\n"
             failure(&summary).contains("changed after you confirmed"),
             "{summary}"
         );
+    }
+
+    #[test]
+    fn delete_never_opens_a_named_pipe_in_a_dirty_submodule() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule(SUBMODULE);
+        let worktree = fixture.worktree("feature");
+        init_submodules(&worktree);
+        let submodule = worktree.join(SUBMODULE);
+        fs::write(submodule.join("library.txt"), "changed\n").unwrap();
+        let pipe = submodule.join("pipe");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+        let done = AtomicBool::new(false);
+
+        let (summary, blocked) = thread::scope(|scope| {
+            let watchdog = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let mut blocked = false;
+                while !done.load(Ordering::SeqCst) {
+                    if Instant::now() > deadline {
+                        blocked = true;
+                        // Opening both ends never blocks, and it releases a reader blocked in open.
+                        drop(fs::OpenOptions::new().read(true).write(true).open(&pipe));
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                blocked
+            });
+            let summary = run(&fixture, &plan, &mut script);
+            done.store(true, Ordering::SeqCst);
+            (summary, watchdog.join().unwrap())
+        });
+
+        assert!(!blocked, "balai waited on the named pipe: {summary}");
+        assert_eq!(summary.removed, 1, "{summary}");
+        assert!(!worktree.exists(), "{summary}");
     }
 
     #[test]
