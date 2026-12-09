@@ -536,7 +536,6 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
     repositories
 }
 
-/// The folders right under `root` that look like repositories, sorted.
 fn repository_folders(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut folders: Vec<PathBuf> = fs::read_dir(root)?
         .filter_map(Result::ok)
