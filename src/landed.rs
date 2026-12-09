@@ -65,8 +65,13 @@ pub struct RepositoryCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PullRequestSkip {
     Gh(gh::Unavailable),
-    NotGitHub,
     BranchNotUtf8,
+}
+
+/// An origin balai looks up no pull requests on, by its host when its URL has one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UncheckedOrigin {
+    pub host: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,6 +79,8 @@ pub struct Verdict {
     /// Why the worktree hasn't landed, empty when it has.
     pub reasons: Vec<&'static str>,
     pub pull_request: Option<PullRequest>,
+    /// Set when the origin stopped the worktree's pull request check.
+    pub unchecked_origin: Option<UncheckedOrigin>,
 }
 
 impl<'a> Rule<'a> {
@@ -112,7 +119,7 @@ impl<'a> Rule<'a> {
             compared_with: compared_with.ok(),
             github_repository: match origin {
                 Origin::GitHub(repository) => Some(repository),
-                Origin::Missing | Origin::NotGitHub => None,
+                Origin::Missing | Origin::NotGitHub(_) => None,
             },
             failures,
         }
@@ -191,14 +198,20 @@ impl<'a> Rule<'a> {
                     mut reasons,
                     pull_request,
                 } = local?;
+                let mut unchecked_origin = None;
                 let found = match pull_request {
                     PullRequestCheck::NotNeeded => {
                         return Ok(Verdict {
                             reasons,
                             pull_request: None,
+                            unchecked_origin,
                         });
                     }
                     PullRequestCheck::Skipped => None,
+                    PullRequestCheck::OriginNotGitHub(origin) => {
+                        unchecked_origin = Some(origin);
+                        None
+                    }
                     PullRequestCheck::Lookup(lookup) => {
                         let answer = answers.next().unwrap_or_else(|| {
                             Err(anyhow!("gh gave no answer for {}", lookup.branch))
@@ -225,6 +238,7 @@ impl<'a> Rule<'a> {
                 Ok(Verdict {
                     reasons,
                     pull_request: found,
+                    unchecked_origin,
                 })
             })
             .collect()
@@ -260,7 +274,7 @@ impl<'a> Rule<'a> {
         };
         match origin {
             Origin::Missing => return PullRequestCheck::Skipped,
-            Origin::NotGitHub => return self.skip(PullRequestSkip::NotGitHub),
+            Origin::NotGitHub(origin) => return PullRequestCheck::OriginNotGitHub(origin.clone()),
             Origin::GitHub(_) => {}
         }
         let Ok(branch) = branch else {
@@ -412,6 +426,7 @@ enum PullRequestCheck<'w> {
     NotNeeded,
     /// The pull request check doesn't apply, or was skipped and counted.
     Skipped,
+    OriginNotGitHub(UncheckedOrigin),
     Lookup(Lookup<'w>),
 }
 
@@ -575,7 +590,7 @@ fn commit_is_in(worktree: &Path, commit: &str, reference: &str) -> Result<bool> 
 
 enum Origin {
     Missing,
-    NotGitHub,
+    NotGitHub(UncheckedOrigin),
     GitHub(String),
 }
 
@@ -585,10 +600,14 @@ fn origin_url(repo: &Path) -> Result<String> {
 }
 
 fn origin(url: Option<String>) -> Origin {
-    match url.as_deref().map(github_repository) {
-        None => Origin::Missing,
-        Some(None) => Origin::NotGitHub,
-        Some(Some(repository)) => Origin::GitHub(repository),
+    let Some(url) = url else {
+        return Origin::Missing;
+    };
+    match github_repository(&url) {
+        Some(repository) => Origin::GitHub(repository),
+        None => Origin::NotGitHub(UncheckedOrigin {
+            host: host_and_path(&url).map(|(host, _)| host.to_owned()),
+        }),
     }
 }
 
@@ -608,15 +627,23 @@ fn precedence(state: State) -> u8 {
     }
 }
 
-fn github_repository(url: &str) -> Option<String> {
+/// The host and path of a remote URL, scp-style included; `None` for a local path.
+fn host_and_path(url: &str) -> Option<(&str, &str)> {
     let (authority, path) = match url.split_once("://") {
         Some((_, rest)) => rest.split_once('/')?,
-        None => url.split_once(':')?,
+        None => url
+            .split_once(':')
+            .filter(|(authority, _)| !authority.contains('/'))?,
     };
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
     let host = host.split_once(':').map_or(host, |(host, _)| host);
+    Some((host, path)).filter(|(host, _)| !host.is_empty())
+}
+
+fn github_repository(url: &str) -> Option<String> {
+    let (host, path) = host_and_path(url)?;
     if !GITHUB_HOSTS
         .iter()
         .any(|github| host.eq_ignore_ascii_case(github))
@@ -714,6 +741,7 @@ mod tests {
         Verdict {
             reasons: Vec::new(),
             pull_request,
+            unchecked_origin: None,
         }
     }
 
@@ -721,6 +749,15 @@ mod tests {
         Verdict {
             reasons: reasons.to_vec(),
             pull_request,
+            unchecked_origin: None,
+        }
+    }
+
+    /// A verdict in a clone of a local repository, whose origin stops the pull request check.
+    fn not_landed_on_a_local_origin(reasons: &[&'static str]) -> Verdict {
+        Verdict {
+            unchecked_origin: Some(UncheckedOrigin { host: None }),
+            ..not_landed(reasons, None)
         }
     }
 
@@ -815,7 +852,7 @@ mod tests {
         assert!(check.failures.is_empty());
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed(&["default branch not found"], None)
+            &not_landed_on_a_local_origin(&["default branch not found"])
         );
     }
 
@@ -853,7 +890,10 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut GitHub::default(), &worktree);
 
-        assert_eq!(verdict, not_landed(&["not in the default branch"], None));
+        assert_eq!(
+            verdict,
+            not_landed_on_a_local_origin(&["not in the default branch"])
+        );
     }
 
     #[test]
@@ -866,7 +906,10 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut GitHub::default(), &worktree);
 
-        assert_eq!(verdict, not_landed(&["not in the default branch"], None));
+        assert_eq!(
+            verdict,
+            not_landed_on_a_local_origin(&["not in the default branch"])
+        );
     }
 
     #[test]
@@ -947,7 +990,7 @@ mod tests {
         );
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed(&["fetch failed"], None)
+            &not_landed_on_a_local_origin(&["fetch failed"])
         );
     }
 
@@ -1331,7 +1374,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_that_is_not_github_is_a_skipped_check() {
+    fn a_remote_that_is_not_github_is_on_the_verdict_and_not_a_skipped_check() {
         let fixture = Fixture::cloned("main");
         let worktree = fixture.identity(&ahead(&fixture, "feature"));
         let mut github = GitHub::default();
@@ -1347,15 +1390,12 @@ mod tests {
         assert_eq!(check.github_repository, None);
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed(&["not in the default branch"], None)
+            &Verdict {
+                unchecked_origin: Some(UncheckedOrigin { host: None }),
+                ..not_landed(&["not in the default branch"], None)
+            }
         );
-        assert_eq!(
-            rule.skipped_checks().collect::<Vec<_>>(),
-            [SkippedCheck::PullRequests {
-                cause: PullRequestSkip::NotGitHub,
-                worktrees: 1
-            }]
-        );
+        assert_eq!(rule.skipped_checks().count(), 0);
         drop(rule);
         assert_eq!(github.probes, 0);
     }
@@ -1498,7 +1538,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_that_is_not_github_is_reported_before_a_branch_name_that_is_not_utf8() {
+    fn a_remote_that_is_not_github_is_stated_before_a_branch_name_that_is_not_utf8() {
         let Some(fixture) = Fixture::cloned_reftable("main") else {
             return;
         };
@@ -1507,7 +1547,7 @@ mod tests {
         let mut github = GitHub::default();
         let mut rule = Rule::new(&mut github);
 
-        check_with(
+        let check = check_with(
             &mut rule,
             &fixture.repo,
             fetched(&fixture.repo),
@@ -1515,12 +1555,10 @@ mod tests {
         );
 
         assert_eq!(
-            rule.skipped_checks().collect::<Vec<_>>(),
-            [SkippedCheck::PullRequests {
-                cause: PullRequestSkip::NotGitHub,
-                worktrees: 1
-            }]
+            check.verdicts[0].as_ref().unwrap().unchecked_origin,
+            Some(UncheckedOrigin { host: None })
         );
+        assert_eq!(rule.skipped_checks().count(), 0);
     }
 
     #[test]
@@ -1553,6 +1591,28 @@ mod tests {
             "ssh://git@ssh.github.com:443/acme/app.git",
         ] {
             assert_eq!(github_repository(url).as_deref(), Some("acme/app"), "{url}");
+        }
+    }
+
+    #[test]
+    fn an_origin_that_is_not_github_is_named_by_its_host() {
+        for (url, host) in [
+            ("ssh://git@gitlab.com/acme/app.git", Some("gitlab.com")),
+            ("git@gitlab.com:acme/app.git", Some("gitlab.com")),
+            ("gl:acme/app.git", Some("gl")),
+            (
+                "https://user@git.example.com:8443/acme/app",
+                Some("git.example.com"),
+            ),
+            ("/srv/git/app.git", None),
+            ("/srv/git:old/app.git", None),
+            ("../app.git", None),
+            ("file:///srv/git/app.git", None),
+        ] {
+            let Origin::NotGitHub(origin) = origin(Some(url.to_owned())) else {
+                panic!("{url} is not GitHub");
+            };
+            assert_eq!(origin.host.as_deref(), host, "{url}");
         }
     }
 

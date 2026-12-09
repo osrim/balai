@@ -9,7 +9,7 @@ use crate::display::{self, count, join_and, plural};
 use crate::gh::{self, PullRequest, Unavailable};
 use crate::git;
 use crate::identity::Identity;
-use crate::landed::{self, PullRequestSkip};
+use crate::landed::{self, PullRequestSkip, UncheckedOrigin};
 use crate::scope::Scope;
 use crate::screen::Render;
 use crate::size::Size;
@@ -52,6 +52,7 @@ pub struct Review {
     pub candidate: Candidate,
     pub reasons: Vec<&'static str>,
     pub pull_request: Option<PullRequest>,
+    pub unchecked_origin: Option<UncheckedOrigin>,
     pub default_branch: Option<String>,
     pub github_repository: Option<String>,
 }
@@ -414,6 +415,7 @@ struct Row<'a> {
     identity: &'a Identity,
     size: Option<Size>,
     reason: String,
+    unchecked_origin: Option<&'a UncheckedOrigin>,
 }
 
 impl Render for Listing<'_> {
@@ -454,6 +456,7 @@ impl Render for Listing<'_> {
                         .kept_branch(candidate)
                         .map(|why| format!("keeps the branch ({why})"))
                         .unwrap_or_default(),
+                    unchecked_origin: None,
                 })
                 .collect();
             self.write_rows(f, decision, &rows)?;
@@ -482,6 +485,7 @@ impl Render for Listing<'_> {
                     identity: &review.candidate.identity,
                     size: Some(review.candidate.size),
                     reason: review.reason(),
+                    unchecked_origin: review.unchecked_origin.as_ref(),
                 })
                 .collect();
             self.write_rows(f, decision, &rows)?;
@@ -497,6 +501,7 @@ impl Render for Listing<'_> {
                     identity: &skipped.identity,
                     size: None,
                     reason: skipped.reason.clone(),
+                    unchecked_origin: None,
                 })
                 .collect();
             self.write_rows(f, decision, &rows)?;
@@ -618,7 +623,6 @@ impl SkippedCheck {
                             detached::seconds(*deadline)
                         );
                     }
-                    PullRequestSkip::NotGitHub => "remote isn't GitHub",
                     PullRequestSkip::BranchNotUtf8 => "branch name isn't valid UTF-8",
                 };
                 format!("pull request check: {cause}")
@@ -649,7 +653,6 @@ impl SkippedCheck {
                 PullRequestSkip::Gh(Unavailable::NoAnswer(_)) => {
                     "run gh auth status, then run balai again"
                 }
-                PullRequestSkip::NotGitHub => return None,
                 PullRequestSkip::BranchNotUtf8 => {
                     "rename the branch with git branch -m, then run balai again"
                 }
@@ -799,7 +802,26 @@ impl Listing<'_> {
             }
         }
         for repo in repositories {
-            writeln!(f, "  {repo_style}{}{repo_style:#}", self.repository(repo))?;
+            let repository = format!("  {repo_style}{}{repo_style:#}", self.repository(repo));
+            let unchecked_origin = rows
+                .iter()
+                .filter(|row| row.identity.repo == repo)
+                .find_map(|row| row.unchecked_origin);
+            match unchecked_origin {
+                None => writeln!(f, "{repository}")?,
+                Some(origin) => {
+                    let host = origin.host.as_deref().map(display::escaped);
+                    let clause = format!(
+                        "no pull request check for {}",
+                        host.as_deref().unwrap_or("this origin")
+                    );
+                    let lead = format!("{repository} ");
+                    let units = [lead.as_str()].into_iter().chain(clause.split(' '));
+                    for line in display::wrap_units(units, self.width, ROW_INDENT) {
+                        writeln!(f, "{}", line.trim_end())?;
+                    }
+                }
+            }
             for (index, row) in rows.iter().enumerate() {
                 if row.identity.repo != repo {
                     continue;
@@ -981,6 +1003,7 @@ mod tests {
                 head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
                 url: format!("https://github.com/acme/{repo}/pull/{number}"),
             }),
+            unchecked_origin: None,
             default_branch: Some("refs/remotes/origin/main".to_owned()),
             github_repository: Some(format!("acme/{repo}")),
         }
@@ -1295,7 +1318,6 @@ correct access rights\nand the repository exists."
                 "gh auth status got no answer within 30 s",
                 Some("run gh auth status, then run balai again"),
             ),
-            (PullRequestSkip::NotGitHub, "remote isn't GitHub", None),
             (
                 PullRequestSkip::BranchNotUtf8,
                 "branch name isn't valid UTF-8",
@@ -1320,14 +1342,133 @@ correct access rights\nand the repository exists."
     #[test]
     fn one_worktree_stays_under_review_in_the_singular() {
         let shown = skipped_checks(
-            vec![pull_requests(PullRequestSkip::NotGitHub, 1)],
+            vec![pull_requests(PullRequestSkip::BranchNotUtf8, 1)],
             CONFIG,
             Decision::PLAIN,
         );
 
         assert_eq!(
             shown,
-            "  pull request check: remote isn't GitHub\n    1 worktree stays under Review\n"
+            "  pull request check: branch name isn't valid UTF-8\n    1 worktree stays under Review\n    \
+hint: rename the branch with git branch -m, then run balai again\n"
+        );
+    }
+
+    /// Reviews in a GitLab repository, a repository with a local origin, and a GitHub one.
+    fn unchecked_origins() -> Plan {
+        let unchecked = |repo, branch, path, host: Option<&str>| Review {
+            unchecked_origin: Some(UncheckedOrigin {
+                host: host.map(str::to_owned),
+            }),
+            github_repository: None,
+            ..review(
+                repo,
+                Some(branch),
+                path,
+                1_200_000,
+                &["not in the default branch"],
+                None,
+            )
+        };
+        Plan {
+            to_remove: vec![landed(
+                "alpha",
+                "fix/typo",
+                "/Users/dev/worktrees/alpha/typo",
+                300_000,
+            )],
+            reviews: vec![
+                unchecked(
+                    "alpha",
+                    "feat/search",
+                    "/Users/dev/worktrees/alpha/search",
+                    Some("gitlab.com"),
+                ),
+                unchecked(
+                    "alpha",
+                    "feat/export",
+                    "/Users/dev/worktrees/alpha/export",
+                    Some("gitlab.com"),
+                ),
+                unchecked(
+                    "notes",
+                    "draft/outline",
+                    "/Users/dev/worktrees/notes/outline",
+                    None,
+                ),
+                review(
+                    "webapp",
+                    Some("oscar/checkout-v2"),
+                    "/Users/dev/conductor/workspaces/webapp/lisbon",
+                    39_400_000,
+                    &["pull request open"],
+                    Some((State::Open, 64)),
+                ),
+            ],
+            ..Plan::default()
+        }
+    }
+
+    #[test]
+    fn renders_screen_33_a_review_repository_line_names_an_origin_without_pull_request_checks() {
+        let plan = unchecked_origins();
+
+        let shown = plain(&plan);
+
+        assert_screen("plan-33-unchecked-origin.txt", &plan, &shown);
+        assert!(!shown.contains("Skipped checks"), "{shown}");
+        assert!(shown.contains("\n  alpha\n    fix/typo"), "{shown}");
+    }
+
+    #[test]
+    fn the_unchecked_origin_clause_is_in_the_default_foreground_after_a_bold_repository() {
+        let plan = unchecked_origins();
+
+        let shown = listing(&plan, STYLED);
+
+        assert!(
+            shown.contains("  \u{1b}[1malpha\u{1b}[0m  no pull request check for gitlab.com\n"),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_unchecked_origin_clause_wraps_at_a_space_under_the_rows() {
+        let plan = Plan {
+            reviews: vec![Review {
+                unchecked_origin: Some(UncheckedOrigin {
+                    host: Some("git.internal.example.com".to_owned()),
+                }),
+                ..review(
+                    "payments-service",
+                    Some("feat/refunds"),
+                    "/Users/dev/worktrees/payments/refunds",
+                    1_000,
+                    &["not in the default branch"],
+                    None,
+                )
+            }],
+            ..Plan::default()
+        };
+        let listing = Listing {
+            plan: &plan,
+            home: Path::new(HOME),
+            roots: &[],
+            config: Path::new(CONFIG),
+            idle_days: 3,
+            width: 48,
+        };
+
+        let shown = Styled::new(&listing, Decision::PLAIN).to_string();
+
+        let lines: Vec<&str> = shown.lines().skip(1).take(2).collect();
+        assert_eq!(
+            lines,
+            [
+                "  payments-service  no pull request check for",
+                "    git.internal.example.com",
+            ],
+            "{shown}"
         );
     }
 
