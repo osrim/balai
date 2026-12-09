@@ -120,11 +120,21 @@ pub struct Losses {
 }
 
 impl Losses {
+    /// Counts the commits in no branch from the planned tip, the one the card showed.
     pub fn read(planned: &Identity) -> Result<Self> {
+        Self::read_from(planned, planned.head.as_deref())
+    }
+
+    /// Counts from the live HEAD, so a commit made after the HEAD recheck still shows.
+    fn reread(planned: &Identity) -> Result<Self> {
+        Self::read_from(planned, planned.head.as_ref().map(|_| "HEAD"))
+    }
+
+    fn read_from(planned: &Identity, tip: Option<&str>) -> Result<Self> {
         let worktree = &planned.path;
         let git_dir = worktrees::git_dir(worktree)?;
         let status = status(worktree)?;
-        let in_no_branch = match (planned.branch_bytes(), &planned.head) {
+        let in_no_branch = match (planned.branch_bytes(), tip) {
             (None, Some(tip)) => only_here(worktree, tip, None)?,
             _ => 0,
         };
@@ -280,11 +290,9 @@ pub fn remove(planned: &Identity, authorization: Authorization<'_>, home: &Path)
 
 fn remove_worktree(planned: &Identity, home: &Path, confirmed: Option<&Losses>) -> Result<()> {
     let path = safety::removable(&planned.path, home)?;
-    // Losses count from the planned tip, so the HEAD check after them covers a commit made since.
-    let current = confirmed.map(|_| Losses::read(planned)).transpose()?;
     ensure_unchanged_since_plan(&path, planned)?;
-    if let (Some(confirmed), Some(current)) = (confirmed, current)
-        && current.changed_since(confirmed)
+    if let Some(confirmed) = confirmed
+        && Losses::reread(planned)?.changed_since(confirmed)
     {
         bail!("what deleting discards changed after you confirmed, so it was kept");
     }
