@@ -185,9 +185,13 @@ fn plan_repository(
     if idle.is_empty() {
         return;
     }
-    let default_branch = match landed::fetched_default_branch(repo) {
-        Ok(Some(reference)) => Ok(reference),
-        Ok(None) => Err("default branch not found"),
+    let (resolved_default, fetch) = match landed::fetched_default_branch(repo) {
+        Ok(Some(branch)) => (Some(branch.reference), branch.fetch),
+        Ok(None) => (None, Ok(())),
+        Err(error) => (None, Err(error)),
+    };
+    let default_branch = match fetch {
+        Ok(()) => resolved_default.clone().ok_or("default branch not found"),
         Err(error) => {
             plan.failures.push(Failure {
                 path: repo.to_owned(),
@@ -213,10 +217,11 @@ fn plan_repository(
                     });
                     continue;
                 }
-                plan.to_remove.push(candidate(repo, entry, &default_branch));
+                plan.to_remove
+                    .push(candidate(repo, entry, resolved_default.as_deref()));
             }
             Ok((reasons, pull_request)) => plan.reviews.push(Review {
-                candidate: candidate(repo, entry, &default_branch),
+                candidate: candidate(repo, entry, resolved_default.as_deref()),
                 reasons,
                 pull_request,
                 default_branch: default_branch.clone().ok(),
@@ -233,11 +238,11 @@ fn plan_repository(
     }
 }
 
-fn candidate(repo: &Path, entry: Entry, default_branch: &Result<String, &str>) -> Candidate {
+fn candidate(repo: &Path, entry: Entry, default_branch: Option<&str>) -> Candidate {
     let delete_branch = entry
         .branch
         .as_deref()
-        .is_some_and(|branch| !landed::is_default_branch(branch, default_branch.as_deref().ok()));
+        .is_some_and(|branch| !landed::is_default_branch(branch, default_branch));
     Candidate {
         size: size::measure(&entry.path),
         path: entry.path,

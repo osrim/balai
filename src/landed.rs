@@ -10,19 +10,33 @@ const REMOTE: &str = "origin";
 const DEFAULT_BRANCH_NAMES: [&str; 2] = ["main", "master"];
 const GITHUB_HOSTS: [&str; 2] = [gh::HOST, "ssh.github.com"];
 
-pub fn fetched_default_branch(repo: &Path) -> Result<Option<String>> {
+pub struct DefaultBranch {
+    pub reference: String,
+    pub fetch: Result<()>,
+}
+
+pub fn fetched_default_branch(repo: &Path) -> Result<Option<DefaultBranch>> {
     if !has_remote(repo)? {
         let local = "refs/heads/";
-        return Ok(first_existing_branch(repo, local)?.map(|name| format!("{local}{name}")));
+        return Ok(
+            first_existing_branch(repo, local)?.map(|name| DefaultBranch {
+                reference: format!("{local}{name}"),
+                fetch: Ok(()),
+            }),
+        );
     }
     let Some(branch) = remote_default_branch(repo)? else {
         return Ok(None);
     };
     let tracking = format!("refs/remotes/{REMOTE}/{branch}");
     let refspec = format!("+refs/heads/{branch}:{tracking}");
-    git::output(git::at(repo).args(["fetch", REMOTE, &refspec]))
-        .with_context(|| format!("can't fetch {branch} from {REMOTE}"))?;
-    Ok(Some(tracking))
+    let fetch = git::output(git::at(repo).args(["fetch", REMOTE, &refspec]))
+        .map(drop)
+        .with_context(|| format!("can't fetch {branch} from {REMOTE}"));
+    Ok(Some(DefaultBranch {
+        reference: tracking,
+        fetch,
+    }))
 }
 
 pub fn has_commits(worktree: &Path) -> Result<bool> {
