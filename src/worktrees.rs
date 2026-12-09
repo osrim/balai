@@ -114,7 +114,7 @@ fn common_dir_within(dir: &Path, root: &Path) -> Result<PathBuf> {
     read_common_dir(git::at(dir).env("GIT_CEILING_DIRECTORIES", root))
 }
 
-pub fn common_dir(repo: &Path) -> Result<PathBuf> {
+fn common_dir(repo: &Path) -> Result<PathBuf> {
     read_common_dir(&mut git::at(repo))
 }
 
@@ -132,16 +132,11 @@ struct Idle {
 /// Counts the records `git worktree prune` removed, including any that went stale after the plan.
 pub fn prune_records(repo: &Path) -> Result<usize> {
     let records = common_dir(repo)?.join("worktrees");
-    let before = record_names(&records)?;
+    let mut before = entry_names(&records)?;
+    before.retain(|name| records.join(name).is_dir());
     git::output(git::at(repo).args(["worktree", "prune"]))?;
     let after = entry_names(&records)?;
     Ok(before.difference(&after).count())
-}
-
-fn record_names(records: &Path) -> Result<HashSet<OsString>> {
-    let mut names = entry_names(records)?;
-    names.retain(|name| records.join(name).is_dir());
-    Ok(names)
 }
 
 fn entry_names(records: &Path) -> Result<HashSet<OsString>> {
