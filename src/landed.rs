@@ -118,24 +118,27 @@ impl<'a> Rule<'a> {
         }
     }
 
-    /// Runs `work` while another thread asks whether pull requests are available, so the answer
-    /// is ready before the first lookup. When no thread starts, the first lookup asks.
-    pub fn ask_availability_during(&mut self, work: impl FnOnce()) {
+    /// Runs `work` while another thread asks whether pull requests are available, then waits for
+    /// the answer, so it is ready before the first lookup. When no thread starts, the first lookup
+    /// asks.
+    pub fn ask_availability_during<T>(&mut self, work: impl FnOnce() -> T) -> T {
         let pull_requests = &mut *self.pull_requests;
-        let answer = thread::scope(|scope| {
+        let (output, answer) = thread::scope(|scope| {
             let asking = thread::Builder::new()
                 .spawn_scoped(scope, move || pull_requests.unavailable_reason())
                 .ok();
-            work();
-            asking.map(|asking| {
+            let output = work();
+            let answer = asking.map(|asking| {
                 asking
                     .join()
                     .unwrap_or_else(|panic| panic::resume_unwind(panic))
-            })
+            });
+            (output, answer)
         });
         if answer.is_some() {
             self.unavailable = answer;
         }
+        output
     }
 
     pub fn unanswered(&self) -> impl Iterator<Item = Unanswered> {

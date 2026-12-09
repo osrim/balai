@@ -15,7 +15,7 @@ use crate::display;
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{
-    self, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
+    self, Commits, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
 };
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, SkippedCheck, StaleRecord, Step};
 use crate::pool;
@@ -98,7 +98,7 @@ fn plan_listings(
     let asks_during_fetch = resolutions().any(Resolution::fetches_from_origin)
         && resolutions().any(Resolution::has_github_origin);
     let mut landed_rule = landed::Rule::new(pull_requests);
-    let mut fetch = || {
+    let fetch_and_compare = || {
         landed::fetch_default_branches(
             repositories
                 .iter_mut()
@@ -106,13 +106,14 @@ fn plan_listings(
             deadline,
             progress,
         );
+        compare_commits(repositories, progress)
     };
-    if asks_during_fetch {
-        landed_rule.ask_availability_during(fetch);
+    let compared = if asks_during_fetch {
+        landed_rule.ask_availability_during(fetch_and_compare)
     } else {
-        fetch();
-    }
-    let checked = check_landing(repositories, &mut landed_rule, progress);
+        fetch_and_compare()
+    };
+    let checked = check_landing(compared, &mut landed_rule, progress);
     add_to_plan(checked, home, plan);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
     plan.unanswered.extend(landed_rule.unanswered());
@@ -326,13 +327,14 @@ impl Repository {
     }
 }
 
-/// Checks the commits of every idle worktree, then looks up pull requests one repository at a
-/// time, in order.
-fn check_landing(
-    repositories: Vec<Repository>,
-    landed_rule: &mut landed::Rule,
-    progress: &dyn Progress,
-) -> Vec<(Repository, Option<RepositoryCheck>)> {
+/// Each repository with its comparison, and the commits of every idle worktree, in order.
+struct Compared {
+    repositories: Vec<(Repository, Option<Comparison>)>,
+    commits: Vec<Result<Commits>>,
+}
+
+/// Checks the commits of every idle worktree, then starts the lookup phase.
+fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Compared {
     let compared: Vec<(Repository, Option<Comparison>)> = repositories
         .into_iter()
         .map(|mut repository| {
@@ -351,10 +353,9 @@ fn check_landing(
                 .map(move |idle| (comparison, &idle.identity))
         })
     });
-    let mut commits = pool::each(worktrees.collect(), |(comparison, identity)| {
+    let commits = pool::each(worktrees.collect(), |(comparison, identity)| {
         comparison.commits(identity)
-    })
-    .into_iter();
+    });
     let looked_up = compared.iter().filter_map(|(repository, comparison)| {
         let looks_up = comparison
             .as_ref()
@@ -362,8 +363,22 @@ fn check_landing(
         looks_up.then(|| display::folder_name(&repository.path))
     });
     start_phase(progress, progress::LOOKING_UP, looked_up);
+    Compared {
+        repositories: compared,
+        commits,
+    }
+}
+
+/// Looks up pull requests one repository at a time, in order.
+fn check_landing(
+    compared: Compared,
+    landed_rule: &mut landed::Rule,
+    progress: &dyn Progress,
+) -> Vec<(Repository, Option<RepositoryCheck>)> {
+    let mut commits = compared.commits.into_iter();
     let mut lookups = 0;
     compared
+        .repositories
         .into_iter()
         .map(|(repository, comparison)| {
             let check = comparison.map(|comparison| {
@@ -1102,9 +1117,9 @@ mod tests {
         );
     }
 
-    /// One log for the fetch and the gh calls. The fetch ends only once gh was asked whether pull
+    /// One log for the phases and the gh calls. The fetch ends only once gh was asked whether pull
     /// requests are available, or after `WAIT`; gh is asked once the fetch started, and answers
-    /// once it ended.
+    /// once the lookup phase started.
     #[derive(Default)]
     struct Timeline {
         events: Mutex<Vec<&'static str>>,
@@ -1157,7 +1172,7 @@ mod tests {
         fn unavailable_reason(&mut self) -> Option<gh::Unavailable> {
             self.wait_for(progress::FETCHING);
             self.record("asked");
-            self.wait_for("fetch ended");
+            self.wait_for(progress::LOOKING_UP);
             self.record("answered");
             None
         }
@@ -1173,7 +1188,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_whether_pull_requests_are_available_while_the_fetch_runs_and_answers_before_a_lookup() {
+    fn asks_gh_during_the_fetch_and_waits_for_the_answer_in_the_lookup_phase() {
         let fixture = Fixture::cloned("main");
         fixture.serve_origin_as_github();
         let work = fixture.worktree("work");
@@ -1198,8 +1213,8 @@ mod tests {
                 progress::FETCHING,
                 "asked",
                 "fetch ended",
-                "answered",
                 progress::LOOKING_UP,
+                "answered",
                 "lookup",
                 progress::MEASURING,
             ]
