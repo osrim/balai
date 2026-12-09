@@ -8,9 +8,21 @@ use anyhow::{Context, Result};
 
 use crate::detached;
 
+const DISCOVERY_OVERRIDES: [&str; 5] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+];
+
+/// A git command that finds its repository from `dir` itself, whatever the environment names.
 pub fn at(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir);
+    for name in DISCOVERY_OVERRIDES {
+        command.env_remove(name);
+    }
     command
 }
 

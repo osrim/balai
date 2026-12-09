@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -13,7 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::display;
 use crate::git;
-use crate::identity::Identity;
+use crate::identity::{self, Identity};
 use crate::landed::{
     self, Commits, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
 };
@@ -26,13 +25,6 @@ use crate::size::{self, Size};
 use crate::worktree_removal::Refusal;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
-const DISCOVERY_OVERRIDES: [&str; 5] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_CEILING_DIRECTORIES",
-    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-];
 const GITFILE_PREFIX: &[u8] = b"gitdir: ";
 
 /// Plans the repositories `repos` names among those found under the roots, or every one found
@@ -773,15 +765,26 @@ fn triage(repo: &Path, entry: Entry, may_prune: bool) -> Linked {
 }
 
 fn settle_idle(identity: Identity, locked: Option<String>, cutoff: SystemTime) -> Settled {
-    match idle_git_dir(&identity.path, cutoff) {
+    let idle = idle_git_dir(&identity.path, cutoff).and_then(|git_dir| {
+        git_dir
+            .map(|git_dir| Ok((git_dir, identity::checked_out(&identity.path)?)))
+            .transpose()
+    });
+    match idle {
         Ok(None) => Settled::Active,
-        Ok(Some(git_dir)) => match locked {
-            Some(reason) => Settled::Skip(Skipped {
-                identity,
-                reason: lock_reason(&reason),
-            }),
-            None => Settled::Idle(Idle { identity, git_dir }),
-        },
+        Ok(Some((git_dir, reference))) => {
+            let identity = Identity {
+                reference,
+                ..identity
+            };
+            match locked {
+                Some(reason) => Settled::Skip(Skipped {
+                    identity,
+                    reason: lock_reason(&reason),
+                }),
+                None => Settled::Idle(Idle { identity, git_dir }),
+            }
+        }
         Err(error) => Settled::Fail(Failure {
             step: Step::Worktree(identity),
             error,
@@ -808,12 +811,6 @@ pub fn git_dir(worktree: &Path) -> Result<PathBuf> {
 
 /// The git folder a `.git` file names, read as git reads it, or `None` when git could resolve it differently.
 fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
-    if DISCOVERY_OVERRIDES
-        .iter()
-        .any(|name| env::var_os(name).is_some())
-    {
-        return None;
-    }
     let gitfile = worktree.join(".git");
     if !fs::symlink_metadata(&gitfile).ok()?.is_file() {
         return None;

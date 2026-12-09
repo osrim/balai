@@ -6,7 +6,8 @@ use anyhow::Result;
 
 use crate::git;
 
-/// A worktree as `git worktree list --porcelain -z` showed it when balai planned.
+/// A worktree as `git worktree list --porcelain -z` showed it when balai planned, with the branch
+/// its HEAD names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Identity {
     pub path: PathBuf,
@@ -46,10 +47,17 @@ impl Identity {
         if head.as_deref().map(<[u8]>::trim_ascii_end) != self.head.as_deref().map(str::as_bytes) {
             return Ok(Some(Change::Head));
         }
-        let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;
-        if checked_out.as_deref().map(<[u8]>::trim_ascii_end) != self.reference.as_deref() {
+        if checked_out(worktree)? != self.reference {
             return Ok(Some(Change::Branch));
         }
         Ok(None)
     }
+}
+
+/// The branch ref that `worktree`'s HEAD names, read one level deep, so a branch that is a
+/// symbolic ref keeps its own name where `git worktree list` gives its target.
+pub fn checked_out(worktree: &Path) -> Result<Option<Vec<u8>>> {
+    let reference =
+        git::query(git::at(worktree).args(["symbolic-ref", "--no-recurse", "-q", "HEAD"]))?;
+    Ok(reference.map(|reference| reference.trim_ascii_end().to_vec()))
 }

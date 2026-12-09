@@ -352,23 +352,6 @@ fn leaves_out_a_recently_used_worktree_with_a_corrupt_index_without_launching_gi
 }
 
 #[test]
-fn lists_files_of_a_recent_worktree_when_git_resolves_its_git_folder() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("app");
-    let worktree = recent_worktree_with_a_corrupt_index(&fixture, &repo);
-
-    let output = fixture
-        .dry_run_command()
-        .env("GIT_CEILING_DIRECTORIES", fixture.root.join("nowhere"))
-        .output()
-        .expect("balai runs");
-
-    let stdout = text(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{stdout}");
-    failed_worktree(&fixture, &stdout, &worktree);
-}
-
-#[test]
 fn fails_a_worktree_whose_git_state_cannot_be_read() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
@@ -1647,7 +1630,7 @@ fn calls_in<'a>(calls: &'a str, dir: &Path) -> Vec<&'a str> {
 }
 
 #[test]
-fn plans_with_one_remote_probe_and_at_most_four_git_calls_per_idle_worktree() {
+fn plans_with_one_remote_probe_and_at_most_five_git_calls_per_idle_worktree() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
     let worktrees: Vec<PathBuf> = ["one", "two", "three"]
@@ -1673,7 +1656,7 @@ fn plans_with_one_remote_probe_and_at_most_four_git_calls_per_idle_worktree() {
     );
     assert!(repository_calls.len() <= 6, "{calls}");
     for worktree in &worktrees {
-        assert!(calls_in(&calls, worktree).len() <= 4, "{calls}");
+        assert!(calls_in(&calls, worktree).len() <= 5, "{calls}");
     }
 }
 
@@ -1738,7 +1721,7 @@ fn reads_the_gitfile_of_a_moved_and_repaired_worktree() {
 }
 
 #[test]
-fn reads_git_state_from_the_git_dir_the_environment_sets() {
+fn reads_each_worktree_own_git_state_when_the_environment_sets_git_dir() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.idle_worktree(&repo, "feature");
@@ -1751,7 +1734,40 @@ fn reads_git_state_from_the_git_dir_the_environment_sets() {
 
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    assert!(!stdout.contains(&fixture.shown(&worktree)), "{stdout}");
+    assert!(stdout.contains(&fixture.shown(&worktree)), "{stdout}");
+}
+
+#[test]
+fn plans_the_branch_a_worktree_head_names_when_the_environment_sets_git_dir() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    run(&mut git(&repo, &["branch", "target"]));
+    run(&mut git(
+        &repo,
+        &["symbolic-ref", "refs/heads/feature", "refs/heads/target"],
+    ));
+    let worktree = fixture.worktrees().join("feature");
+    run(git(&repo, &["worktree", "add", "-q"])
+        .arg(&worktree)
+        .arg("feature"));
+    age_worktree(&worktree);
+    age_worktree(&repo);
+
+    let output = fixture
+        .dry_run_command()
+        .env("GIT_DIR", repo.join(".git"))
+        .output()
+        .expect("balai runs");
+
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let shown = fixture.shown(&worktree);
+    let path_line = lines
+        .iter()
+        .position(|line| line.ends_with(&shown))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(lines[path_line - 1].contains("app  feature"), "{stdout}");
 }
 
 fn touch(path: &Path) {

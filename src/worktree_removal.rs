@@ -346,10 +346,17 @@ fn delete_branch_at(repo: &Path, reference: &[u8], head: &str) -> Result<String>
         .strip_prefix(b"refs/heads/")
         .context("kept a branch that isn't under refs/heads")?;
     let name = String::from_utf8_lossy(branch);
+    // git files a worktree under the branch its HEAD resolves to, never under a symbolic ref.
+    let resolved = git::output(
+        git::at(repo)
+            .args(["rev-parse", "--symbolic-full-name"])
+            .arg(OsStr::from_bytes(reference)),
+    )?;
     let checked_out_in = git::output(
         git::at(repo)
             .args(["for-each-ref", "--format=%(worktreepath)"])
-            .arg(OsStr::from_bytes(reference)),
+            .arg(OsStr::from_bytes(reference))
+            .arg(OsStr::from_bytes(resolved.trim_ascii_end())),
     )?;
     let checked_out_in = checked_out_in.trim_ascii();
     if !checked_out_in.is_empty() {
@@ -406,9 +413,9 @@ mod tests {
         keeps_branch: false,
     };
 
-    /// The identity `git worktree list` gives `worktree` now.
+    /// The identity balai plans for `worktree` now.
     fn planned(fixture: &Fixture, worktree: &Path) -> Identity {
-        let reference = git_command(worktree, &["symbolic-ref", "-q", "HEAD"])
+        let reference = git_command(worktree, &["symbolic-ref", "--no-recurse", "-q", "HEAD"])
             .output()
             .unwrap()
             .stdout;
@@ -657,6 +664,30 @@ mod tests {
         delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim()).unwrap();
 
         assert!(!fixture.has_branch("feature"));
+        assert!(fixture.has_branch("target"));
+    }
+
+    #[test]
+    fn keeps_a_symbolic_ref_another_worktree_has_checked_out() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["branch", "target"]);
+        git(
+            &fixture.repo,
+            &["symbolic-ref", "refs/heads/feature", "refs/heads/target"],
+        );
+        let other = fixture.home.join("worktrees/other");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", &text(&other), "feature"],
+        );
+        let head = git(&fixture.repo, &["rev-parse", "target"]);
+
+        let error = delete_branch_at(&fixture.repo, b"refs/heads/feature", head.trim())
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("checked out in"), "{error}");
+        assert!(fixture.has_branch("feature"));
         assert!(fixture.has_branch("target"));
     }
 

@@ -1071,6 +1071,40 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
     }
 
     #[test]
+    fn a_worktree_on_a_symbolic_branch_ref_deletes_that_ref_and_keeps_its_target() {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["branch", "target"]);
+        git(
+            &fixture.repo,
+            &["symbolic-ref", "refs/heads/feature", "refs/heads/target"],
+        );
+        let worktree = fixture.home.join("worktrees/feature");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", &text(&worktree), "feature"],
+        );
+        let plan = fixture.plan();
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
+        assert_eq!(
+            plan.to_remove[0].identity.lossy_branch().as_deref(),
+            Some("feature")
+        );
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(!worktree.exists());
+        assert!(!fixture.has_branch("feature"));
+        assert!(fixture.has_branch("target"));
+        let deleted: Vec<_> = summary
+            .deleted_branches
+            .iter()
+            .map(|branch| branch.name.as_str())
+            .collect();
+        assert_eq!(deleted, ["feature"], "{summary}");
+        assert!(summary.failures.is_empty(), "{summary}");
+    }
+
+    #[test]
     fn asks_once_naming_the_worktrees_their_size_and_the_records_to_prune() {
         let fixture = Fixture::new();
         fixture.worktree("first");
