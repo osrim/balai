@@ -1,6 +1,5 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt;
-use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -281,10 +280,10 @@ fn card(review: &Review, heading: Heading, home: &Path) -> Result<Card> {
     if let Some(tip) = &identity.head {
         card.last_commit = Some(last_commit(worktree, tip)?);
         if let Some(default_branch) = &review.default_branch {
-            let ahead = commits(worktree, &[&format!("{default_branch}..{tip}")])?;
+            let ahead = git::commits(worktree, &[&format!("{default_branch}..{tip}")])?;
             card.ahead = Some((short_name(default_branch).to_owned(), ahead));
         }
-        card.only_here = only_here(worktree, tip, identity.branch_bytes())?;
+        card.only_here = worktree_removal::only_here(worktree, tip, identity.branch_bytes())?;
     }
     Ok(card)
 }
@@ -461,22 +460,6 @@ fn last_commit(worktree: &Path, tip: &str) -> Result<String> {
         .split_once('\0')
         .context("unexpected output from git log")?;
     Ok(format!("{subject} ({date})"))
-}
-
-/// Commits on no remote and in no other local branch, or in no branch for a detached HEAD.
-fn only_here(worktree: &Path, tip: &str, branch: Option<&[u8]>) -> Result<usize> {
-    let exclude = branch.map(|branch| OsString::from_vec([b"--exclude=", branch].concat()));
-    let mut range: Vec<&OsStr> = [tip, "--not", "--remotes"].map(OsStr::new).to_vec();
-    range.extend(exclude.as_deref());
-    range.push(OsStr::new("--branches"));
-    commits(worktree, &range)
-}
-
-fn commits<S: AsRef<OsStr>>(worktree: &Path, range: &[S]) -> Result<usize> {
-    let output = git::output(git::at(worktree).args(["rev-list", "--count"]).args(range))?;
-    String::from_utf8_lossy(output.trim_ascii_end())
-        .parse()
-        .context("unexpected output from git rev-list")
 }
 
 #[cfg(test)]
@@ -1677,6 +1660,39 @@ the card above:\n    untracked  late.txt\n"
             crate::remove_then_review(&plan, &fixture.home, &mut script, &mut commit_detached)
                 .unwrap();
 
+        assert!(worktree.exists());
+        assert_eq!(summary.removed, 0);
+        assert!(failure(&summary).contains("HEAD moved"), "{summary}");
+    }
+
+    #[test]
+    fn delete_counts_commits_in_no_branch_from_the_tip_on_the_card() {
+        let fixture = Fixture::new();
+        let worktree = detached_with_a_loose_commit(&fixture);
+        let plan = fixture.plan();
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::Delete),
+            Reply::Yes,
+        ]);
+        let mut commit_twice = OnLaunch(|| {
+            commit(&worktree, "late.txt", "late change");
+            commit(&worktree, "later.txt", "later change");
+        });
+
+        let summary =
+            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut commit_twice)
+                .unwrap();
+
+        let shown = &script.shown;
+        assert!(
+            shown.contains("  ! Warning: 1 commit is in no branch\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.ends_with("  Deleting removes ~/worktrees/detached\n  and its 1 commit that is in no branch.\n"),
+            "{shown}"
+        );
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
         assert!(failure(&summary).contains("HEAD moved"), "{summary}");
