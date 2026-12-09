@@ -138,7 +138,9 @@ esac\n",
             .env("PATH", self.root.join("bin"))
             .env("GIT_SSH_COMMAND", self.root.join("bin/ssh"))
             .env("GIT_SSH_VARIANT", "simple")
-            .env_remove("XDG_CONFIG_HOME");
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE");
         command
     }
 
@@ -1341,8 +1343,6 @@ fn writes_no_escape_or_carriage_return_to_files() {
         .env("TERM", "xterm-256color")
         .env("CLICOLOR", "1")
         .env("CI", "true")
-        .env_remove("NO_COLOR")
-        .env_remove("CLICOLOR_FORCE")
         .stdout(File::create(&stdout).expect("stdout file"))
         .stderr(File::create(&stderr).expect("stderr file"))
         .status()
