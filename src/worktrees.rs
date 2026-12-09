@@ -122,13 +122,21 @@ pub fn prune_records(repo: &Path) -> Result<usize> {
     let records = common_dir(repo)?.join("worktrees");
     let before = record_names(&records)?;
     git::output(git::at(repo).args(["worktree", "prune"]))?;
-    let after = record_names(&records)?;
+    let after = entry_names(&records)?;
     Ok(before.difference(&after).count())
 }
 
 fn record_names(records: &Path) -> Result<HashSet<OsString>> {
+    let mut names = entry_names(records)?;
+    names.retain(|name| records.join(name).is_dir());
+    Ok(names)
+}
+
+fn entry_names(records: &Path) -> Result<HashSet<OsString>> {
     let names = match fs::read_dir(records) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.file_name())).collect(),
+        Ok(entries) => entries
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect(),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(HashSet::new()),
         Err(error) => Err(error),
     };
@@ -232,6 +240,7 @@ fn plan_repository(
         });
         Origin::Missing
     });
+    let candidate_in_repo = |entry| candidate(repo, entry, resolved_default.as_deref());
     for Idle { entry, git_dir } in idle {
         let (mut reasons, pull_request) =
             match review_reasons(&entry.path, &default_branch, &origin, pull_request_rule) {
@@ -254,8 +263,7 @@ fn plan_repository(
             }
             match has_submodules(&entry.path, &git_dir) {
                 Ok(false) => {
-                    plan.to_remove
-                        .push(candidate(repo, entry, resolved_default.as_deref()));
+                    plan.to_remove.push(candidate_in_repo(entry));
                     continue;
                 }
                 Ok(true) => reasons.push("has submodules"),
@@ -269,7 +277,7 @@ fn plan_repository(
             }
         }
         plan.reviews.push(Review {
-            candidate: candidate(repo, entry, resolved_default.as_deref()),
+            candidate: candidate_in_repo(entry),
             reasons,
             pull_request,
             default_branch: default_branch.clone().ok(),
