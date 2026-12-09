@@ -1,0 +1,11 @@
+Cleans up what software development leaves on your Mac
+
+Usage: balai <COMMAND>
+
+Commands:
+  clean  Remove git worktrees whose work has landed
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version

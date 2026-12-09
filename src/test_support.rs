@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Result, bail};
 
 use crate::detached::NoAnswer;
+use crate::error;
 use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
 use crate::landed::{Lookup, PullRequests};
@@ -592,6 +593,17 @@ pub fn assert_snapshot(name: &str, actual: &str) {
         actual == expected,
         "{} differs; run with UPDATE_SNAPSHOTS=1 to accept\n--- expected\n{expected}\n--- actual\n{actual}",
         path.display()
+    );
+}
+
+/// Compares the plain render of `error` with `tests/snapshots/<name>`, and checks that styling it
+/// changes no word.
+pub fn assert_error_screen(name: &str, error: &anyhow::Error) {
+    let plain = Styled::new(&error::Report(error), Decision::PLAIN).to_string();
+    assert_snapshot(name, &plain);
+    assert_eq!(
+        strip(&Styled::new(&error::Report(error), STYLED).to_string()),
+        plain
     );
 }
 

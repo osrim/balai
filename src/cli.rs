@@ -24,8 +24,34 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Remove landed worktrees and other leftovers.
+    /// Remove git worktrees whose work has landed.
+    #[command(after_long_help = clean_explanation())]
     Clean(CleanArgs),
+}
+
+fn clean_explanation() -> String {
+    let heading = style::HEADING;
+    format!(
+        "\
+balai looks one folder below each root in ~/.config/balai/config.toml for git
+repositories, and checks their linked worktrees. A worktree is idle when git
+has not touched it for idle_days (3 by default). An idle worktree has landed
+when its commit is in the default branch, or is the exact commit of a merged
+pull request.
+
+balai prints the plan, asks once before it removes the landed worktrees and
+their branches, then asks about each other idle worktree.
+
+{heading}Examples:{heading:#}
+  balai clean --dry-run    See the plan, remove nothing
+  balai clean              Remove landed worktrees, review the rest
+
+{heading}Exit status:{heading:#}
+  0    Done, or nothing to do
+  1    A step failed, or the setup is wrong (see the error)
+  2    Wrong arguments
+  130  Stopped with Ctrl-C"
+    )
 }
 
 #[derive(Debug, clap::Args)]
@@ -60,6 +86,85 @@ fn color(decision: Decision) -> ColorChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{assert_snapshot, sgr_codes, strip};
+
+    /// What clap prints for `args`, as (plain, styled).
+    fn screen(args: &[&str]) -> (String, String) {
+        let error = Cli::command().try_get_matches_from(args).unwrap_err();
+        (
+            error.render().to_string(),
+            error.render().ansi().to_string(),
+        )
+    }
+
+    fn assert_screen(name: &str, args: &[&str]) {
+        let (plain, styled) = screen(args);
+        assert_snapshot(name, &plain);
+        assert_eq!(strip(&styled), plain);
+        assert!(
+            sgr_codes(&styled)
+                .iter()
+                .all(|code| ["1", "31", "0"].contains(code)),
+            "{styled:?}"
+        );
+    }
+
+    #[test]
+    fn help_renders_as_screen_01() {
+        assert_screen("help-01.txt", &["balai", "--help"]);
+    }
+
+    #[test]
+    fn clean_help_renders_as_screen_02() {
+        assert_screen("help-02-clean.txt", &["balai", "clean", "--help"]);
+    }
+
+    #[test]
+    fn a_mistyped_flag_renders_as_screen_31() {
+        assert_screen("error-31-usage.txt", &["balai", "clean", "--dryrun"]);
+    }
+
+    #[test]
+    fn clean_help_headings_are_bold() {
+        let (_, styled) = screen(&["balai", "clean", "--help"]);
+
+        for heading in ["Usage:", "Options:", "Examples:", "Exit status:"] {
+            assert!(
+                styled.contains(&format!("\x1b[1m{heading}\x1b[0m")),
+                "{heading}: {styled:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_clean_help_is_a_summary_that_points_to_the_long_form() {
+        let (plain, _) = screen(&["balai", "clean", "-h"]);
+
+        assert!(
+            plain.contains("Remove git worktrees whose work has landed"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("Print help (see more with '--help')"),
+            "{plain}"
+        );
+        assert!(!plain.contains("Exit status:"), "{plain}");
+    }
+
+    #[test]
+    fn no_help_line_passes_78_columns() {
+        for args in [
+            &["balai", "--help"][..],
+            &["balai", "clean", "--help"],
+            &["balai", "clean", "-h"],
+        ] {
+            let (plain, _) = screen(args);
+
+            for line in plain.lines() {
+                assert!(line.chars().count() <= 78, "{args:?}: {line}");
+            }
+        }
+    }
 
     #[test]
     fn definition_is_valid() {
