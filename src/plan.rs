@@ -244,16 +244,14 @@ mod tests {
     }
 
     #[test]
-    fn styles_use_only_bold_red_and_reset() {
+    fn red_appears_only_with_bold_on_the_failed_heading() {
         let styled = every_section().styled(COLOUR).to_string();
 
-        let codes = sgr_codes(&styled);
-        assert!(!codes.is_empty());
-        assert!(
-            codes
-                .iter()
-                .all(|code| ["1", "31", "1;31", "0"].contains(code)),
-            "{codes:?}"
+        let five_bold_headings = ["1", "0"].repeat(5);
+        let failed_heading = ["1", "31", "0"];
+        assert_eq!(
+            sgr_codes(&styled),
+            [&five_bold_headings[..], &failed_heading].concat()
         );
     }
 
