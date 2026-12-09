@@ -1,4 +1,6 @@
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -25,7 +27,7 @@ pub fn ask_each(
             Ok(details) => prompt.show(&details),
             Err(error) => {
                 summary.failures.push(Failure {
-                    path: review.candidate.path.clone(),
+                    path: review.candidate.identity.path.clone(),
                     error,
                 });
                 continue;
@@ -85,10 +87,10 @@ fn opener(review: &Review, choice: Choice) -> Option<Command> {
             .as_ref()
             .map(|pull_request| open(pull_request.url.as_ref())),
         Choice::OpenBranch => {
-            let (None, Some(repository), Some(branch)) = (
+            let (None, Some(repository), Some(Ok(branch))) = (
                 &review.pull_request,
                 &review.github_repository,
-                &review.candidate.branch,
+                review.candidate.identity.branch_utf8(),
             ) else {
                 return None;
             };
@@ -96,22 +98,23 @@ fn opener(review: &Review, choice: Choice) -> Option<Command> {
             command.args(["browse", "--repo", repository, "--branch", branch]);
             Some(command)
         }
-        Choice::OpenFolder => Some(open(review.candidate.path.as_ref())),
+        Choice::OpenFolder => Some(open(review.candidate.identity.path.as_ref())),
         Choice::Delete | Choice::Keep => None,
     }
 }
 
-fn open(target: &std::ffi::OsStr) -> Command {
+fn open(target: &OsStr) -> Command {
     let mut command = Command::new("open");
     command.arg(target);
     command
 }
 
 fn remove_with_changes(candidate: &Candidate, home: &Path) -> Result<()> {
-    let path = safety::removable(&candidate.path, home)?;
-    removal::ensure_unchanged_since_plan(&path, candidate)?;
+    let identity = &candidate.identity;
+    let path = safety::removable(&identity.path, home)?;
+    removal::ensure_unchanged_since_plan(&path, identity)?;
     git::output(
-        git::at(&candidate.repo)
+        git::at(&identity.repo)
             .args(["worktree", "remove", "--force"])
             .arg(&path),
     )?;
@@ -119,17 +122,18 @@ fn remove_with_changes(candidate: &Candidate, home: &Path) -> Result<()> {
 }
 
 fn details(review: &Review) -> Result<String> {
-    let candidate = &review.candidate;
-    let worktree = &candidate.path;
+    let identity = &review.candidate.identity;
+    let worktree = &identity.path;
     let mut text = format!("\n{}\n", worktree.display());
-    let branch = candidate.branch.as_deref();
     writeln!(
         text,
         "  Branch: {}",
-        branch.unwrap_or("none (detached HEAD)")
+        identity
+            .display_branch()
+            .unwrap_or("none (detached HEAD)".into())
     )?;
     writeln!(text, "  Reason: {}", review.reasons.join(", "))?;
-    let unborn = candidate.is_unborn();
+    let unborn = identity.head.is_none();
     if unborn {
         writeln!(text, "  Last commit: no commits")?;
     } else {
@@ -150,7 +154,7 @@ fn details(review: &Review) -> Result<String> {
             pull_request.state, pull_request.url
         )?;
     }
-    if !unborn && let Some(warning) = only_here_warning(worktree, branch)? {
+    if !unborn && let Some(warning) = only_here_warning(worktree, identity.branch_bytes())? {
         writeln!(text, "  Warning: {warning}")?;
     }
     Ok(text)
@@ -165,18 +169,12 @@ fn last_commit(worktree: &Path) -> Result<String> {
     Ok(format!("{subject} ({date})"))
 }
 
-fn only_here_warning(worktree: &Path, branch: Option<&str>) -> Result<Option<String>> {
-    let not_elsewhere = ["HEAD", "--not", "--remotes"];
-    let n = match branch {
-        Some(branch) => {
-            let exclude = format!("--exclude={branch}");
-            commits(
-                worktree,
-                &[&not_elsewhere[..], &[&exclude, "--branches"]].concat(),
-            )?
-        }
-        None => commits(worktree, &[&not_elsewhere[..], &["--branches"]].concat())?,
-    };
+fn only_here_warning(worktree: &Path, branch: Option<&[u8]>) -> Result<Option<String>> {
+    let exclude = branch.map(|branch| OsString::from_vec([b"--exclude=", branch].concat()));
+    let mut range: Vec<&OsStr> = ["HEAD", "--not", "--remotes"].map(OsStr::new).to_vec();
+    range.extend(exclude.as_deref());
+    range.push(OsStr::new("--branches"));
+    let n = commits(worktree, &range)?;
     Ok(match (n, branch) {
         (0, _) => None,
         (1, Some(_)) => Some("1 commit exists only in this worktree's branch".to_owned()),
@@ -186,7 +184,7 @@ fn only_here_warning(worktree: &Path, branch: Option<&str>) -> Result<Option<Str
     })
 }
 
-fn commits(worktree: &Path, range: &[&str]) -> Result<usize> {
+fn commits<S: AsRef<OsStr>>(worktree: &Path, range: &[S]) -> Result<usize> {
     let output = git::output(git::at(worktree).args(["rev-list", "--count"]).args(range))?;
     String::from_utf8_lossy(output.trim_ascii_end())
         .parse()
@@ -310,6 +308,25 @@ mod tests {
 
         assert!(!script.shown.contains("Warning"), "{}", script.shown);
         assert!(worktree.exists());
+    }
+
+    #[test]
+    fn warns_about_commits_only_in_a_branch_whose_name_is_not_utf8() {
+        let fixture = Fixture::new();
+        let Some(worktree) = fixture.worktree_on_non_utf8_branch() else {
+            return;
+        };
+        commit(&worktree, "work.txt", "work");
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(
+            shown.contains("Warning: 1 commit exists only in this worktree's branch"),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -571,6 +588,25 @@ mod tests {
             [["gh", "browse", "--repo", "acme/app", "--branch", "feature"]]
         );
         assert!(!script.offered[0].contains(&Choice::OpenPullRequest));
+    }
+
+    #[test]
+    fn offers_no_branch_page_for_a_branch_name_that_is_not_utf8() {
+        let fixture = Fixture::new();
+        let Some(worktree) = fixture.worktree_on_non_utf8_branch() else {
+            return;
+        };
+        commit(&worktree, "work.txt", "work");
+        let mut plan = fixture.plan();
+        plan.reviews[0].github_repository = Some("acme/app".to_owned());
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run(&fixture, &plan, &mut script);
+
+        assert_eq!(
+            script.offered[0],
+            [Choice::Delete, Choice::Keep, Choice::OpenFolder]
+        );
     }
 
     #[test]

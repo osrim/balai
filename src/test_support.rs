@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -123,6 +125,25 @@ impl Fixture {
         path.to_owned()
     }
 
+    /// Returns `None` when this git can't store a non-UTF-8 ref.
+    pub fn worktree_on_non_utf8_branch(&self) -> Option<PathBuf> {
+        let migrated = git_command(&self.repo, &["refs", "migrate", "--ref-format=reftable"])
+            .output()
+            .unwrap();
+        if !migrated.status.success() {
+            eprintln!("skipped: a non-UTF-8 ref needs the reftable backend (git 2.46 or newer)");
+            return None;
+        }
+        let path = self.home.join("worktrees/feature");
+        let added = git_command(&self.repo, &["worktree", "add", "-q", "-b"])
+            .arg(OsStr::from_bytes(&NON_UTF8_REF[b"refs/heads/".len()..]))
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(added.success());
+        Some(path)
+    }
+
     pub fn plan(&self) -> Plan {
         worktrees::plan(
             &[self.home.join("projects")],
@@ -173,6 +194,8 @@ impl Fixture {
 }
 
 pub const SUBMODULE: &str = "vendor/library";
+
+pub const NON_UTF8_REF: &[u8] = b"refs/heads/feature-\xff";
 
 pub fn init_submodules(worktree: &Path) {
     git(

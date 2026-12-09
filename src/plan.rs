@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::gh::PullRequest;
+use crate::identity::Identity;
 use crate::size::Size;
 
 #[derive(Debug, Default)]
@@ -12,24 +14,14 @@ pub struct Plan {
     pub records_to_prune: Vec<StaleRecord>,
     pub skipped_checks: Vec<String>,
     pub failures: Vec<Failure>,
+    /// Each repository's resolved default branch, protected even when its fetch failed.
+    pub default_branches: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Debug)]
 pub struct Candidate {
-    pub path: PathBuf,
+    pub identity: Identity,
     pub size: Size,
-    pub repo: PathBuf,
-    pub head: String,
-    pub branch: Option<String>,
-    pub reference: Option<Vec<u8>>,
-    pub delete_branch: bool,
-}
-
-impl Candidate {
-    /// `git worktree list` gives a checkout on a branch with no commits the all-zero HEAD.
-    pub fn is_unborn(&self) -> bool {
-        self.reference.is_some() && !self.head.is_empty() && self.head.bytes().all(|b| b == b'0')
-    }
 }
 
 #[derive(Debug)]
@@ -79,7 +71,12 @@ impl fmt::Display for Plan {
         if !self.to_remove.is_empty() {
             writeln!(f, "Remove:")?;
             for candidate in &self.to_remove {
-                writeln!(f, "  {}  {}", candidate.path.display(), candidate.size)?;
+                writeln!(
+                    f,
+                    "  {}  {}",
+                    candidate.identity.path.display(),
+                    candidate.size
+                )?;
             }
             let total: Size = self.to_remove.iter().map(|c| c.size).sum();
             writeln!(f, "Total: {total}")?;
@@ -93,7 +90,7 @@ impl fmt::Display for Plan {
                 write!(
                     f,
                     "  {}  {}  {}",
-                    review.candidate.path.display(),
+                    review.candidate.identity.path.display(),
                     review.candidate.size,
                     review.reasons.join(", ")
                 )?;
