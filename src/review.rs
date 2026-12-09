@@ -215,7 +215,8 @@ mod tests {
 
     fn run(fixture: &Fixture, plan: &Plan, script: &mut Script) -> (Summary, Launched) {
         let mut launched = Launched::default();
-        let summary = removal::run(plan, &fixture.home, script, &mut launched).unwrap();
+        let summary =
+            crate::remove_then_review(plan, &fixture.home, script, &mut launched).unwrap();
         assert!(script.is_done(), "the script has replies left");
         (summary, launched)
     }
@@ -380,7 +381,8 @@ mod tests {
         });
 
         let summary =
-            removal::run(&plan, &fixture.home, &mut script, &mut commit_detached).unwrap();
+            crate::remove_then_review(&plan, &fixture.home, &mut script, &mut commit_detached)
+                .unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -413,7 +415,8 @@ mod tests {
         let mut script = Script::new([Reply::Pick(Choice::Delete)]);
         let mut launched = Launched::default();
 
-        let summary = removal::run(&plan, elsewhere.path(), &mut script, &mut launched).unwrap();
+        let summary =
+            crate::remove_then_review(&plan, elsewhere.path(), &mut script, &mut launched).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);

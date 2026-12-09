@@ -27,7 +27,8 @@ use clap::Parser;
 use cli::{CleanArgs, Cli, Command};
 use config::Config;
 use plan::Plan;
-use prompt::{Choice, Interrupted, Prompt};
+use prompt::{Choice, Interrupted, Launch, Prompt};
+use removal::Summary;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const STOPPED_BY_CTRL_C: u8 = 130;
@@ -54,7 +55,7 @@ fn clean(args: &CleanArgs) -> anyhow::Result<ExitCode> {
     let _lock = lock::acquire(&home)?;
     let plan = build_plan(&config, &home);
     print!("{plan}");
-    let summary = removal::run(&plan, &home, &mut Terminal, &mut prompt::System)?;
+    let summary = remove_then_review(&plan, &home, &mut Terminal, &mut prompt::System)?;
     print!("{summary}");
     if summary.interrupted {
         return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
@@ -62,6 +63,22 @@ fn clean(args: &CleanArgs) -> anyhow::Result<ExitCode> {
     Ok(exit_code(
         plan.failures.is_empty() && summary.failures.is_empty(),
     ))
+}
+
+fn remove_then_review(
+    plan: &Plan,
+    home: &Path,
+    prompt: &mut dyn Prompt,
+    launch: &mut dyn Launch,
+) -> anyhow::Result<Summary> {
+    let mut summary = Summary::default();
+    let answered = removal::run(plan, home, prompt, &mut summary)
+        .and_then(|()| review::ask_each(plan, home, prompt, launch, &mut summary));
+    match answered {
+        Err(error) if error.is::<Interrupted>() => summary.interrupted = true,
+        answered => answered?,
+    }
+    Ok(summary)
 }
 
 fn build_plan(config: &Config, home: &Path) -> Plan {

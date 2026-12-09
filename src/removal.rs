@@ -6,8 +6,7 @@ use anyhow::{Result, bail};
 
 use crate::git;
 use crate::plan::{Candidate, Failure, Plan};
-use crate::prompt::{Interrupted, Launch, Prompt};
-use crate::review;
+use crate::prompt::Prompt;
 use crate::safety;
 use crate::size::Size;
 
@@ -21,27 +20,7 @@ pub struct Summary {
     pub failures: Vec<Failure>,
 }
 
-pub fn run(
-    plan: &Plan,
-    home: &Path,
-    prompt: &mut dyn Prompt,
-    launch: &mut dyn Launch,
-) -> Result<Summary> {
-    let mut summary = Summary::default();
-    match remove_then_review(plan, home, prompt, launch, &mut summary) {
-        Err(error) if error.is::<Interrupted>() => summary.interrupted = true,
-        result => result?,
-    }
-    Ok(summary)
-}
-
-fn remove_then_review(
-    plan: &Plan,
-    home: &Path,
-    prompt: &mut dyn Prompt,
-    launch: &mut dyn Launch,
-    summary: &mut Summary,
-) -> Result<()> {
+pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<()> {
     if let Some(question) = question(plan) {
         summary.asked = true;
         if prompt.confirm(&question)? {
@@ -49,7 +28,7 @@ fn remove_then_review(
             prune_records(plan, summary);
         }
     }
-    review::ask_each(plan, home, prompt, launch, summary)
+    Ok(())
 }
 
 fn remove_landed(plan: &Plan, home: &Path, summary: &mut Summary) {
@@ -204,10 +183,11 @@ mod tests {
     use super::*;
     use std::fs;
 
-    use crate::test_support::{Fixture, Launched, Reply, Script, git, text};
+    use crate::test_support::{Fixture, Reply, Script, git, text};
 
     fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
-        let summary = super::run(plan, home, script, &mut Launched::default()).unwrap();
+        let mut summary = Summary::default();
+        super::run(plan, home, script, &mut summary).unwrap();
         assert!(script.is_done(), "the script has replies left");
         summary
     }
