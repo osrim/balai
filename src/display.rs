@@ -119,6 +119,11 @@ pub fn escaped(name: &str) -> String {
         .collect()
 }
 
+/// `escaped`, line by line, so text keeps its line breaks.
+pub fn escaped_lines(text: &str) -> String {
+    text.split('\n').map(escaped).collect::<Vec<_>>().join("\n")
+}
+
 pub fn branch(name: Option<&str>) -> &str {
     name.unwrap_or("(detached HEAD)")
 }

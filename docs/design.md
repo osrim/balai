@@ -185,6 +185,12 @@ attached, so an unattended run never waits for input.
   plan, then applies it, so a dry run stops after the plan. Each target
   implements the `Target` trait, which plans, lists the plan, applies it, and
   sums up the outcome. Worktrees are its first implementation.
+- balai writes control characters in the text it prints as escapes, such as
+  `\u{1b}` for ESC. This covers paths, names, commit subjects, `git` and `gh`
+  output, and error messages, with or without colour. balai escapes the text,
+  not the output stream, so its own styling and the live line's erase
+  sequences reach the terminal. Usage errors, which `clap` prints, are
+  exempt.
 
 ## Worktree removal
 

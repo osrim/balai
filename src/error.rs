@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::display;
 use crate::screen::Render;
 use crate::style;
 use crate::term::Decision;
@@ -34,7 +35,7 @@ pub struct Report<'a>(pub &'a anyhow::Error);
 impl Render for Report<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let fail = decision.style(style::FAIL);
-        let message = self.0.to_string();
+        let message = display::escaped_lines(&self.0.to_string());
         let (first, rest) = message.split_once('\n').unwrap_or((&message, ""));
         writeln!(f, "{fail}error:{fail:#} {first}")?;
         write_indented(f, rest)?;
@@ -43,7 +44,7 @@ impl Render for Report<'_> {
             writeln!(f, "Caused by:")?;
         }
         for cause in causes {
-            write_indented(f, &cause.to_string())?;
+            write_indented(f, &display::escaped_lines(&cause.to_string()))?;
         }
         if let Some(hinted) = self
             .0
@@ -51,7 +52,8 @@ impl Render for Report<'_> {
             .find_map(|cause| cause.downcast_ref::<Hinted>())
         {
             let muted = decision.style(style::MUTED);
-            writeln!(f, "{muted}hint:{muted:#} {}", hinted.hint)?;
+            let hint = display::escaped_lines(&hinted.hint);
+            writeln!(f, "{muted}hint:{muted:#} {hint}")?;
         }
         Ok(())
     }
@@ -146,6 +148,24 @@ mod tests {
         assert_eq!(
             plain(&error),
             "error: can't start\nCaused by:\n  the lock is held\nhint: wait\n"
+        );
+    }
+
+    #[test]
+    fn control_characters_in_the_message_causes_and_hint_are_escaped_and_line_breaks_kept() {
+        let error = anyhow!(Hinted::new(
+            "can't read /tmp/a\x1b[2J\nsecond\tline",
+            "remove ~/b\x1b[2J\n  then run balai again",
+        ))
+        .context("can't open /tmp/c\x1b[2J");
+
+        assert_eq!(
+            plain(&error),
+            "error: can't open /tmp/c\\u{1b}[2J\n\
+             Caused by:\n  \
+             can't read /tmp/a\\u{1b}[2J\n  \
+             second\\tline\n\
+             hint: remove ~/b\\u{1b}[2J\n  then run balai again\n"
         );
     }
 
