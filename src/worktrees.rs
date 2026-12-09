@@ -51,18 +51,38 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<PathBuf> {
         let mut children: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
+            .filter(|path| !is_git_metadata_name(path) && path.is_dir())
+            .filter(|path| looks_like_repository(path))
             .collect();
         children.sort();
         for child in children {
-            if let Ok(common_dir) = common_dir(&child, root)
-                && common_dirs.insert(common_dir)
-            {
-                repositories.push(child);
+            match common_dir(&child, root) {
+                Ok(common_dir) => {
+                    if common_dirs.insert(common_dir) {
+                        repositories.push(child);
+                    }
+                }
+                Err(error) if git::is_not_installed(&error) => {
+                    plan.skipped_checks
+                        .push("worktrees: git isn't installed".to_owned());
+                    return Vec::new();
+                }
+                Err(error) => plan.failures.push(Failure { path: child, error }),
             }
         }
     }
     repositories
+}
+
+fn is_git_metadata_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+}
+
+fn looks_like_repository(dir: &Path) -> bool {
+    let is_checkout = fs::symlink_metadata(dir.join(".git")).is_ok();
+    let is_bare = dir.join("HEAD").is_file() && dir.join("objects").is_dir();
+    is_checkout || is_bare
 }
 
 fn common_dir(dir: &Path, root: &Path) -> Result<PathBuf> {
@@ -227,6 +247,7 @@ fn lock_reason(reason: &str) -> String {
 }
 
 fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
+    let deleted = git::output(git::at(worktree).args(["ls-files", "--deleted", "-z"]))?;
     let files = git::output(git::at(worktree).args([
         "ls-files",
         "--cached",
@@ -237,24 +258,39 @@ fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
     let git_dir = path_from_line(&git::output(
         git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
     )?);
-    let worktree_files = files
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(|name| worktree.join(OsStr::from_bytes(name)));
+    let worktree_files = names(&files).map(|name| worktree.join(name));
+    let deletion_folders = names(&deleted).filter_map(|name| {
+        worktree
+            .join(name)
+            .ancestors()
+            .skip(1)
+            .find(|folder| fs::symlink_metadata(folder).is_ok())
+            .map(Path::to_path_buf)
+    });
     let git_state = GIT_STATE_FILES.iter().map(|name| git_dir.join(name));
-    for path in worktree_files.chain(git_state) {
+    for path in worktree_files.chain(deletion_folders).chain(git_state) {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.modified()? > cutoff => return Ok(false),
             Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(error) => return Err(error.into()),
         }
     }
     Ok(true)
 }
 
+fn names(output: &[u8]) -> impl Iterator<Item = &OsStr> {
+    output
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(OsStr::from_bytes)
+}
+
 fn path_from_line(output: &[u8]) -> PathBuf {
-    PathBuf::from(OsStr::from_bytes(output.trim_ascii_end()))
+    PathBuf::from(OsStr::from_bytes(
+        output.strip_suffix(b"\n").unwrap_or(output),
+    ))
 }
 
 #[cfg(test)]
@@ -300,6 +336,14 @@ worktree /wt/gone\0HEAD 123\0branch refs/heads/gone\0prunable gitdir file points
         let entries = parse_list(b"worktree /repo\0\0worktree /wt/odd\nname\0\0");
 
         assert_eq!(entries[1].path, PathBuf::from("/wt/odd\nname"));
+    }
+
+    #[test]
+    fn path_from_line_keeps_trailing_whitespace_in_the_path() {
+        assert_eq!(
+            path_from_line(b"/repos/bare \n"),
+            PathBuf::from("/repos/bare ")
+        );
     }
 
     #[test]
