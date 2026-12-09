@@ -312,27 +312,59 @@ fn wrapped_question(ended: &Ended) -> (String, Vec<String>) {
 }
 
 #[test]
-fn ctrl_c_at_a_wrapped_landed_question_leaves_it_whole_with_stopped() {
-    let (worktrees, gone) = with_a_stale_record();
-    let pty = Pty::open();
-    let command = worktrees.clean_on(&pty);
-    let mut session = pty.spawn(command);
+fn ctrl_c_at_a_wrapped_landed_question_rewrites_it_wrapped_at_spaces_with_stopped() {
+    for columns in [80, 48] {
+        let (worktrees, gone) = with_a_stale_record();
+        let pty = Pty::with_size(columns, 24);
+        let command = worktrees.clean_on(&pty);
+        let mut session = pty.spawn(command);
 
-    session.wait_for_question("(y/N)");
-    session.send(CTRL_C);
-    let ended = session.finish();
+        session.wait_for_question("/N)");
+        session.send(CTRL_C);
+        let ended = session.finish();
 
-    let screen = ended.screen.lines().join("\n");
-    assert_eq!(ended.status.code(), Some(130), "{screen}");
-    let (question, below) = wrapped_question(&ended);
-    assert!(
-        question.ends_with(", delete 1 branch and prune stale records in 1 repository? stopped"),
-        "{screen}"
-    );
-    assert_eq!(below, ["Nothing removed.", "Stopped."], "{screen}");
-    assert!(worktrees.landed().exists());
-    let records = worktrees.fixture.projects().join("app/.git/worktrees/gone");
-    assert!(records.exists(), "pruned {}", gone.display());
+        let lines = ended.screen.lines();
+        let screen = lines.join("\n");
+        assert_eq!(ended.status.code(), Some(130), "{columns}:\n{screen}");
+        let first = lines
+            .iter()
+            .position(|line| line.starts_with(LANDED_QUESTION))
+            .unwrap_or_else(|| panic!("no landed question:\n{screen}"));
+        let continued = lines[first + 1..]
+            .iter()
+            .take_while(|line| line.starts_with("  "))
+            .count();
+        let question = &lines[first..=first + continued];
+        assert!(continued > 0, "not wrapped at {columns}:\n{screen}");
+        for line in question {
+            assert!(
+                line.chars().count() <= usize::from(columns),
+                "{columns}:\n{screen}"
+            );
+        }
+        for line in &question[1..] {
+            assert!(!line[2..].starts_with(' '), "{columns}:\n{screen}");
+        }
+        let joined: Vec<&str> = question.iter().map(|line| line.trim()).collect();
+        assert!(
+            joined
+                .join(" ")
+                .ends_with(", delete 1 branch and prune stale records in 1 repository? stopped"),
+            "{columns}:\n{screen}"
+        );
+        let below: Vec<&String> = lines[first + continued + 1..]
+            .iter()
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            below,
+            ["Nothing removed.", "Stopped."],
+            "{columns}:\n{screen}"
+        );
+        assert!(worktrees.landed().exists());
+        let records = worktrees.fixture.projects().join("app/.git/worktrees/gone");
+        assert!(records.exists(), "pruned {}", gone.display());
+    }
 }
 
 #[test]

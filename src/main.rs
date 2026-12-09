@@ -201,6 +201,13 @@ impl Prompt for Terminal<'_> {
         self.screen.stdout_is_terminal()
     }
 
+    fn width(&self) -> usize {
+        let columns = termios::tcgetwinsize(io::stderr())
+            .ok()
+            .map(|size| size.ws_col);
+        self.env.width(columns)
+    }
+
     fn start_progress(&mut self, phase: Phase) {
         self.screen.start_progress(self.env, phase);
     }
@@ -271,11 +278,13 @@ impl Terminal<'_> {
         match answer {
             Err(InquireError::OperationInterrupted) => {
                 let strong = self.screen.decisions().1.style(style::STRONG);
+                let stopped = format!("? {question} {strong}stopped{strong:#}");
+                let lines = display::wrap_hanging(&stopped, self.width(), 2);
                 let err = self.screen.err()?;
-                writeln!(
-                    err,
-                    "{RESTORE_CURSOR}{ERASE_BELOW}? {question} {strong}stopped{strong:#}"
-                )?;
+                write!(err, "{RESTORE_CURSOR}{ERASE_BELOW}")?;
+                for line in lines {
+                    writeln!(err, "{line}")?;
+                }
                 Err(Interrupted.into())
             }
             answer => Ok(answer?),

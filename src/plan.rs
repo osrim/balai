@@ -416,7 +416,9 @@ impl Render for Listing<'_> {
         let mut sections = Sections::default();
         if let Some(remove) = plan.remove_heading() {
             sections.start(f)?;
-            writeln!(f, "{heading}{remove}{heading:#}")?;
+            for line in display::wrap(&remove, self.width) {
+                writeln!(f, "{heading}{line}{heading:#}")?;
+            }
             let rows: Vec<Row> = plan
                 .to_remove
                 .iter()
@@ -1589,6 +1591,30 @@ x /Volumes/work: Permission denied (os error 13)\n"
     }
 
     #[test]
+    fn the_remove_heading_wraps_at_spaces_at_48_columns_each_line_bold() {
+        let plan = rich();
+        let roots = [PathBuf::from("/Users/dev/projects")];
+        let listing = Listing {
+            plan: &plan,
+            home: Path::new(HOME),
+            roots: &roots,
+            config: Path::new(CONFIG),
+            idle_days: 3,
+            width: 48,
+        };
+
+        let styled = Styled::new(&listing, STYLED).to_string();
+
+        assert!(
+            styled.starts_with(
+                "\x1b[1mRemove 4 landed worktrees (44.9 MB) and delete 4\x1b[0m\n\
+                 \x1b[1mbranches\x1b[0m\n"
+            ),
+            "{styled:?}"
+        );
+    }
+
+    #[test]
     fn a_remove_row_on_the_default_branch_keeps_it_and_the_heading_leaves_it_out() {
         let mut plan = Plan {
             to_remove: vec![
@@ -1687,7 +1713,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
         assert!(
             shown.starts_with(
                 "Remove 4 landed worktrees (44.9 MB), delete 4 branches and prune stale \
-records in 2 repositories\n"
+records\nin 2 repositories\n"
             ),
             "{shown}"
         );

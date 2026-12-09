@@ -65,6 +65,8 @@ pub struct Script {
     pub on_terminal: bool,
     /// Each progress event and each reported text, in order.
     pub events: Recorder,
+    /// The terminal columns the conversation wraps at.
+    pub width: usize,
 }
 
 /// Records each progress event as text, phases with their items.
@@ -103,6 +105,7 @@ impl Script {
     pub fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
         Self {
             replies: replies.into_iter().collect(),
+            width: 80,
             ..Self::default()
         }
     }
@@ -126,6 +129,10 @@ impl Prompt for Script {
 
     fn records_to_terminal(&self) -> bool {
         self.on_terminal
+    }
+
+    fn width(&self) -> usize {
+        self.width
     }
 
     fn start_progress(&mut self, phase: Phase) {
