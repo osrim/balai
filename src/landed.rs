@@ -61,7 +61,11 @@ impl<'a> Rule<'a> {
         worktrees: impl IntoIterator<Item = &'w Identity>,
     ) -> RepositoryCheck {
         let mut failures = Vec::new();
-        let (default_branch, fetch) = match fetched_default_branch(repo) {
+        let (has_origin, resolved) = match has_remote(repo) {
+            Ok(has_origin) => (has_origin, fetched_default_branch(repo, has_origin)),
+            Err(error) => (false, Err(error)),
+        };
+        let (default_branch, fetch) = match resolved {
             Ok(Some(branch)) => (Some(branch.reference), branch.fetch),
             Ok(None) => (None, Ok(())),
             Err(error) => (None, Err(error)),
@@ -73,7 +77,7 @@ impl<'a> Rule<'a> {
                 Err("fetch failed")
             }
         };
-        let origin = origin(repo).unwrap_or_else(|error| {
+        let origin = origin(repo, has_origin).unwrap_or_else(|error| {
             failures.push(error);
             Origin::Missing
         });
@@ -190,8 +194,8 @@ struct DefaultBranch {
     fetch: Result<()>,
 }
 
-fn fetched_default_branch(repo: &Path) -> Result<Option<DefaultBranch>> {
-    if !has_remote(repo)? {
+fn fetched_default_branch(repo: &Path, has_origin: bool) -> Result<Option<DefaultBranch>> {
+    if !has_origin {
         let local = "refs/heads/";
         return Ok(
             first_existing_branch(repo, local)?.map(|name| DefaultBranch {
@@ -232,8 +236,8 @@ enum Origin {
     GitHub(String),
 }
 
-fn origin(repo: &Path) -> Result<Origin> {
-    if !has_remote(repo)? {
+fn origin(repo: &Path, has_origin: bool) -> Result<Origin> {
+    if !has_origin {
         return Ok(Origin::Missing);
     }
     let url = git::output(git::at(repo).args(["remote", "get-url", REMOTE]))?;

@@ -107,6 +107,21 @@ esac\n",
         );
     }
 
+    /// Puts a `git` on the test PATH that logs each call's arguments before running the real one.
+    pub fn log_git_calls(&self) -> PathBuf {
+        let log = self.root.join("git.log");
+        fs::remove_file(self.root.join("bin/git")).expect("remove the git link");
+        self.write_script(
+            "git",
+            &format!(
+                "printf '%s\\n' \"$*\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+                log.display(),
+                installed_git().display()
+            ),
+        );
+        log
+    }
+
     pub fn gh_log(&self) -> PathBuf {
         self.root.join("gh.log")
     }

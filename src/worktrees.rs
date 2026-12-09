@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
@@ -18,6 +19,14 @@ use crate::size;
 use crate::worktree_removal::Refusal;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
+const DISCOVERY_OVERRIDES: [&str; 5] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+];
+const GITFILE_PREFIX: &[u8] = b"gitdir: ";
 
 pub fn plan(
     roots: &[PathBuf],
@@ -346,9 +355,39 @@ fn lock_reason(reason: &str) -> String {
 }
 
 pub fn git_dir(worktree: &Path) -> Result<PathBuf> {
+    if let Some(git_dir) = gitfile_target(worktree) {
+        return Ok(git_dir);
+    }
     Ok(path_from_line(&git::output(
         git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
     )?))
+}
+
+/// The git folder a `.git` file names, read as git reads it, or `None` when git could resolve it differently.
+fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
+    if DISCOVERY_OVERRIDES
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+    {
+        return None;
+    }
+    let gitfile = worktree.join(".git");
+    if !fs::symlink_metadata(&gitfile).ok()?.is_file() {
+        return None;
+    }
+    let contents = fs::read(gitfile).ok()?;
+    let target = contents.strip_prefix(GITFILE_PREFIX)?;
+    let end = target
+        .iter()
+        .rposition(|byte| !matches!(byte, b'\n' | b'\r'))
+        .map_or(0, |last| last + 1);
+    let target = &target[..end];
+    if target.is_empty() || target.iter().any(|byte| matches!(byte, 0 | b'\n' | b'\r')) {
+        return None;
+    }
+    let git_dir = worktree.join(OsStr::from_bytes(target));
+    let is_linked_git_dir = git_dir.join("HEAD").is_file() && git_dir.join("commondir").is_file();
+    is_linked_git_dir.then_some(git_dir)
 }
 
 fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
@@ -559,6 +598,21 @@ worktree /wt/empty\0HEAD 0000000000000000000000000000000000000000\0branch refs/h
         );
 
         assert_eq!(entries[1].identity.path, PathBuf::from("/wt/odd\nname"));
+    }
+
+    #[test]
+    fn asks_git_when_the_gitfile_names_no_linked_git_folder() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let linked = git(&worktree, &["rev-parse", "--absolute-git-dir"]);
+        assert_eq!(
+            gitfile_target(&worktree),
+            Some(PathBuf::from(linked.trim()))
+        );
+        fs::write(worktree.join(".git"), "gitdir: /nowhere\n").unwrap();
+
+        assert_eq!(gitfile_target(&worktree), None);
+        assert!(git_dir(&worktree).is_err());
     }
 
     #[test]

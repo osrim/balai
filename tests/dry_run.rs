@@ -372,7 +372,9 @@ fn reports_a_failed_worktree_lists_the_others_and_exits_1() {
     let repo = fixture.repo("app");
     let healthy = fixture.idle_worktree(&repo, "healthy");
     let broken = fixture.idle_worktree(&repo, "broken");
-    fs::write(git_dir(&broken).join("index"), "not an index").expect("corrupt index");
+    let index = git_dir(&broken).join("index");
+    fs::write(&index, "not an index").expect("corrupt index");
+    age(&index);
 
     let output = fixture.dry_run();
 
@@ -733,4 +735,183 @@ fn keeps_control_characters_in_paths_with_colour_off() {
     let remove = section(&listing, "Remove");
     line_for(remove, &plain);
     line_for(remove, &with_delete);
+}
+
+fn calls_in<'a>(calls: &'a str, dir: &Path) -> Vec<&'a str> {
+    let prefix = format!("-C {} ", dir.display());
+    calls
+        .lines()
+        .filter_map(|line| line.strip_prefix(&prefix))
+        .collect()
+}
+
+#[test]
+fn plans_with_one_remote_probe_and_at_most_four_git_calls_per_idle_worktree() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktrees: Vec<PathBuf> = ["one", "two", "three"]
+        .iter()
+        .map(|name| fixture.idle_worktree(&repo, name))
+        .collect();
+    let log = fixture.log_git_calls();
+
+    let listing = fixture.listing();
+
+    for worktree in &worktrees {
+        line_for(section(&listing, "Remove"), worktree);
+    }
+    let calls = fs::read_to_string(log).expect("git call log");
+    let repository_calls = calls_in(&calls, &repo);
+    assert_eq!(
+        repository_calls
+            .iter()
+            .filter(|args| **args == "remote")
+            .count(),
+        1,
+        "{calls}"
+    );
+    assert!(repository_calls.len() <= 6, "{calls}");
+    for worktree in &worktrees {
+        assert!(calls_in(&calls, worktree).len() <= 4, "{calls}");
+    }
+}
+
+/// A worktree whose files are old and whose git state is new, as after checking out an old commit.
+fn recently_used_worktree(fixture: &Fixture, repo: &Path, name: &str) -> PathBuf {
+    let worktree = fixture.worktree(repo, name);
+    age_files_in(&worktree);
+    age(&worktree);
+    worktree
+}
+
+#[test]
+fn reads_a_gitfile_with_crlf_line_endings_as_git_does() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = recently_used_worktree(&fixture, &repo, "feature");
+    let target = git_dir(&worktree);
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\r\n", target.display()),
+    )
+    .expect("crlf gitfile");
+    assert_eq!(git_dir(&worktree), target);
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn reads_a_relative_gitfile_as_git_does() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = recently_used_worktree(&fixture, &repo, "feature");
+    let target = git_dir(&worktree);
+    fs::write(
+        worktree.join(".git"),
+        "gitdir: ../../../projects/app/.git/worktrees/feature\n",
+    )
+    .expect("relative gitfile");
+    assert_eq!(git_dir(&worktree), target);
+
+    let listing = fixture.listing();
+
+    assert!(
+        !listing.contains(&worktree.display().to_string()),
+        "{listing}"
+    );
+}
+
+#[test]
+fn reads_the_gitfile_of_a_moved_and_repaired_worktree() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktree(&repo, "feature");
+    let moved = fixture.worktrees().join("moved");
+    fs::rename(&worktree, &moved).expect("move worktree");
+    run(git(&repo, &["worktree", "repair"]).arg(&moved));
+    age_files_in(&moved);
+    age(&moved);
+
+    let listing = fixture.listing();
+
+    assert!(!listing.contains(&moved.display().to_string()), "{listing}");
+}
+
+#[test]
+fn reads_git_state_from_the_git_dir_the_environment_sets() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+
+    let output = fixture
+        .dry_run_command()
+        .env("GIT_DIR", repo.join(".git"))
+        .output()
+        .expect("balai runs");
+
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        !stdout.contains(&worktree.display().to_string()),
+        "{stdout}"
+    );
+}
+
+fn touch(path: &Path) {
+    File::open(path)
+        .expect("open to touch")
+        .set_modified(SystemTime::now())
+        .expect("set modified");
+}
+
+#[test]
+fn lists_idle_sparse_checkouts_by_the_files_they_checked_out() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fs::create_dir(repo.join("docs")).expect("docs dir");
+    commit(&repo, "docs/guide.md");
+    let sparse = fixture.worktree(&repo, "sparse");
+    run(&mut git(
+        &sparse,
+        &["sparse-checkout", "set", "--cone", "src"],
+    ));
+    let sparse_index = fixture.worktree(&repo, "sparse-index");
+    run(&mut git(
+        &sparse_index,
+        &["sparse-checkout", "set", "--cone", "--sparse-index", "src"],
+    ));
+    for worktree in [&sparse, &sparse_index] {
+        assert!(!worktree.join("docs").exists());
+        age_worktree(worktree);
+        touch(worktree);
+    }
+
+    let listing = fixture.listing();
+
+    let remove = section(&listing, "Remove");
+    line_for(remove, &sparse);
+    line_for(remove, &sparse_index);
+}
+
+#[test]
+fn lists_an_idle_worktree_whose_skip_worktree_file_is_missing() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.worktree(&repo, "feature");
+    run(&mut git(
+        &worktree,
+        &["update-index", "--skip-worktree", "README.md"],
+    ));
+    fs::remove_file(worktree.join("README.md")).expect("delete skip-worktree file");
+    age_worktree(&worktree);
+    touch(&worktree);
+
+    let listing = fixture.listing();
+
+    line_for(section(&listing, "Remove"), &worktree);
 }
