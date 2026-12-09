@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::display::{self, count, join_and, plural};
+use crate::display::{self, count, plural};
 use crate::plan::{Candidate, Failed, Failure, Plan, Step};
 use crate::progress::Phase;
 use crate::prompt::Prompt;
@@ -18,16 +18,21 @@ use crate::worktrees;
 #[derive(Debug, Default)]
 pub struct Summary {
     pub asked: bool,
-    pub confirmed: bool,
     pub interrupted: bool,
     /// Worktrees removed, landed ones and reviews.
     pub removed: usize,
     pub removed_reviews: usize,
     pub kept_reviews: usize,
-    pub deleted_branches: Vec<String>,
+    pub deleted_branches: Vec<DeletedBranch>,
     pub freed: Size,
     pub pruned: usize,
     pub failures: Vec<Failure>,
+}
+
+#[derive(Debug)]
+pub struct DeletedBranch {
+    pub repo: PathBuf,
+    pub name: String,
 }
 
 pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<()> {
@@ -35,7 +40,6 @@ pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summ
     if let Some(heading) = plan.remove_heading() {
         summary.asked = true;
         if prompt.confirm(&format!("{heading}?"))? {
-            summary.confirmed = true;
             remove_landed(plan, home, prompt, summary);
             prune_records(&repositories_to_prune, summary);
         }
@@ -185,7 +189,7 @@ impl Render for Ended<'_> {
 
 /// Why a removal stopped: a checkout that changed since the plan says only what changed, since
 /// the line already says the worktree stayed.
-fn reason(error: &anyhow::Error) -> String {
+pub fn reason(error: &anyhow::Error) -> String {
     match error.downcast_ref::<ChangedSincePlan>() {
         Some(changed) => changed.reason().to_owned(),
         None => first_line(error),
@@ -216,7 +220,11 @@ impl Summary {
     pub fn record_removal(&mut self, candidate: &Candidate, outcome: Outcome) -> bool {
         let (removed, failure) = match outcome {
             Outcome::Removed { deleted_branch } => {
-                self.deleted_branches.extend(deleted_branch);
+                self.deleted_branches
+                    .extend(deleted_branch.map(|name| DeletedBranch {
+                        repo: candidate.identity.repo.clone(),
+                        name,
+                    }));
                 (true, None)
             }
             Outcome::RemovedWithBranchError(error) => {
@@ -259,23 +267,36 @@ impl Render for Report<'_> {
         let summary = self.summary;
         if let Some(removed) = summary.removed_clauses() {
             let heading = decision.style(style::HEADING);
-            let freed = summary.freed;
-            writeln!(f, "\n{heading}Removed {removed}. Freed: {freed}{heading:#}")?;
+            let result = format!("{removed}. Freed {}.", summary.freed);
+            writeln!(f)?;
+            for line in display::wrap_hanging(&result, self.width, 2) {
+                writeln!(f, "{heading}{line}{heading:#}")?;
+            }
         } else if summary.asked {
             writeln!(f, "\nNothing removed.")?;
         }
-        if !summary.deleted_branches.is_empty() {
-            let deleted = format!(
-                "Deleted {}: {}",
-                plural(summary.deleted_branches.len(), "branch", "branches"),
-                summary
-                    .deleted_branches
-                    .iter()
-                    .map(|branch| display::escaped(branch))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+        if let Some((last, others)) = summary.deleted_branches.split_last() {
+            let label = format!(
+                "Deleted {}:",
+                plural(summary.deleted_branches.len(), "branch", "branches")
             );
-            for line in display::wrap_hanging(&deleted, self.width, 2) {
+            let item = |branch: &DeletedBranch| {
+                let repository = display::repository(&branch.repo, self.repositories, self.home);
+                format!(
+                    "{} {}",
+                    display::escaped(&repository),
+                    display::escaped(&branch.name)
+                )
+            };
+            let items: Vec<String> = others
+                .iter()
+                .map(|branch| format!("{},", item(branch)))
+                .chain([item(last)])
+                .collect();
+            let units = [label.as_str()]
+                .into_iter()
+                .chain(items.iter().map(String::as_str));
+            for line in display::wrap_units(units, self.width, 2) {
                 writeln!(f, "{line}")?;
             }
         }
@@ -283,7 +304,11 @@ impl Render for Report<'_> {
             writeln!(f, "Pruned {}.", count(summary.pruned, "stale record"))?;
         }
         if summary.kept_reviews > 0 {
-            writeln!(f, "Kept {}.", count(summary.kept_reviews, "review"))?;
+            writeln!(
+                f,
+                "Kept {}.",
+                count(summary.kept_reviews, "reviewed worktree")
+            )?;
         }
         if !summary.failures.is_empty() {
             writeln!(f)?;
@@ -307,17 +332,19 @@ impl Render for Report<'_> {
 }
 
 impl Summary {
-    /// What was removed, by kind; `None` when nothing was and the landed question wasn't confirmed.
+    /// What was removed, each kind with the verb of its outcome line; `None` when nothing was.
     fn removed_clauses(&self) -> Option<String> {
         let landed = self.removed - self.removed_reviews;
-        let mut clauses = Vec::new();
-        if self.confirmed || landed > 0 {
-            clauses.push(count(landed, "landed worktree"));
+        let reviewed = count(self.removed_reviews, "reviewed worktree");
+        match (landed, self.removed_reviews) {
+            (0, 0) => None,
+            (0, _) => Some(format!("Deleted {reviewed}")),
+            (_, 0) => Some(format!("Removed {}", count(landed, "landed worktree"))),
+            (_, _) => Some(format!(
+                "Removed {} and deleted {reviewed}",
+                count(landed, "landed worktree")
+            )),
         }
-        if self.removed_reviews > 0 {
-            clauses.push(count(self.removed_reviews, "review"));
-        }
-        (!clauses.is_empty()).then(|| join_and(&clauses))
     }
 }
 
@@ -352,8 +379,14 @@ mod tests {
         }
     }
 
-    fn branches(names: &[&str]) -> Vec<String> {
-        names.iter().map(|&name| name.to_owned()).collect()
+    fn branches(names: &[(&str, &str)]) -> Vec<DeletedBranch> {
+        names
+            .iter()
+            .map(|&(repository, name)| DeletedBranch {
+                repo: PathBuf::from("/Users/dev/projects").join(repository),
+                name: name.to_owned(),
+            })
+            .collect()
     }
 
     fn render(summary: &Summary, decision: Decision) -> String {
@@ -383,15 +416,14 @@ mod tests {
     fn screen_18() -> Summary {
         Summary {
             asked: true,
-            confirmed: true,
             removed: 5,
             removed_reviews: 1,
             kept_reviews: 4,
             deleted_branches: branches(&[
-                "feat/deliver-mvp-milestone-issues",
-                "feat/alerts-v2",
-                "chore/bump-terraform-1.9",
-                "fix/login-redirect",
+                ("balai", "feat/deliver-mvp-milestone-issues"),
+                ("infra", "feat/alerts-v2"),
+                ("infra", "chore/bump-terraform-1.9"),
+                ("webapp", "fix/login-redirect"),
             ]),
             freed: size(84_900_000),
             ..Summary::default()
@@ -402,13 +434,12 @@ mod tests {
     fn screen_19() -> Summary {
         Summary {
             asked: true,
-            confirmed: true,
             removed: 3,
             kept_reviews: 5,
             deleted_branches: branches(&[
-                "feat/deliver-mvp-milestone-issues",
-                "feat/alerts-v2",
-                "fix/login-redirect",
+                ("balai", "feat/deliver-mvp-milestone-issues"),
+                ("infra", "feat/alerts-v2"),
+                ("webapp", "fix/login-redirect"),
             ]),
             freed: size(44_600_000),
             failures: vec![Failure {
@@ -442,10 +473,10 @@ mod tests {
             removed_reviews: 0,
             kept_reviews: 1,
             deleted_branches: branches(&[
-                "feat/deliver-mvp-milestone-issues",
-                "feat/alerts-v2",
-                "chore/bump-terraform-1.9",
-                "fix/login-redirect",
+                ("balai", "feat/deliver-mvp-milestone-issues"),
+                ("infra", "feat/alerts-v2"),
+                ("infra", "chore/bump-terraform-1.9"),
+                ("webapp", "fix/login-redirect"),
             ]),
             freed: size(44_900_000),
             ..screen_18()
@@ -454,7 +485,7 @@ mod tests {
         let unicode = assert_screen("summary-21-stopped", "stopped", &summary);
 
         assert!(
-            unicode.ends_with("\nKept 1 review.\nStopped.\n"),
+            unicode.ends_with("\nKept 1 reviewed worktree.\nStopped.\n"),
             "{unicode}"
         );
     }
@@ -464,7 +495,7 @@ mod tests {
         let styled = render(&screen_19(), STYLED);
 
         assert!(
-            styled.starts_with("\n\x1b[1mRemoved 3 landed worktrees. Freed: 44.6 MB\x1b[0m\n"),
+            styled.starts_with("\n\x1b[1mRemoved 3 landed worktrees. Freed 44.6 MB.\x1b[0m\n"),
             "{styled:?}"
         );
         assert!(
@@ -475,16 +506,30 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_run_that_removes_nothing_still_says_it_freed_0_b() {
+    fn a_run_that_removed_nothing_says_so() {
         let summary = Summary {
             asked: true,
-            confirmed: true,
+            ..Summary::default()
+        };
+
+        assert_eq!(render(&summary, Decision::PLAIN), "\nNothing removed.\n");
+    }
+
+    #[test]
+    fn a_lower_bound_size_frees_at_least_that_much() {
+        let summary = Summary {
+            asked: true,
+            removed: 2,
+            freed: Size {
+                bytes: 24_600,
+                is_lower_bound: true,
+            },
             ..Summary::default()
         };
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nRemoved 0 landed worktrees. Freed: 0 B\n"
+            "\nRemoved 2 landed worktrees. Freed at least 24.6 kB.\n"
         );
     }
 
@@ -492,11 +537,10 @@ mod tests {
     fn counts_one_of_each_in_the_singular() {
         let summary = Summary {
             asked: true,
-            confirmed: true,
             removed: 2,
             removed_reviews: 1,
             kept_reviews: 1,
-            deleted_branches: branches(&["feature"]),
+            deleted_branches: branches(&[("alpha", "feature")]),
             freed: size(2_000),
             pruned: 1,
             ..Summary::default()
@@ -504,8 +548,8 @@ mod tests {
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nRemoved 1 landed worktree and 1 review. Freed: 2.0 kB\nDeleted 1 branch: feature\n\
-Pruned 1 stale record.\nKept 1 review.\n"
+            "\nRemoved 1 landed worktree and deleted 1 reviewed worktree. Freed 2.0 kB.\n\
+Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktree.\n"
         );
     }
 
@@ -521,7 +565,7 @@ Pruned 1 stale record.\nKept 1 review.\n"
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nRemoved 2 reviews. Freed: 2.0 kB\n"
+            "\nDeleted 2 reviewed worktrees. Freed 2.0 kB.\n"
         );
     }
 
@@ -535,7 +579,7 @@ Pruned 1 stale record.\nKept 1 review.\n"
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nNothing removed.\nKept 2 reviews.\n"
+            "\nNothing removed.\nKept 2 reviewed worktrees.\n"
         );
     }
 
@@ -555,32 +599,70 @@ Pruned 1 stale record.\nKept 1 review.\n"
     }
 
     #[test]
-    fn deleted_branches_wrap_at_the_width_with_two_space_continuation_lines() {
+    fn deleted_branches_wrap_between_items_never_between_a_repository_and_its_branch() {
         let summary = Summary {
-            deleted_branches: (1..=6)
-                .map(|n| format!("feature/branch-number-{n}"))
-                .collect(),
-            removed: 6,
+            deleted_branches: branches(&[
+                ("balai", "feat/deliver-mvp-milestone-issues"),
+                ("infra", "feat/alerts-v2"),
+                ("infra", "chore/bump-terraform-1.9"),
+                ("webapp", "fix/login-redirect"),
+            ]),
+            removed: 4,
+            ..Summary::default()
+        };
+
+        let shown = render(&summary, Decision::PLAIN);
+
+        let lines: Vec<&str> = shown.lines().skip(2).collect();
+        assert_eq!(
+            lines,
+            [
+                "Deleted 4 branches: balai feat/deliver-mvp-milestone-issues,",
+                "  infra feat/alerts-v2, infra chore/bump-terraform-1.9,",
+                "  webapp fix/login-redirect",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_result_line_wraps_at_the_width_each_line_bold() {
+        let summary = Summary {
+            asked: true,
+            removed: 3,
+            removed_reviews: 1,
+            freed: size(41_000),
             ..Summary::default()
         };
         let report = Report {
             summary: &summary,
             repositories: &[],
             home: Path::new("/Users/dev"),
-            width: 60,
+            width: 48,
         };
 
-        let shown = Styled::new(&report, Decision::PLAIN).to_string();
+        let shown = Styled::new(&report, STYLED).to_string();
 
-        let lines: Vec<&str> = shown.lines().skip(2).collect();
         assert_eq!(
-            lines,
-            [
-                "Deleted 6 branches: feature/branch-number-1,",
-                "  feature/branch-number-2, feature/branch-number-3,",
-                "  feature/branch-number-4, feature/branch-number-5,",
-                "  feature/branch-number-6",
-            ]
+            shown,
+            "\n\x1b[1mRemoved 2 landed worktrees and deleted 1\x1b[0m\n\
+\x1b[1m  reviewed worktree. Freed 41.0 kB.\x1b[0m\n"
+        );
+    }
+
+    #[test]
+    fn names_the_repository_of_each_deleted_branch_when_two_share_a_name() {
+        let summary = Summary {
+            asked: true,
+            removed: 2,
+            deleted_branches: branches(&[("alpha", "main-fix"), ("beta", "main-fix")]),
+            ..Summary::default()
+        };
+
+        let shown = render(&summary, Decision::PLAIN);
+
+        assert!(
+            shown.ends_with("\nDeleted 2 branches: alpha main-fix, beta main-fix\n"),
+            "{shown}"
         );
     }
 
@@ -803,7 +885,18 @@ Pruned 1 stale record.\nKept 1 review.\n"
         assert!(!fixture.has_branch("first"));
         assert!(!fixture.has_branch("second"));
         assert_eq!(summary.removed, 2);
-        assert_eq!(summary.deleted_branches, ["first", "second"]);
+        let deleted: Vec<_> = summary
+            .deleted_branches
+            .iter()
+            .map(|branch| (branch.repo.as_path(), branch.name.as_str()))
+            .collect();
+        assert_eq!(
+            deleted,
+            [
+                (fixture.repo.as_path(), "first"),
+                (fixture.repo.as_path(), "second")
+            ]
+        );
         assert!(summary.failures.is_empty(), "{summary}");
         assert!(summary.freed.bytes > 0);
         assert!(report(&summary).contains("Freed"), "{summary}");
@@ -866,7 +959,6 @@ Pruned 1 stale record.\nKept 1 review.\n"
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
         assert!(fixture.records().contains(&text(&gone)));
-        assert!(!summary.confirmed);
         assert_eq!(summary.removed, 0);
         assert!(report(&summary).contains("Nothing removed"), "{summary}");
     }
@@ -898,7 +990,10 @@ Pruned 1 stale record.\nKept 1 review.\n"
             report(&summary).contains("\nPruned 1 stale record.\n"),
             "{summary}"
         );
-        assert!(report(&summary).contains("Freed: 0 B"), "{summary}");
+        assert!(
+            report(&summary).starts_with("\nNothing removed.\nPruned 1 stale record.\n"),
+            "{summary}"
+        );
     }
 
     #[test]
@@ -1236,7 +1331,7 @@ Pruned 1 stale record.\nKept 1 review.\n"
     }
 
     #[test]
-    fn shows_zero_freed_when_every_removal_fails() {
+    fn says_nothing_removed_when_every_removal_fails() {
         let fixture = Fixture::new();
         let failing = fixture.worktree("failing");
         let plan = fixture.plan();
@@ -1244,7 +1339,10 @@ Pruned 1 stale record.\nKept 1 review.\n"
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
-        assert!(report(&summary).contains("Freed: 0 B"), "{summary}");
+        assert!(
+            report(&summary).starts_with("\nNothing removed.\n"),
+            "{summary}"
+        );
     }
 
     fn has_ref(repo: &Path, reference: &[u8]) -> bool {
