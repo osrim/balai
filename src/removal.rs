@@ -95,8 +95,12 @@ fn remove_worktree(candidate: &Candidate, home: &Path) -> Result<()> {
 }
 
 pub fn ensure_unchanged_since_plan(worktree: &Path, candidate: &Candidate) -> Result<()> {
-    let head = git::output(git::at(worktree).args(["rev-parse", "HEAD"]))?;
-    if head.trim_ascii_end() != candidate.head.as_bytes() {
+    let head = git::query(git::at(worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
+    let same_head = match head {
+        Some(head) => head.trim_ascii_end() == candidate.head.as_bytes(),
+        None => candidate.is_unborn(),
+    };
+    if !same_head {
         bail!("HEAD moved since the plan, so balai kept this worktree");
     }
     let checked_out = git::query(git::at(worktree).args(["symbolic-ref", "-q", "HEAD"]))?;

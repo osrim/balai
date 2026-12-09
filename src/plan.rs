@@ -25,6 +25,13 @@ pub struct Candidate {
     pub delete_branch: bool,
 }
 
+impl Candidate {
+    /// `git worktree list` gives a checkout on a branch with no commits the all-zero HEAD.
+    pub fn is_unborn(&self) -> bool {
+        self.reference.is_some() && !self.head.is_empty() && self.head.bytes().all(|b| b == b'0')
+    }
+}
+
 #[derive(Debug)]
 pub struct Review {
     pub candidate: Candidate,
