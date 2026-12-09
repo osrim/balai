@@ -222,7 +222,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::test_support::{Fixture, Reply, Script, git, git_command, text};
+    use crate::test_support::{
+        Fixture, Reply, SUBMODULE, Script, git, git_command, init_submodules, text,
+    };
 
     fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
         let mut summary = Summary::default();
@@ -539,6 +541,24 @@ mod tests {
 
         assert!(fixture.records().contains(&text(&back)));
         assert_eq!(summary.pruned, 0);
+    }
+
+    #[test]
+    fn reports_git_refusing_a_worktree_whose_submodule_was_initialized_after_the_plan() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule();
+        let worktree = fixture.worktree("feature");
+        let plan = fixture.plan();
+        assert_eq!(plan.to_remove.len(), 1, "{plan}");
+        init_submodules(&worktree);
+
+        let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
+
+        assert!(worktree.join(SUBMODULE).join("library.txt").exists());
+        assert!(fixture.has_branch("feature"));
+        assert_eq!(summary.removed, 0);
+        let failure = format!("{:#}", summary.failures[0].error);
+        assert!(failure.contains("submodules"), "{failure}");
     }
 
     #[test]

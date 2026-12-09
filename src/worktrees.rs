@@ -106,6 +106,11 @@ fn common_dir(dir: &Path, root: &Path) -> Result<PathBuf> {
     Ok(path_from_line(&output))
 }
 
+struct Idle {
+    entry: Entry,
+    git_dir: PathBuf,
+}
+
 #[derive(Debug, PartialEq)]
 struct Entry {
     path: PathBuf,
@@ -177,7 +182,7 @@ fn plan_repository(
     pull_request_rule: &mut PullRequestRule,
     plan: &mut Plan,
 ) {
-    let idle: Vec<Entry> = entries
+    let idle: Vec<Idle> = entries
         .into_iter()
         .skip(1)
         .filter_map(|entry| plan_worktree_entry(repo, entry, cutoff, plan))
@@ -208,33 +213,51 @@ fn plan_repository(
         Origin::Missing
     });
     let candidate_in_repo = |entry| candidate(repo, entry, resolved_default.as_deref());
-    for entry in idle {
-        match review_reasons(&entry.path, &default_branch, &origin, pull_request_rule) {
-            Ok((reasons, _)) if reasons.is_empty() => {
-                if let Err(refusal) = safety::removable(&entry.path, home) {
-                    plan.skipped.push(Skipped {
+    for Idle { entry, git_dir } in idle {
+        let (mut reasons, pull_request) =
+            match review_reasons(&entry.path, &default_branch, &origin, pull_request_rule) {
+                Ok(review) => review,
+                Err(error) => {
+                    plan.failures.push(Failure {
                         path: entry.path,
-                        reason: format!("{refusal:#}"),
+                        error,
                     });
                     continue;
                 }
-                plan.to_remove.push(candidate_in_repo(entry));
+            };
+        if reasons.is_empty() {
+            if let Err(refusal) = safety::removable(&entry.path, home) {
+                plan.skipped.push(Skipped {
+                    path: entry.path,
+                    reason: format!("{refusal:#}"),
+                });
+                continue;
             }
-            Ok((reasons, pull_request)) => plan.reviews.push(Review {
-                candidate: candidate_in_repo(entry),
-                reasons,
-                pull_request,
-                default_branch: default_branch.clone().ok(),
-                github_repository: match &origin {
-                    Origin::GitHub(repository) => Some(repository.clone()),
-                    Origin::Missing | Origin::NotGitHub => None,
-                },
-            }),
-            Err(error) => plan.failures.push(Failure {
-                path: entry.path,
-                error,
-            }),
+            match has_submodules(&entry.path, &git_dir) {
+                Ok(false) => {
+                    plan.to_remove.push(candidate_in_repo(entry));
+                    continue;
+                }
+                Ok(true) => reasons.push("has submodules"),
+                Err(error) => {
+                    plan.failures.push(Failure {
+                        path: entry.path,
+                        error,
+                    });
+                    continue;
+                }
+            }
         }
+        plan.reviews.push(Review {
+            candidate: candidate_in_repo(entry),
+            reasons,
+            pull_request,
+            default_branch: default_branch.clone().ok(),
+            github_repository: match &origin {
+                Origin::GitHub(repository) => Some(repository.clone()),
+                Origin::Missing | Origin::NotGitHub => None,
+            },
+        });
     }
 }
 
@@ -259,7 +282,7 @@ fn plan_worktree_entry(
     entry: Entry,
     cutoff: SystemTime,
     plan: &mut Plan,
-) -> Option<Entry> {
+) -> Option<Idle> {
     if entry.prunable {
         plan.records_to_prune.push(StaleRecord {
             repo: repo.to_owned(),
@@ -274,9 +297,11 @@ fn plan_worktree_entry(
         });
         return None;
     }
-    match is_idle(&entry.path, cutoff) {
-        Ok(false) => None,
-        Ok(true) => match entry.locked {
+    let idle_git_dir = git_dir(&entry.path)
+        .and_then(|git_dir| Ok(is_idle(&entry.path, &git_dir, cutoff)?.then_some(git_dir)));
+    match idle_git_dir {
+        Ok(None) => None,
+        Ok(Some(git_dir)) => match entry.locked {
             Some(reason) => {
                 plan.skipped.push(Skipped {
                     path: entry.path,
@@ -284,7 +309,7 @@ fn plan_worktree_entry(
                 });
                 None
             }
-            None => Some(entry),
+            None => Some(Idle { entry, git_dir }),
         },
         Err(error) => {
             plan.failures.push(Failure {
@@ -347,6 +372,33 @@ fn is_clean(worktree: &Path) -> Result<bool> {
     Ok(status.is_empty())
 }
 
+/// Mirrors the check behind git refusing `worktree remove` without `--force`.
+fn has_submodules(worktree: &Path, git_dir: &Path) -> Result<bool> {
+    match fs::metadata(git_dir.join("modules")) {
+        Ok(metadata) if metadata.is_dir() => return Ok(true),
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let index = git::output(git::at(worktree).args(["ls-files", "--stage", "-z"]))?;
+    let gitlinks = index
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.starts_with(b"160000 "))
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            Some(OsStr::from_bytes(&entry[tab + 1..]))
+        });
+    for gitlink in gitlinks {
+        match fs::symlink_metadata(worktree.join(gitlink).join(".git")) {
+            Ok(_) => return Ok(true),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(false)
+}
+
 fn lock_reason(reason: &str) -> String {
     if reason.is_empty() {
         "locked".to_owned()
@@ -355,7 +407,13 @@ fn lock_reason(reason: &str) -> String {
     }
 }
 
-fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
+fn git_dir(worktree: &Path) -> Result<PathBuf> {
+    Ok(path_from_line(&git::output(
+        git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
+    )?))
+}
+
+fn is_idle(worktree: &Path, git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
     let files = git::output(git::at(worktree).args([
         "ls-files",
         "--cached",
@@ -363,9 +421,6 @@ fn is_idle(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
         "--exclude-standard",
         "-z",
     ]))?;
-    let git_dir = path_from_line(&git::output(
-        git::at(worktree).args(["rev-parse", "--absolute-git-dir"]),
-    )?);
     // shortcut: the idle check uses surviving file mtimes, so it cannot date deletions.
     let worktree_files = files
         .split(|byte| *byte == 0)
@@ -393,6 +448,21 @@ fn path_from_line(output: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{Fixture, git, init_submodules};
+
+    #[test]
+    fn reviews_a_landed_worktree_whose_submodule_was_deinitialized() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule();
+        let worktree = fixture.worktree("feature");
+        init_submodules(&worktree);
+        git(&worktree, &["submodule", "deinit", "-q", "--all"]);
+
+        let plan = fixture.plan();
+
+        assert!(plan.to_remove.is_empty(), "{plan}");
+        assert_eq!(plan.reviews[0].reasons, ["has submodules"], "{plan}");
+    }
 
     #[test]
     fn parse_list_reads_paths_heads_branches_locks_and_prunable_markers() {

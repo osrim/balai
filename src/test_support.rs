@@ -145,6 +145,26 @@ impl Fixture {
         )
     }
 
+    pub fn commit_submodule(&self) {
+        let library = self.home.with_file_name("library");
+        fs::create_dir_all(&library).unwrap();
+        git(&library, &["init", "-q", "-b", "main"]);
+        commit(&library, "library.txt", "library");
+        git(
+            &self.repo,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &text(&library),
+                SUBMODULE,
+            ],
+        );
+        git(&self.repo, &["commit", "-q", "-m", "add library"]);
+    }
+
     pub fn has_branch(&self, name: &str) -> bool {
         Command::new("git")
             .arg("-C")
@@ -163,6 +183,22 @@ impl Fixture {
     pub fn records(&self) -> String {
         git(&self.repo, &["worktree", "list", "--porcelain"])
     }
+}
+
+pub const SUBMODULE: &str = "vendor/library";
+
+pub fn init_submodules(worktree: &Path) {
+    git(
+        worktree,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "-q",
+        ],
+    );
 }
 
 pub fn commit(worktree: &Path, file: &str, message: &str) {

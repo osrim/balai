@@ -200,6 +200,23 @@ fn init_repo_on(path: &Path, branch: &str) {
     run(&mut git(path, &["commit", "-q", "-m", "first"]));
 }
 
+fn submodule(dir: &Path, args: &[&str]) -> Command {
+    let mut command = git(dir, &["-c", "protocol.file.allow=always", "submodule"]);
+    command.args(args);
+    command
+}
+
+fn add_submodule(repo: &Path, url: &Path, path: &str) {
+    run(submodule(repo, &["add", "-q"]).arg(url).arg(path));
+}
+
+fn init_submodule(worktree: &Path, path: &str) {
+    run(&mut submodule(
+        worktree,
+        &["update", "--init", "-q", "--", path],
+    ));
+}
+
 fn commit(dir: &Path, name: &str) {
     fs::write(dir.join(name), "work\n").expect("work file");
     run(&mut git(dir, &["add", "."]));
@@ -290,6 +307,53 @@ fn lists_an_idle_worktree_with_its_size_and_a_total() {
         .unwrap_or_else(|| panic!("worktree missing from:\n{listing}"));
     assert!(line.contains(" kB") || line.contains(" B"), "{listing}");
     assert!(listing.contains("Total: "), "{listing}");
+}
+
+#[test]
+fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let library = fixture.root.join("library");
+    init_repo(&library);
+    let submodule = "vendor/shared library";
+    add_submodule(&repo, &library, submodule);
+    let embedded = "embedded";
+    run(git(&repo, &["clone", "-q"]).arg(&library).arg(embedded));
+    run(&mut git(&repo, &["add", embedded]));
+    run(&mut git(&repo, &["commit", "-qm", "add library twice"]));
+
+    let uninitialized = fixture.worktree(&repo, "uninitialized");
+    let initialized = fixture.worktree(&repo, "initialized");
+    init_submodule(&initialized, submodule);
+    let populated = fixture.worktree(&repo, "populated");
+    run(git(&populated, &["clone", "-q"])
+        .arg(&library)
+        .arg(embedded));
+    for worktree in [&uninitialized, &initialized, &populated] {
+        assert_eq!(head(worktree), head(&repo));
+        let status = run(&mut git(
+            worktree,
+            &["status", "--porcelain", "--ignore-submodules=none"],
+        ));
+        assert!(status.is_empty(), "{status}");
+        age_worktree(worktree);
+    }
+
+    let listing = fixture.listing();
+
+    let remove = section(&listing, "Remove");
+    let review = section(&listing, "Review");
+    line_for(remove, &uninitialized);
+    for worktree in [&initialized, &populated] {
+        assert!(
+            !remove.contains(&worktree.display().to_string()),
+            "{listing}"
+        );
+        assert!(
+            line_for(review, worktree).contains("has submodules"),
+            "{listing}"
+        );
+    }
 }
 
 #[test]
