@@ -293,6 +293,70 @@ fn lists_an_idle_worktree_with_its_size_and_a_total() {
 }
 
 #[test]
+fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let library = fixture.root.join("library");
+    init_repo(&library);
+    let submodule = "vendor/shared library";
+    run(git(
+        &repo,
+        &["-c", "protocol.file.allow=always", "submodule", "add", "-q"],
+    )
+    .arg(&library)
+    .arg(submodule));
+    let embedded = "embedded";
+    run(git(&repo, &["clone", "-q"]).arg(&library).arg(embedded));
+    run(&mut git(&repo, &["add", embedded]));
+    run(&mut git(&repo, &["commit", "-qm", "add library twice"]));
+
+    let uninitialized = fixture.worktree(&repo, "uninitialized");
+    let initialized = fixture.worktree(&repo, "initialized");
+    run(&mut git(
+        &initialized,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "-q",
+            "--",
+            submodule,
+        ],
+    ));
+    let populated = fixture.worktree(&repo, "populated");
+    run(git(&populated, &["clone", "-q"])
+        .arg(&library)
+        .arg(embedded));
+    for worktree in [&uninitialized, &initialized, &populated] {
+        assert_eq!(head(worktree), head(&repo));
+        let status = run(&mut git(
+            worktree,
+            &["status", "--porcelain", "--ignore-submodules=none"],
+        ));
+        assert!(status.is_empty(), "{status}");
+        age_worktree(worktree);
+    }
+
+    let listing = fixture.listing();
+
+    let remove = section(&listing, "Remove");
+    let review = section(&listing, "Review");
+    line_for(remove, &uninitialized);
+    for worktree in [&initialized, &populated] {
+        assert!(
+            !remove.contains(&worktree.display().to_string()),
+            "{listing}"
+        );
+        assert!(
+            line_for(review, worktree).contains("has submodules"),
+            "{listing}"
+        );
+    }
+}
+
+#[test]
 fn never_lists_the_main_checkout() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");

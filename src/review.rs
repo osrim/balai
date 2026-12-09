@@ -194,7 +194,9 @@ mod tests {
     use std::fs;
 
     use crate::gh::{PullRequest, State};
-    use crate::test_support::{Fixture, Launched, Reply, Script, commit, git, text};
+    use crate::test_support::{
+        Fixture, Launched, Reply, Script, commit, git, init_submodules, text,
+    };
 
     const PULL_REQUEST_URL: &str = "https://github.com/acme/app/pull/7";
 
@@ -356,6 +358,28 @@ mod tests {
         assert!(fixture.has_branch("feature"));
         assert_eq!(summary.removed, 1, "{summary}");
         assert!(summary.freed.bytes > 0);
+        assert!(summary.failures.is_empty(), "{summary}");
+    }
+
+    #[test]
+    fn delete_removes_a_landed_worktree_with_submodules_and_keeps_its_branch() {
+        let fixture = Fixture::new();
+        fixture.commit_submodule();
+        let worktree = fixture.worktree("feature");
+        init_submodules(&worktree);
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete)]);
+
+        let (summary, _) = run(&fixture, &plan, &mut script);
+
+        assert!(
+            script.shown.contains("Reason: has submodules"),
+            "{}",
+            script.shown
+        );
+        assert!(!worktree.exists(), "{summary}");
+        assert!(fixture.has_branch("feature"));
+        assert_eq!(summary.removed, 1, "{summary}");
         assert!(summary.failures.is_empty(), "{summary}");
     }
 
