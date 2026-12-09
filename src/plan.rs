@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,6 +10,7 @@ use crate::gh::{self, PullRequest, Unavailable};
 use crate::git;
 use crate::identity::Identity;
 use crate::landed::{self, PullRequestSkip};
+use crate::scope::Scope;
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -27,6 +29,8 @@ pub struct Plan {
     /// Each repository's resolved default branch, protected even when its fetch failed.
     pub default_branches: BTreeMap<PathBuf, String>,
     pub seen: Seen,
+    /// Set when `--repo` limited the run.
+    pub scope: Option<Scope>,
 }
 
 /// What balai looked at, for a plan with nothing to clean.
@@ -266,6 +270,7 @@ impl Plan {
             unanswered,
             default_branches,
             seen,
+            scope: _,
         } = other;
         self.to_remove.extend(to_remove);
         self.reviews.extend(reviews);
@@ -355,7 +360,7 @@ impl Plan {
     }
 
     /// What `balai clean` would do with this plan, or `None` when it would do nothing.
-    fn dry_run_footer(&self) -> Option<String> {
+    fn dry_run_work(&self) -> Option<String> {
         let mut parts = Vec::new();
         if !self.to_remove.is_empty() {
             parts.push(format!(
@@ -370,10 +375,7 @@ impl Plan {
         if parts.is_empty() {
             return None;
         }
-        Some(format!(
-            "Dry run: nothing removed. Run balai clean to {}.",
-            join_and(&parts)
-        ))
+        Some(join_and(&parts))
     }
 }
 
@@ -399,6 +401,8 @@ pub struct Listing<'a> {
 /// The note after a dry run's plan, for stderr; empty when `balai clean` would do nothing.
 pub struct DryRunFooter<'a> {
     pub plan: &'a Plan,
+    /// The `--repo` values, which the command it suggests repeats.
+    pub repos: &'a [OsString],
     pub width: usize,
 }
 
@@ -418,6 +422,23 @@ impl Render for Listing<'_> {
         let heading = decision.style(style::HEADING);
         let repo_style = decision.style(style::REPO);
         let mut sections = Sections::default();
+        let has_rows =
+            plan.remove_heading().is_some() || !plan.reviews.is_empty() || !plan.skipped.is_empty();
+        if let Some(scope) = &plan.scope
+            && has_rows
+        {
+            sections.start(f)?;
+            let lead = format!(
+                "Limited to {} of {}:",
+                scope.selected.len(),
+                plural(scope.found, "repository", "repositories")
+            );
+            let names = display::comma_separated(&self.scope_names(scope));
+            let units = lead.split(' ').chain(names.iter().map(String::as_str));
+            for line in display::wrap_units(units, self.width, 0) {
+                writeln!(f, "{line}")?;
+            }
+        }
         if let Some(remove) = plan.remove_heading() {
             sections.start(f)?;
             for line in display::wrap(&remove, self.width) {
@@ -480,7 +501,7 @@ impl Render for Listing<'_> {
                 .collect();
             self.write_rows(f, decision, &rows)?;
         }
-        if !sections.started {
+        if !has_rows {
             sections.start(f)?;
             self.write_nothing_to_clean(f)?;
         }
@@ -722,6 +743,17 @@ impl Sections {
 }
 
 impl Listing<'_> {
+    /// The selected repositories as their repository lines name them, told apart from each other too.
+    fn scope_names(&self, scope: &Scope) -> Vec<String> {
+        let mut shown = self.plan.repositories();
+        shown.extend(scope.selected.iter().map(PathBuf::as_path));
+        scope
+            .selected
+            .iter()
+            .map(|repo| display::escaped(&display::repository(repo, &shown, self.home)))
+            .collect()
+    }
+
     fn repository(&self, repo: &Path) -> String {
         display::escaped(&display::repository(
             repo,
@@ -799,6 +831,18 @@ impl Listing<'_> {
             }
             return Ok(());
         }
+        let idle = count(usize::try_from(self.idle_days).unwrap_or(usize::MAX), "day");
+        if let Some(scope) = &self.plan.scope {
+            let headline = format!(
+                "Nothing to clean in {}. {}, none idle for {idle}.",
+                join_and(&self.scope_names(scope)),
+                count(seen.worktrees, "worktree")
+            );
+            for line in display::wrap(&headline, self.width) {
+                writeln!(f, "{line}")?;
+            }
+            return Ok(());
+        }
         writeln!(
             f,
             "Nothing to clean. {} in {} under {},",
@@ -806,7 +850,6 @@ impl Listing<'_> {
             plural(seen.repositories, "repository", "repositories"),
             join_and(&roots)
         )?;
-        let idle = count(usize::try_from(self.idle_days).unwrap_or(usize::MAX), "day");
         writeln!(f, "none idle for {idle}.")
     }
 
@@ -864,11 +907,21 @@ impl Columns {
 
 impl Render for DryRunFooter<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
-        let Some(footer) = self.plan.dry_run_footer() else {
+        let Some(work) = self.plan.dry_run_work() else {
             return Ok(());
         };
+        let mut command = String::from("balai clean");
+        for repo in self.repos {
+            let value = display::shell_word(&repo.to_string_lossy());
+            command.push_str(&format!(" --repo {}", display::escaped(&value)));
+        }
+        let work = format!("to {work}.");
+        let units = "Dry run: nothing removed. Run"
+            .split(' ')
+            .chain([command.as_str()])
+            .chain(work.split(' '));
         writeln!(f)?;
-        for line in display::wrap(&footer, self.width) {
+        for line in display::wrap_units(units, self.width, 0) {
             writeln!(f, "{line}")?;
         }
         Ok(())
@@ -1090,7 +1143,11 @@ correct access rights\nand the repository exists."
     }
 
     fn footer(plan: &Plan) -> String {
-        let footer = DryRunFooter { plan, width: 80 };
+        let footer = DryRunFooter {
+            plan,
+            repos: &[],
+            width: 80,
+        };
         Styled::new(&footer, Decision::PLAIN).to_string()
     }
 
@@ -1933,5 +1990,80 @@ none idle for 1 day.\n"
 
         assert!(shown.contains("\n  ~/projects/app\n"), "{shown}");
         assert!(shown.contains("\n  ~/work/app\n"), "{shown}");
+    }
+
+    #[test]
+    fn the_scope_line_wraps_and_tells_apart_two_selected_repositories_with_one_name() {
+        let shared = PathBuf::from("/Users/dev/work/app");
+        let plan = Plan {
+            to_remove: vec![landed("app", "done", "/Users/dev/worktrees/app/one", 1_000)],
+            scope: Some(Scope {
+                selected: vec![
+                    PathBuf::from("/Users/dev/projects/app"),
+                    shared,
+                    PathBuf::from("/Users/dev/projects/infrastructure"),
+                ],
+                found: 38,
+            }),
+            ..Plan::default()
+        };
+        let roots = [PathBuf::from("/Users/dev/projects")];
+        let listing = Listing {
+            plan: &plan,
+            home: Path::new(HOME),
+            roots: &roots,
+            config: Path::new(CONFIG),
+            idle_days: 3,
+            width: 48,
+        };
+
+        let shown = Styled::new(&listing, Decision::PLAIN).to_string();
+
+        assert!(
+            shown.starts_with(
+                "Limited to 3 of 38 repositories: ~/projects/app,\n\
+                 ~/work/app, infrastructure\n\
+                 \n\
+                 Remove 1 landed worktree (1.0 kB) and delete 1\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_dry_run_footer_keeps_the_command_and_its_repo_flags_on_one_line() {
+        let plan = Plan {
+            reviews: vec![review(
+                "app",
+                Some("work"),
+                "/Users/dev/worktrees/app/one",
+                1,
+                &[],
+                None,
+            )],
+            ..Plan::default()
+        };
+        let repos = [OsString::from("my app"), OsString::from("infra")];
+        let footer = |width| {
+            let footer = DryRunFooter {
+                plan: &plan,
+                repos: &repos,
+                width,
+            };
+            Styled::new(&footer, Decision::PLAIN).to_string()
+        };
+
+        assert_eq!(
+            footer(48),
+            "\nDry run: nothing removed. Run\n\
+             balai clean --repo 'my app' --repo infra to\n\
+             review 1.\n"
+        );
+        assert_eq!(
+            footer(30),
+            "\nDry run: nothing removed. Run\n\
+             balai clean --repo 'my app' --repo infra\n\
+             to review 1.\n"
+        );
     }
 }

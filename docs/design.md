@@ -36,6 +36,10 @@ balai leaves these out:
 
 - `balai clean` starts an interactive run.
 - `balai clean --dry-run` (or `-n`) prints the plan and removes nothing.
+- `balai clean --repo <REPO>` limits a run to the repositories it names, by
+  the folder name of a main checkout or a path to it, among those found under
+  the roots. Repeat it to name more. balai still finds every repository, but
+  lists, fetches, reviews and prunes only the named ones.
 - `balai clean --unattended` starts an unattended run. The schedule uses it.
 - `balai setup` configures the schedule, the targets, and other settings.
 
@@ -98,7 +102,8 @@ attached, so an unattended run never waits for input.
     with 1 when it stops before the plan on a setup error: no config, a
     config it can't read or parse, no `roots`, or an invalid root. Outside a
     dry run, a held lock or no terminal that can move the cursor also gives 1.
-  - `2`: the arguments are wrong.
+  - `2`: the arguments are wrong, or a `--repo` value matches no repository.
+    balai stops before any fetch.
   - `130`: in an interactive run, you pressed Ctrl-C at a question. balai
     prints the summary so far, ends it with `Stopped.`, and removes nothing
     more.

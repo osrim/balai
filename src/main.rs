@@ -15,6 +15,7 @@ mod prompt;
 mod removal;
 mod review;
 mod safety;
+mod scope;
 mod screen;
 mod size;
 mod style;
@@ -26,6 +27,7 @@ mod worktrees;
 mod test_support;
 
 use std::env;
+use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::iter;
 use std::path::Path;
@@ -43,10 +45,12 @@ use progress::{Phase, Progress};
 use prompt::{Choice, Interrupted, Launch, Prompt};
 use removal::Summary;
 use rustix::termios::{self, QueueSelector};
+use scope::NoMatch;
 use screen::{Render, Screen};
 use term::Decision;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const WRONG_ARGUMENTS: u8 = 2;
 const STOPPED_BY_CTRL_C: u8 = 130;
 
 fn main() -> ExitCode {
@@ -81,15 +85,30 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         idle_days: config.worktrees.idle_days,
         width,
     };
+    let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
+        let width = env.width(stderr_columns());
+        screen.show_fatal(&Report(&no_match.error(&config.roots, &home, width)))?;
+        anyhow::Ok(ExitCode::from(WRONG_ARGUMENTS))
+    };
     if args.dry_run {
-        let plan = build_plan(&config, &home, env, screen);
+        let plan = match build_plan(&config, &args.repos, &home, env, screen) {
+            Ok(plan) => plan,
+            Err(no_match) => return wrong_repos(no_match, screen),
+        };
         screen.print(&listing(&plan))?;
-        screen.show(&DryRunFooter { plan: &plan, width })?;
+        screen.show(&DryRunFooter {
+            plan: &plan,
+            repos: &args.repos,
+            width,
+        })?;
         return Ok(exit_code(!plan.has_failed_steps()));
     }
     require_terminal(io::stdin().is_terminal() && io::stderr().is_terminal(), env)?;
     let _lock = lock::acquire(&home)?;
-    let plan = build_plan(&config, &home, env, screen);
+    let plan = match build_plan(&config, &args.repos, &home, env, screen) {
+        Ok(plan) => plan,
+        Err(no_match) => return wrong_repos(no_match, screen),
+    };
     screen.print(&listing(&plan))?;
     let summary = remove_then_review(
         &plan,
@@ -151,24 +170,38 @@ fn remove_then_review(
 }
 
 /// Plans with the live line on screen, which the first write after it clears.
-fn build_plan(config: &Config, home: &Path, env: &term::Env, screen: &mut Screen) -> Plan {
+fn build_plan(
+    config: &Config,
+    repos: &[OsString],
+    home: &Path,
+    env: &term::Env,
+    screen: &mut Screen,
+) -> Result<Plan, NoMatch> {
     let roots = config
         .roots
         .iter()
         .map(|root| display::folder(root, home))
         .collect();
     screen.start_progress(env, Phase::Discovery { roots });
-    let idle_period = DAY * config.worktrees.idle_days;
+    let cutoff = SystemTime::now()
+        .checked_sub(DAY * config.worktrees.idle_days)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     let deadline = detached::deadline();
     worktrees::plan(
         &config.roots,
-        idle_period,
-        SystemTime::now(),
+        repos,
+        cutoff,
         home,
         deadline,
         &mut gh::Cli { deadline },
         screen.progress(),
     )
+}
+
+fn stderr_columns() -> Option<u16> {
+    termios::tcgetwinsize(io::stderr())
+        .ok()
+        .map(|size| size.ws_col)
 }
 
 fn exit_code(succeeded: bool) -> ExitCode {
@@ -202,10 +235,7 @@ impl Prompt for Terminal<'_> {
     }
 
     fn width(&self) -> usize {
-        let columns = termios::tcgetwinsize(io::stderr())
-            .ok()
-            .map(|size| size.ws_col);
-        self.env.width(columns)
+        self.env.width(stderr_columns())
     }
 
     fn start_progress(&mut self, phase: Phase) {

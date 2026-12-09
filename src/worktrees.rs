@@ -17,6 +17,7 @@ use crate::landed::{self, DefaultBranch, PullRequests, Resolution, Verdict};
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, SkippedCheck, StaleRecord, Step};
 use crate::progress::{self, Phase, Progress};
 use crate::safety;
+use crate::scope::{self, NoMatch};
 use crate::size::{self, Size};
 use crate::worktree_removal::Refusal;
 
@@ -30,20 +31,25 @@ const DISCOVERY_OVERRIDES: [&str; 5] = [
 ];
 const GITFILE_PREFIX: &[u8] = b"gitdir: ";
 
+/// Plans the repositories `repos` names among those found under the roots, or every one found
+/// when it names none; a worktree untouched since `cutoff` is idle.
 pub fn plan(
     roots: &[PathBuf],
-    idle_period: Duration,
-    now: SystemTime,
+    repos: &[OsString],
+    cutoff: SystemTime,
     home: &Path,
     deadline: Duration,
     pull_requests: &mut dyn PullRequests,
     progress: &dyn Progress,
-) -> Plan {
-    let cutoff = now
-        .checked_sub(idle_period)
-        .unwrap_or(SystemTime::UNIX_EPOCH);
+) -> Result<Plan, NoMatch> {
     let mut plan = Plan::default();
-    let found = find_repositories(roots, &mut plan);
+    let mut found = find_repositories(roots, &mut plan);
+    let git_not_found = plan.skipped_checks.contains(&SkippedCheck::GitNotFound);
+    if !repos.is_empty() && !git_not_found {
+        let scope = scope::select(&found, repos)?;
+        found.clone_from(&scope.selected);
+        plan.scope = Some(scope);
+    }
     let resolved_roots: Vec<PathBuf> = roots
         .iter()
         .filter_map(|root| root.canonicalize().ok())
@@ -97,7 +103,7 @@ pub fn plan(
     measure_sizes(&mut plan, progress);
     plan.skipped_checks.extend(landed_rule.skipped_checks());
     plan.unanswered.extend(landed_rule.unanswered());
-    plan
+    Ok(plan)
 }
 
 /// Starts a counted phase on the live line, unless it has nothing to count.
@@ -700,13 +706,14 @@ mod tests {
     fn plan_under(root: &Path, home: &Path) -> Plan {
         plan(
             &[root.to_owned()],
-            Duration::ZERO,
+            &[],
             SystemTime::now() + Duration::from_secs(60),
             home,
             DEADLINE,
             &mut GitHub::default(),
             &Silent,
         )
+        .expect("no --repo value to miss")
     }
 
     fn remove_all(plan: &Plan, home: &Path) -> Summary {
