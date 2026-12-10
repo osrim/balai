@@ -5,6 +5,7 @@ use std::process::{Command, ExitStatus};
 use anyhow::Result;
 
 use crate::progress::{Phase, Progress};
+use crate::question::Lettered;
 use crate::screen::Render;
 
 pub trait Prompt {
@@ -83,9 +84,8 @@ impl Launch for System {
     }
 }
 
-impl Choice {
-    /// The key that moves a list to this choice: lowercase, as a split arrow key arrives as `[` and `A` to `D`.
-    pub fn letter(self) -> char {
+impl Lettered for Choice {
+    fn letter(&self) -> char {
         match self {
             Choice::Keep => 'k',
             Choice::KeepWithNext(_) => 'a',

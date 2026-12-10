@@ -4,7 +4,7 @@ Usage: balai <COMMAND>
 
 Commands:
   clean       Remove git worktrees whose work has landed
-  setup       Choose the scan folders and the targets that run unattended
+  setup       Choose the scan folders, the schedule, and unattended targets
   completion  Print the completion script for a shell
   help        Print this message or the help of the given subcommand(s)
 

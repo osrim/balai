@@ -13,11 +13,31 @@ use pty::{Ended, Pty};
 const FOLDERS_QUESTION: &str = "? Which folders should balai look in for repositories?";
 const TARGETS_QUESTION: &str = "? Which targets should run unattended?";
 const FETCH_QUESTION: &str = "? Fetch before each unattended run?";
+const SCHEDULE_QUESTION: &str = "? Run balai clean --unattended on a schedule?";
 const SPACE: &str = " ";
 const ENTER: &str = "\r";
 
 fn config_path(fixture: &Fixture) -> PathBuf {
     fixture.root.join("home/.config/balai/config.toml")
+}
+
+fn launch_agent(fixture: &Fixture) -> PathBuf {
+    fixture
+        .root
+        .join("home/Library/LaunchAgents/io.github.osrim.balai.plist")
+}
+
+fn launchctl_log(fixture: &Fixture) -> PathBuf {
+    fixture.root.join("launchctl.log")
+}
+
+/// The `launchctl` calls setup made, one per line, with `<uid>` for the user's id.
+fn launchctl_calls(fixture: &Fixture) -> String {
+    let uid = rustix::process::getuid().as_raw().to_string();
+    fs::read_to_string(launchctl_log(fixture))
+        .unwrap_or_default()
+        .replace(&uid, "<uid>")
+        .replace(&fixture.root.display().to_string(), "<root>")
 }
 
 /// A fixture with no config, so setup makes its first run.
@@ -27,7 +47,19 @@ fn first_run() -> Fixture {
     fixture
 }
 
+/// Logs each `launchctl` call; `bootout` fails as it does for a job launchd hasn't loaded.
+fn stub_launchctl(fixture: &Fixture) {
+    fixture.write_script(
+        "launchctl",
+        &format!(
+            "printf '%s\\n' \"$*\" >> \"{}\"\n[ \"$1\" = bootout ] && exit 3\nexit 0\n",
+            launchctl_log(fixture).display()
+        ),
+    );
+}
+
 fn setup_on(fixture: &Fixture, pty: &Pty) -> Command {
+    stub_launchctl(fixture);
     let mut command = fixture.command(&["setup"]);
     command
         .env("TERM", "xterm-256color")
@@ -55,9 +87,7 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
     session.wait_for_question(FOLDERS_QUESTION);
     session.press(SPACE);
     session.send(ENTER);
-    session.wait_for_question(TARGETS_QUESTION);
-    session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -81,15 +111,94 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
         "scan_folders = [\"~/code\"]\n"
     );
     assert!(
+        screen.contains("? Run balai clean --unattended on a schedule? Off\n"),
+        "{screen}"
+    );
+    assert!(!screen.contains(TARGETS_QUESTION), "{screen}");
+    assert!(!launch_agent(&fixture).exists());
+    assert_eq!(launchctl_calls(&fixture), "");
+    assert!(
         screen.contains(
             "Saved ~/.config/balai/config.toml\n\
-             Run balai clean --unattended --dry-run to see what an unattended run would do."
+             Run balai clean --dry-run to see what a run would do."
         ),
         "{screen}"
     );
 }
 
 const DOWN: &str = "\x1b[B";
+
+#[test]
+fn turning_the_schedule_on_writes_and_loads_a_launch_agent_that_runs_an_unattended_run() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("w");
+    session.send(ENTER);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let root = fixture.root.display();
+    let weekday = |day| {
+        format!(
+            "\t\t<dict>\n\t\t\t<key>Weekday</key>\n\t\t\t<integer>{day}</integer>\n\
+             \t\t\t<key>Hour</key>\n\t\t\t<integer>12</integer>\n\
+             \t\t\t<key>Minute</key>\n\t\t\t<integer>0</integer>\n\t\t</dict>\n"
+        )
+    };
+    assert_eq!(
+        fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent"),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \t<key>Label</key>\n\
+             \t<string>io.github.osrim.balai</string>\n\
+             \t<key>ProgramArguments</key>\n\
+             \t<array>\n\
+             \t\t<string>{balai}</string>\n\
+             \t\t<string>clean</string>\n\
+             \t\t<string>--unattended</string>\n\
+             \t</array>\n\
+             \t<key>EnvironmentVariables</key>\n\
+             \t<dict>\n\
+             \t\t<key>PATH</key>\n\
+             \t\t<string>{root}/bin</string>\n\
+             \t</dict>\n\
+             \t<key>StandardErrorPath</key>\n\
+             \t<string>{root}/home/Library/Logs/balai/balai.log</string>\n\
+             \t<key>StartCalendarInterval</key>\n\
+             \t<array>\n\
+             {days}\
+             \t</array>\n\
+             </dict>\n\
+             </plist>\n",
+            balai = env!("CARGO_BIN_EXE_balai"),
+            days = (1..=5).map(weekday).collect::<String>(),
+        )
+    );
+    assert_eq!(
+        launchctl_calls(&fixture),
+        "bootout gui/<uid>/io.github.osrim.balai\n\
+         bootstrap gui/<uid> <root>/home/Library/LaunchAgents/io.github.osrim.balai.plist\n"
+    );
+    assert!(
+        screen.contains("? Run balai clean --unattended on a schedule? Weekdays at 12:00"),
+        "{screen}"
+    );
+}
 
 #[test]
 fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_comments() {
@@ -111,6 +220,9 @@ fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_c
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("w");
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.press(DOWN);
@@ -144,12 +256,16 @@ fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_c
 const ESCAPE: &str = "\x1b";
 const CTRL_C: &str = "\x03";
 
-/// Answers the folders and targets questions with Enter, then sends `keys` at the fetch question.
+/// Turns the schedule on and answers the folders and targets questions, then sends `keys` at
+/// the fetch question.
 fn leave_at_the_fetch_question(fixture: &Fixture, keys: &str) -> Ended {
     let pty = Pty::open();
     let command = setup_on(fixture, &pty);
     let mut session = pty.spawn(command);
     session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("w");
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.press(SPACE);
@@ -171,6 +287,8 @@ fn q_or_escape_leaves_with_nothing_saved_and_exit_0() {
         assert_eq!(ended.status.code(), Some(0), "{keys:?}: {screen}");
         assert!(screen.ends_with("Nothing saved."), "{keys:?}: {screen}");
         assert!(!config_path(&fixture).exists(), "{keys:?}");
+        assert!(!launch_agent(&fixture).exists(), "{keys:?}");
+        assert_eq!(launchctl_calls(&fixture), "", "{keys:?}");
     }
 }
 
@@ -209,9 +327,7 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
     session.send("~/elsewhere\r");
     session.wait_for_question_again(FOLDERS_QUESTION, 2);
     session.send(ENTER);
-    session.wait_for_question(TARGETS_QUESTION);
-    session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -258,9 +374,7 @@ fn with_no_folder_to_suggest_an_empty_folder_goes_on_with_none() {
 
     session.wait_for_question(FOLDER_FIELD);
     session.send(ENTER);
-    session.wait_for_question(TARGETS_QUESTION);
-    session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -279,6 +393,9 @@ fn fetch_step_with(ssh_auth_sock: &str) -> String {
     command.env("SSH_AUTH_SOCK", ssh_auth_sock);
     let mut session = pty.spawn(command);
     session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("w");
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
@@ -332,6 +449,289 @@ fn setup_without_a_terminal_stops_with_an_error_and_writes_nothing() {
     assert!(!config_path(&fixture).exists());
 }
 
+/// A LaunchAgent as an earlier setup left it, with `/old/bin` as its `PATH` and `intervals` as
+/// its `StartCalendarInterval` dicts.
+fn write_launch_agent(fixture: &Fixture, intervals: &[(Option<u8>, u8, u8)]) {
+    let dicts: String = intervals
+        .iter()
+        .map(|(weekday, hour, minute)| {
+            let weekday = weekday
+                .map(|day| format!("<key>Weekday</key>\n<integer>{day}</integer>\n"))
+                .unwrap_or_default();
+            format!(
+                "  <dict>\n{weekday}<key>Hour</key>\n<integer>{hour}</integer>\n\
+                 <key>Minute</key>\n<integer>{minute}</integer>\n  </dict>\n"
+            )
+        })
+        .collect();
+    let path = launch_agent(fixture);
+    fs::create_dir_all(path.parent().expect("LaunchAgents")).expect("LaunchAgents folder");
+    fs::write(
+        path,
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\
+             <key>EnvironmentVariables</key>\n<dict>\n<key>PATH</key>\n<string>/old/bin</string>\n\
+             </dict>\n<key>StartCalendarInterval</key>\n<array>\n{dicts}</array>\n</dict>\n</plist>\n"
+        ),
+    )
+    .expect("the LaunchAgent");
+}
+
+const WEEKDAYS_AT_NOON: [(Option<u8>, u8, u8); 5] = [
+    (Some(1), 12, 0),
+    (Some(2), 12, 0),
+    (Some(3), 12, 0),
+    (Some(4), 12, 0),
+    (Some(5), 12, 0),
+];
+
+#[test]
+fn setup_starts_on_the_schedule_the_launch_agent_holds_and_refreshes_its_environment() {
+    let fixture = Fixture::new();
+    write_launch_agent(&fixture, &[(None, 7, 30)]);
+    let pty = Pty::open();
+    let mut command = setup_on(&fixture, &pty);
+    command.env("XDG_CONFIG_HOME", fixture.root.join("home/.config"));
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        ended.output.contains("> e  Every day at 07:30"),
+        "{:?}",
+        ended.output
+    );
+    assert!(
+        ended.output.contains("w  Weekdays at 07:30"),
+        "{:?}",
+        ended.output
+    );
+    let root = fixture.root.display();
+    let plist = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
+    for text in [
+        format!(
+            "\t<dict>\n\
+             \t\t<key>PATH</key>\n\t\t<string>{root}/bin</string>\n\
+             \t\t<key>XDG_CONFIG_HOME</key>\n\t\t<string>{root}/home/.config</string>\n\
+             \t</dict>\n"
+        ),
+        "\t<array>\n\t\t<dict>\n\
+         \t\t\t<key>Hour</key>\n\t\t\t<integer>7</integer>\n\
+         \t\t\t<key>Minute</key>\n\t\t\t<integer>30</integer>\n\
+         \t\t</dict>\n\t</array>\n"
+            .to_owned(),
+    ] {
+        assert!(plist.contains(&text), "{text}\n{plist}");
+    }
+    assert_eq!(
+        launchctl_calls(&fixture),
+        "bootout gui/<uid>/io.github.osrim.balai\n\
+         bootstrap gui/<uid> <root>/home/Library/LaunchAgents/io.github.osrim.balai.plist\n"
+    );
+}
+
+#[test]
+fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_unattended_keys() {
+    let fixture = Fixture::new();
+    write_launch_agent(&fixture, &WEEKDAYS_AT_NOON);
+    let config = format!(
+        "scan_folders = [{:?}]\n\n[targets.containers]\nunattended = true\n",
+        fixture.projects()
+    );
+    fixture.write_config(&config);
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("o");
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        ended.output.contains("> w  Weekdays at 12:00"),
+        "{:?}",
+        ended.output
+    );
+    assert!(!launch_agent(&fixture).exists());
+    assert_eq!(
+        launchctl_calls(&fixture),
+        "bootout gui/<uid>/io.github.osrim.balai\n"
+    );
+    assert!(!screen.contains(TARGETS_QUESTION), "{screen}");
+    assert_eq!(
+        fs::read_to_string(config_path(&fixture)).expect("the config"),
+        config
+    );
+    assert!(
+        screen.ends_with("Run balai clean --dry-run to see what a run would do."),
+        "{screen}"
+    );
+}
+
+const TIME_FIELD: &str = "? Time:";
+
+#[test]
+fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_choices() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("t");
+    session.send(ENTER);
+    session.wait_for_question(TIME_FIELD);
+    session.send("25:00\r");
+    session.wait_for_question_again(TIME_FIELD, 2);
+    session.send("07:30\r");
+    session.wait_for_question_again(SCHEDULE_QUESTION, 2);
+    session.send(ENTER);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        screen.contains("25:00 isn't a time: type it as HH:MM, such as 09:30"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("? Run balai clean --unattended on a schedule? Weekdays at 07:30"),
+        "{screen}"
+    );
+    let plist = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
+    assert_eq!(
+        plist
+            .matches("<key>Hour</key>\n\t\t\t<integer>7</integer>\n\t\t\t<key>Minute</key>\n\t\t\t<integer>30</integer>")
+            .count(),
+        5,
+        "{plist}"
+    );
+}
+
+#[test]
+fn a_launch_agent_setup_did_not_write_stops_setup_before_it_asks() {
+    let fixture = Fixture::new();
+    write_launch_agent(&fixture, &[(Some(1), 9, 0)]);
+    let pty = Pty::with_size(120, 24);
+    let command = setup_on(&fixture, &pty);
+
+    let ended = pty.spawn(command).finish();
+
+    let uid = rustix::process::getuid().as_raw().to_string();
+    let screen = screen(&ended).replace(&uid, "<uid>");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        screen.contains(
+            "error: can't read the schedule in ~/Library/LaunchAgents/io.github.osrim.balai.plist\n\
+             hint: run launchctl bootout gui/<uid>/io.github.osrim.balai, remove the file, \
+             then run balai setup again"
+        ),
+        "{screen}"
+    );
+    assert!(!screen.contains(FOLDERS_QUESTION), "{screen}");
+}
+
+#[test]
+fn a_launch_agent_launchd_refuses_fails_setup_with_launchctls_error() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    fixture.write_script(
+        "launchctl",
+        "[ \"$1\" = bootstrap ] || exit 0\necho 'Bootstrap failed: 5: Input/output error' >&2\nexit 5\n",
+    );
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("w");
+    session.send(ENTER);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        screen.ends_with(
+            "Saved ~/.config/balai/config.tomlerror: launchctl bootstrap failed with exit code \
+             5: Bootstrap failed: 5: Input/output error"
+        ),
+        "{screen}"
+    );
+    assert!(!launch_agent(&fixture).exists());
+}
+
+#[test]
+fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads_it() {
+    let fixture = Fixture::new();
+    write_launch_agent(&fixture, &WEEKDAYS_AT_NOON);
+    let previous = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    fixture.write_script(
+        "launchctl",
+        &format!(
+            "printf '%s\\n' \"$*\" >> \"{}\"\n[ \"$1\" = bootstrap ] || exit 0\n\
+             echo 'Bootstrap failed: 5: Input/output error' >&2\nexit 5\n",
+            launchctl_log(&fixture).display()
+        ),
+    );
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("e");
+    session.send(ENTER);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        screen.ends_with("5: Bootstrap failed: 5: Input/output error"),
+        "{screen}"
+    );
+    assert_eq!(
+        fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent"),
+        previous
+    );
+    let bootstrap =
+        "bootstrap gui/<uid> <root>/home/Library/LaunchAgents/io.github.osrim.balai.plist\n";
+    assert_eq!(
+        launchctl_calls(&fixture),
+        format!("bootout gui/<uid>/io.github.osrim.balai\n{bootstrap}{bootstrap}")
+    );
+}
+
 #[test]
 fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
     let fixture = Fixture::new();
@@ -343,6 +743,9 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
     session.wait_for_question(FOLDER_FIELD);
     let edited = "scan_folders = []\n\n[targets.worktrees]\nidle_days = 14\n";
     fixture.write_config(edited);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("w");
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
@@ -364,4 +767,6 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
         fs::read_to_string(config_path(&fixture)).expect("the config"),
         edited
     );
+    assert!(!launch_agent(&fixture).exists());
+    assert_eq!(launchctl_calls(&fixture), "");
 }
