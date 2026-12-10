@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::worktrees;
+
 /// How many levels below the home folder the scan looks for repositories.
 const LEVELS: usize = 3;
 /// The home folder's subfolders that hold no projects and can take long to read.
@@ -64,7 +66,7 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
 enum Kind {
     /// A main checkout or a bare repository.
     Repository,
-    /// A folder whose `.git` is a file, such as a linked worktree.
+    /// A linked worktree, or a folder whose `.git` file names no git folder.
     LinkedWorktree,
     Folder,
 }
@@ -73,11 +75,19 @@ impl Kind {
     fn of(folder: &Path) -> Self {
         match fs::symlink_metadata(folder.join(".git")) {
             Ok(git) if git.is_dir() => Self::Repository,
-            Ok(_) => Self::LinkedWorktree,
+            Ok(_) => match worktrees::gitfile_path(folder) {
+                Some(git_dir) if is_main_git_dir(&git_dir) => Self::Repository,
+                _ => Self::LinkedWorktree,
+            },
             Err(_) if is_bare_repository(folder) => Self::Repository,
             Err(_) => Self::Folder,
         }
     }
+}
+
+/// A git folder of its own, as `git init --separate-git-dir` makes; a linked worktree's has `commondir`.
+fn is_main_git_dir(git_dir: &Path) -> bool {
+    is_bare_repository(git_dir) && !git_dir.join("commondir").exists()
 }
 
 /// What git itself checks for a git folder: `HEAD`, `objects` and `refs`.
@@ -171,6 +181,40 @@ mod tests {
 
         assert_eq!(scan.found, home.found(&[("code", 3)]));
         assert!(!scan.stopped_early);
+    }
+
+    #[test]
+    fn a_main_checkout_with_a_separate_git_folder_counts_and_its_linked_worktree_does_not() {
+        let home = Home::new();
+        let app = home.path("code/app");
+        fs::create_dir_all(home.path("code")).unwrap();
+        fs::create_dir_all(home.path(".git-dirs")).unwrap();
+        git(
+            &home.path("code"),
+            &[
+                "init",
+                "-q",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                home.path(".git-dirs/app.git").to_str().unwrap(),
+                app.to_str().unwrap(),
+            ],
+        );
+        commit(&app, "app.txt", "app");
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                home.path("wt/feature").to_str().unwrap(),
+            ],
+        );
+
+        let scan = home.scan();
+
+        assert_eq!(scan.found, home.found(&[("code", 1)]));
     }
 
     #[test]
