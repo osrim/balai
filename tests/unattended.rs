@@ -449,3 +449,30 @@ fn reports_a_missing_scan_folder_when_only_git_tmp_runs() {
     );
     assert!(stdout.contains("scan folder not found: ~/gone"), "{stdout}");
 }
+
+#[test]
+fn keeps_a_landed_worktree_outside_every_scan_folder() {
+    let fixture = Fixture::new();
+    let code = fixture.code_scan_folder();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let under = fixture.idle_worktree(&repo, "under");
+    fs::rename(&under, code.join("under")).expect("move under the scan folder");
+    run(git(&repo, &["worktree", "repair"]).arg(code.join("under")));
+    age_worktree(&code.join("under"));
+    let outside = fixture.root.join("home/elsewhere/outside");
+    run(git(&repo, &["worktree", "add", "-q", "-b", "outside"]).arg(&outside));
+    age_worktree(&outside);
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(!code.join("under").exists(), "{stdout}");
+    assert!(outside.exists(), "{stdout}");
+    assert!(stdout.contains("Kept 1 unreviewed worktree"), "{stdout}");
+}

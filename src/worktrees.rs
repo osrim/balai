@@ -200,7 +200,6 @@ struct Listing {
 }
 
 impl Listing {
-    /// Prunes only a whole repository, since `git worktree prune` takes every stale record it has.
     fn new(path: PathBuf, entries: Result<Vec<Entry>>, scan_folders: &[PathBuf]) -> Self {
         let mut found = Plan::default();
         let linked = match entries.and_then(|entries| listed_from(&path, entries)) {
@@ -211,14 +210,20 @@ impl Listing {
                 found.seen.repositories += 1;
                 let mut linked = Vec::new();
                 for entry in entries.into_iter().skip(1) {
-                    let in_scope = if whole_repository {
-                        Ok(true)
+                    let scope = if whole_repository {
+                        Ok(Scope::Whole)
                     } else {
-                        is_under_a_scan_folder(&entry.identity.path, scan_folders)
+                        is_under_a_scan_folder(&entry.identity.path, scan_folders).map(|under| {
+                            if under {
+                                Scope::UnderScanFolder
+                            } else {
+                                Scope::Outside
+                            }
+                        })
                     };
-                    match in_scope {
-                        Ok(true) => linked.push(entry),
-                        Ok(false) => continue,
+                    match scope {
+                        Ok(Scope::Outside) if entry.prunable => continue,
+                        Ok(scope) => linked.push((entry, scope)),
                         Err(_) => found.skipped.push(Skipped {
                             identity: entry.identity,
                             reason: "can't resolve the folder".to_owned(),
@@ -228,7 +233,7 @@ impl Listing {
                 }
                 linked
                     .into_iter()
-                    .map(|entry| triage(&path, entry, whole_repository))
+                    .map(|(entry, scope)| triage(&path, entry, scope))
                     .collect()
             }
             Err(error) => {
@@ -247,12 +252,22 @@ impl Listing {
     }
 }
 
+/// Where a linked worktree sits against the scan folders.
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    /// Its main checkout is under a scan folder.
+    Whole,
+    UnderScanFolder,
+    Outside,
+}
+
 /// A linked worktree, settled by its listing or waiting for its idle check.
 enum Linked {
     Settled(Settled),
     Unchecked {
         identity: Identity,
         locked: Option<String>,
+        outside: bool,
     },
 }
 
@@ -298,9 +313,13 @@ fn check_idle(
     }
     let mut settled = pool::each(items, |(item, linked)| match linked {
         Linked::Settled(settled) => settled,
-        Linked::Unchecked { identity, locked } => {
+        Linked::Unchecked {
+            identity,
+            locked,
+            outside,
+        } => {
             progress.started(item);
-            let settled = settle_idle(identity, locked, cutoff);
+            let settled = settle_idle(identity, locked, outside, cutoff);
             progress.finished(item);
             settled
         }
@@ -496,7 +515,15 @@ enum Judged {
 
 /// Runs the change check only on a verdict, and the submodule check only on a landed worktree
 /// that may be removed.
-fn judge(Idle { identity, git_dir }: Idle, verdict: Result<Verdict>, home: &Path) -> Judged {
+fn judge(
+    Idle {
+        identity,
+        git_dir,
+        outside,
+    }: Idle,
+    verdict: Result<Verdict>,
+    home: &Path,
+) -> Judged {
     let review = verdict.and_then(|mut verdict| {
         if Refusal::HasChanges.applies(&identity.path, &git_dir)? {
             verdict.reasons.push(Refusal::HasChanges.reason());
@@ -520,6 +547,7 @@ fn judge(Idle { identity, git_dir }: Idle, verdict: Result<Verdict>, home: &Path
             });
         }
         match Refusal::HasSubmodules.applies(&identity.path, &git_dir) {
+            Ok(false) if outside => verdict.reasons.push("outside every scan folder"),
             Ok(false) => return Judged::Remove(identity),
             Ok(true) => verdict.reasons.push(Refusal::HasSubmodules.reason()),
             Err(error) => {
@@ -670,6 +698,8 @@ fn read_common_dir(command: &mut Command) -> Result<PathBuf> {
 struct Idle {
     identity: Identity,
     git_dir: PathBuf,
+    /// Outside every scan folder, so never removed without a review.
+    outside: bool,
 }
 
 /// Counts the records `git worktree prune` removed, including any that went stale after the plan.
@@ -778,14 +808,15 @@ fn candidate(identity: Identity) -> Candidate {
 }
 
 /// Settles a stale record or a locked worktree whose folder is missing without an idle check.
-fn triage(repo: &Path, entry: Entry, may_prune: bool) -> Linked {
+/// Prunes only for a whole repository, since `git worktree prune` takes every stale record it has.
+fn triage(repo: &Path, entry: Entry, scope: Scope) -> Linked {
     let Entry {
         identity,
         locked,
         prunable,
     } = entry;
     if prunable {
-        return Linked::Settled(if may_prune {
+        return Linked::Settled(if scope == Scope::Whole {
             Settled::Prune(StaleRecord {
                 repo: repo.to_owned(),
                 path: identity.path,
@@ -793,7 +824,7 @@ fn triage(repo: &Path, entry: Entry, may_prune: bool) -> Linked {
         } else {
             Settled::Skip(Skipped {
                 identity,
-                reason: "stale record, main checkout outside the scan folders".to_owned(),
+                reason: "not pruned: main checkout outside scan folders".to_owned(),
             })
         });
     }
@@ -803,10 +834,19 @@ fn triage(repo: &Path, entry: Entry, may_prune: bool) -> Linked {
             reason: "locked, folder missing".to_owned(),
         }));
     }
-    Linked::Unchecked { identity, locked }
+    Linked::Unchecked {
+        identity,
+        locked,
+        outside: scope == Scope::Outside,
+    }
 }
 
-fn settle_idle(identity: Identity, locked: Option<String>, cutoff: SystemTime) -> Settled {
+fn settle_idle(
+    identity: Identity,
+    locked: Option<String>,
+    outside: bool,
+    cutoff: SystemTime,
+) -> Settled {
     let idle = idle_git_dir(&identity.path, cutoff).and_then(|git_dir| {
         git_dir
             .map(|git_dir| Ok((git_dir, identity::checked_out(&identity.path)?)))
@@ -824,7 +864,11 @@ fn settle_idle(identity: Identity, locked: Option<String>, cutoff: SystemTime) -
                     identity,
                     reason: lock_reason(&reason),
                 }),
-                None => Settled::Idle(Idle { identity, git_dir }),
+                None => Settled::Idle(Idle {
+                    identity,
+                    git_dir,
+                    outside,
+                }),
             }
         }
         Err(error) => Settled::Fail(Failure {
