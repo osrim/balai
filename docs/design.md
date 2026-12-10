@@ -22,6 +22,9 @@ balai leaves these out:
 - Package manager caches and rebuildable artifacts, such as `node_modules`.
   `mo clean` clears the caches, and `mo purge` removes the artifacts.
 - Hugging Face caches.
+- Claude Code's sessions, including those of deleted folders. Claude Code
+  deletes them after `cleanupPeriodDays`, 30 days by default, and
+  `claude --resume` still opens a session whose folder is gone.
 
 ## Product decisions
 
