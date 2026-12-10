@@ -213,6 +213,17 @@ inferred and needs a source before it's built.
   target's table, such as `paths = ["~/work/codex/.tmp/git-*"]` in
   `[targets.codex-tmp]`. A built-in target whose tool isn't present matches
   nothing and plans nothing, with no skipped check.
+- The `tmp` path target is built in and on by default, and doesn't run
+  unattended by default. It removes what agents and test runners leave in
+  `/private/tmp` after 1 day: its entries, `/private/tmp/*`, and each Claude
+  Code session folder, `/private/tmp/claude-*/*/*`, since the `claude-<uid>`
+  folder stays fresh while any session runs. It never matches a socket, and it
+  skips an entry that a running process of the current user has as its
+  working folder, which one `lsof -a -d cwd -u <uid>` call lists. When that
+  call fails, balai skips the target and reports a skipped check. macOS
+  deletes these files after 3 days or on restart; the target shortens the
+  wait. `$TMPDIR` stays with macOS, because running apps keep live state
+  there.
 - A command target's `command` and optional `dry_run` are argument lists that
   balai runs without a shell, and `requires` names the program that must be
   on `PATH`. When that program isn't installed, balai skips the target and
@@ -374,7 +385,9 @@ inferred and needs a source before it's built.
   resolving symlinks. This applies to paths from user-defined targets too,
   but not to command targets or the container target: their tools remove
   files wherever they can write, such as `brew autoremove` in
-  `/opt/homebrew`, or inside a VM.
+  `/opt/homebrew`, or inside a VM. One exception: a path target may remove
+  an entry inside `/private/tmp` that the current user owns, but never
+  `/private/tmp` itself. Worktrees get no such exception.
   balai checks a worktree against this rule twice. When it builds the plan,
   it lists a clean landed worktree outside `$HOME` as skipped, which keeps
   exit code 0. Right before each removal, including a review's Delete, it
