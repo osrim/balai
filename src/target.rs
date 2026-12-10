@@ -14,6 +14,7 @@ use anyhow::Result;
 use crate::display::{self, join_and};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
+use crate::run_record::LeftBehind;
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -65,6 +66,8 @@ pub trait Target {
     fn freed(&self) -> Option<Size>;
     /// Whether a step failed, while planning or applying the plan.
     fn has_failed_steps(&self) -> bool;
+    /// What the run record keeps of the target after the questions.
+    fn left_behind(&self) -> LeftBehind;
 }
 
 /// The targets a run plans, and the names of those `--repo` left out: with `limited`, every
@@ -206,6 +209,10 @@ mod tests {
 
         fn has_failed_steps(&self) -> bool {
             false
+        }
+
+        fn left_behind(&self) -> LeftBehind {
+            LeftBehind::default()
         }
     }
 

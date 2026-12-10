@@ -23,6 +23,7 @@ mod question;
 mod removal;
 mod review;
 mod run_log;
+mod run_record;
 mod safety;
 mod schedule;
 mod scope;
@@ -44,6 +45,7 @@ use std::io::{self, IsTerminal, Write};
 use std::mem;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use anyhow::{Context, bail};
 use cli::{CleanArgs, Command};
@@ -55,9 +57,11 @@ use progress::{Phase, Progress};
 use prompt::{Applying, Asked, Interrupted, Left};
 use question::{Field, Pressed};
 use run_log::RunLog;
+use run_record::Record;
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
+use size::Size;
 use target::command::{Cleanup, Deadlines};
 use target::containers::{Containers, Runtime};
 use target::git_tmp::GitTmp;
@@ -203,9 +207,23 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     for target in &run.targets {
         screen.print(&*target.outcome(view))?;
     }
-    screen.print(&FreedTotal(target::run_total(
-        run.targets.iter().map(|target| target.freed()),
-    )))?;
+    let freed = target::run_total(run.targets.iter().map(|target| target.freed()));
+    screen.print(&FreedTotal(freed))?;
+    if !args.unattended {
+        let left_behind = run.targets.iter().map(|target| target.left_behind());
+        Record::interactive(
+            SystemTime::now(),
+            freed.unwrap_or(Size::ZERO),
+            left_behind.collect(),
+        )
+        .write(&home)
+        .with_context(|| {
+            format!(
+                "can't write the run record {}",
+                display::folder(&run_record::path(&home), &home)
+            )
+        })?;
+    }
     Ok(exit_code(!run.has_failed_steps()))
 }
 

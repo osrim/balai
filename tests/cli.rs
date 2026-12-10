@@ -394,6 +394,11 @@ fn a_held_lock_stops_clean_with_a_red_error_and_a_faint_hint() {
             "\x1b[2mhint:\x1b[0m wait for it to finish, then run balai clean again",
         ]
     );
+    assert!(
+        !env.home()
+            .join("Library/Application Support/balai/last-run.toml")
+            .exists()
+    );
 }
 
 #[test]

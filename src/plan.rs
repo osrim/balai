@@ -844,7 +844,7 @@ pub fn write_hint(f: &mut fmt::Formatter<'_>, decision: Decision, hint: &str) ->
 // What skipped checks and failed steps say, in one place.
 
 impl SkippedCheck {
-    fn cause(&self, home: &Path) -> String {
+    pub fn cause(&self, home: &Path) -> String {
         match self {
             Self::PullRequests { cause, .. } => {
                 let cause = match cause {
@@ -957,6 +957,20 @@ impl Failure {
 }
 
 impl Failed<'_> {
+    /// Each failed step on one line, as the run record keeps it.
+    pub fn steps(&self) -> Vec<String> {
+        let first_line = |text: &str| display::lines(text).next().unwrap_or_default().to_owned();
+        let unanswered = self
+            .unanswered
+            .iter()
+            .map(|unanswered| first_line(&unanswered.to_string()));
+        let failures = self.failures.iter().chain(self.then).map(|failure| {
+            let (message, _) = failure.message();
+            format!("{}: {}", self.subject(&failure.step), first_line(&message))
+        });
+        unanswered.chain(failures).collect()
+    }
+
     fn subject(&self, step: &Step) -> String {
         let repository = |repo| display::repository(repo, self.repositories, self.home);
         match step {

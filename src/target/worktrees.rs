@@ -10,11 +10,12 @@ use super::{Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
-use crate::plan::{Failed, FailedSection, Failure, Listing, Plan};
+use crate::plan::{Candidate, Failed, FailedSection, Failure, Listing, Plan};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
 use crate::review;
+use crate::run_record::{Held, LeftBehind};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::term::Decision;
@@ -164,6 +165,40 @@ impl Target for Worktrees<'_> {
 
     fn has_failed_steps(&self) -> bool {
         self.plan.has_failed_steps() || !self.summary.failures.is_empty()
+    }
+
+    fn left_behind(&self) -> LeftBehind {
+        let (plan, summary, home) = (&self.plan, &self.summary, self.home);
+        let repositories = plan.repositories();
+        let failed = Failed {
+            unanswered: &plan.unanswered,
+            default_branches: &plan.default_branches,
+            failures: &plan.failures,
+            then: &summary.failures,
+            repositories: &repositories,
+            home,
+        };
+        let not_removed = |candidates: &mut dyn Iterator<Item = &Candidate>| -> Vec<Held> {
+            candidates
+                .filter(|candidate| !summary.removed_worktrees.contains(&candidate.identity.path))
+                .map(|candidate| Held::path(self.name(), &candidate.identity.path, candidate.size))
+                .collect()
+        };
+        let held = if summary.kept_landed > 0 {
+            not_removed(&mut plan.to_remove.iter())
+        } else {
+            Vec::new()
+        };
+        LeftBehind {
+            failed_steps: failed.steps(),
+            skipped_checks: plan
+                .skipped_checks
+                .iter()
+                .map(|check| check.cause(home))
+                .collect(),
+            reviews: not_removed(&mut plan.reviews.iter().map(|review| &review.candidate)),
+            held,
+        }
     }
 }
 

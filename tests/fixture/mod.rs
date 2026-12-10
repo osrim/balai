@@ -65,6 +65,16 @@ impl Fixture {
         self.root.join("tmp")
     }
 
+    pub fn run_record(&self) -> PathBuf {
+        self.root
+            .join("home/Library/Application Support/balai/last-run.toml")
+    }
+
+    pub fn read_run_record(&self) -> toml::Table {
+        let text = fs::read_to_string(self.run_record()).expect("a run record");
+        toml::from_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"))
+    }
+
     pub fn projects(&self) -> PathBuf {
         self.root.join("projects")
     }

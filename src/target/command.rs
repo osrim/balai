@@ -16,6 +16,7 @@ use crate::display;
 use crate::plan::{self, FailedSection, Failure, Step};
 use crate::progress::{Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
+use crate::run_record::{Held, LeftBehind};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -96,6 +97,12 @@ impl<'a> Cleanup<'a> {
             plan_failures: Vec::new(),
             ran: Ran::default(),
         }
+    }
+
+    /// The skipped check when the target's program isn't on `PATH`.
+    fn not_installed(&self) -> String {
+        let program = display::escaped(&self.target.requires);
+        format!("{}: can't find {program}", self.name)
     }
 
     fn failure(&self, error: anyhow::Error) -> Failure {
@@ -217,6 +224,32 @@ impl Target for Cleanup<'_> {
     fn has_failed_steps(&self) -> bool {
         !self.plan_failures.is_empty() || matches!(self.ran, Ran::Failed(_))
     }
+
+    fn left_behind(&self) -> LeftBehind {
+        let ran_failures = match &self.ran {
+            Ran::Failed(failures) => failures.as_slice(),
+            Ran::NotAsked | Ran::Declined | Ran::Approved | Ran::Succeeded(_) => &[],
+        };
+        let failed_steps = entries::failed(&self.plan_failures, ran_failures, self.home).steps();
+        let skipped_checks = match self.plan {
+            Planned::NotInstalled => vec![self.not_installed()],
+            Planned::Nothing | Planned::Run(_) => Vec::new(),
+        };
+        let held = match self.ran {
+            Ran::Declined => vec![Held::answered_no(
+                &self.name,
+                shown(&self.target.command),
+                Size::UNKNOWN,
+            )],
+            Ran::NotAsked | Ran::Approved | Ran::Succeeded(_) | Ran::Failed(_) => Vec::new(),
+        };
+        LeftBehind {
+            failed_steps,
+            skipped_checks,
+            held,
+            ..LeftBehind::default()
+        }
+    }
 }
 
 /// Whether `program` names an executable file in a folder on `PATH`, or is a path to one.
@@ -319,7 +352,7 @@ impl Render for Listing<'_> {
                 let heading = decision.style(style::HEADING);
                 writeln!(f, "{heading}Skipped checks{heading:#}")?;
                 let program = display::escaped(&cleanup.target.requires);
-                writeln!(f, "  {}: can't find {program}", cleanup.name)?;
+                writeln!(f, "  {}", cleanup.not_installed())?;
                 plan::write_hint(
                     f,
                     decision,
@@ -454,6 +487,14 @@ mod tests {
         applied.unwrap();
         assert_eq!(script.questions, ["Run sh -c 'echo removed'?"]);
         assert_eq!(cleanup.freed(), None);
+        assert_eq!(
+            cleanup.left_behind().held,
+            [Held::answered_no(
+                "tool-clean",
+                "sh -c 'echo removed'",
+                Size::UNKNOWN
+            )]
+        );
     }
 
     #[test]
@@ -502,6 +543,10 @@ mod tests {
         );
         assert!(cleanup.dry_run_work().is_empty());
         assert!(!cleanup.has_failed_steps());
+        assert_eq!(
+            cleanup.left_behind().skipped_checks,
+            ["tool-clean: can't find balai-test-not-installed"]
+        );
     }
 
     #[test]

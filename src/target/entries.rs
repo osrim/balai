@@ -9,6 +9,7 @@ use crate::display::{self, plural};
 use crate::plan::{Failed, FailedSection, Failure, Step};
 use crate::progress::Phase;
 use crate::prompt::{Applying, Prompt};
+use crate::run_record::{Held, LeftBehind};
 use crate::safety::{self, Tmp};
 use crate::screen::Render;
 use crate::size::Size;
@@ -116,7 +117,26 @@ impl Removal {
         (self.removed > 0).then_some(self.freed)
     }
 
-    /// What the run removed and kept, after the questions; empty when it asked nothing.
+    /// The failed steps, the plan's `plan_failures` first, and the `entries` after a no, for
+    /// the run record of `target`.
+    pub fn left_behind<'a>(
+        &self,
+        target: &str,
+        plan_failures: &[Failure],
+        home: &Path,
+        entries: impl Iterator<Item = (&'a Path, Size)>,
+    ) -> LeftBehind {
+        let declined = self.asked && !self.approved;
+        LeftBehind {
+            failed_steps: failed(plan_failures, &self.failures, home).steps(),
+            held: entries
+                .filter(|_| declined)
+                .map(|(path, size)| Held::path(target, path, size))
+                .collect(),
+            ..LeftBehind::default()
+        }
+    }
+
     /// What the run removed and kept, after the questions; with `plan_failures`, the plan's
     /// failed steps lead the Failed section.
     pub fn outcome<'a>(

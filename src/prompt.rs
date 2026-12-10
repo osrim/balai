@@ -415,6 +415,7 @@ mod tests {
     use std::rc::Rc;
 
     use crate::progress::Progress;
+    use crate::run_record::LeftBehind;
     use crate::size::Size;
     use crate::target::View;
     use crate::test_support::{Reply as Replied, answer_then_apply_all};
@@ -508,6 +509,10 @@ mod tests {
 
         fn has_failed_steps(&self) -> bool {
             false
+        }
+
+        fn left_behind(&self) -> LeftBehind {
+            LeftBehind::default()
         }
     }
 

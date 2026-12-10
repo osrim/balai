@@ -20,6 +20,8 @@ pub struct Summary {
     pub asked: bool,
     /// Worktrees removed, landed ones and reviews.
     pub removed: usize,
+    /// The folders of the worktrees removed.
+    pub removed_worktrees: Vec<PathBuf>,
     pub removed_reviews: usize,
     /// Landed worktrees left in place because the landed question wasn't answered yes.
     pub kept_landed: usize,
@@ -238,6 +240,7 @@ impl Summary {
         };
         if removed {
             self.removed += 1;
+            self.removed_worktrees.push(candidate.identity.path.clone());
             self.freed = self.freed + candidate.size;
         }
         if let Some(error) = failure {
