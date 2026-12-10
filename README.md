@@ -318,6 +318,11 @@ the [design](docs/design.md). For cleanup behavior that already works in
 practice, read the [reference script](docs/reference-script.md).
 
 The project pins its tools in `mise.toml`, and CI runs `mise run ci` on macOS.
+
+To try your changes, run `cargo dev` followed by balai's arguments, for example
+`cargo dev clean --dry-run`. It builds and runs the code of the worktree you're
+in, and leaves an installed `balai` untouched.
+
 To cut a release, read [Releasing](docs/releasing.md).
 
 ## License
