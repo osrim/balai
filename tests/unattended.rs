@@ -149,3 +149,124 @@ fn a_dry_run_prints_the_unattended_plan_and_removes_nothing() {
         "{stderr}"
     );
 }
+
+fn run_log(fixture: &Fixture) -> PathBuf {
+    fixture.root.join("home/Library/Logs/balai/balai.log")
+}
+
+/// The header that starts each run's block: `=== <UTC time> unattended run, balai <version>`.
+fn is_header(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("=== ") else {
+        return false;
+    };
+    let (time, rest) = rest.split_at(rest.find(' ').unwrap_or(0));
+    time.len() == "2026-12-10T12:00:03Z".len()
+        && time.ends_with('Z')
+        && rest.starts_with(&format!(
+            " unattended run, balai {}",
+            env!("CARGO_PKG_VERSION")
+        ))
+}
+
+#[test]
+fn logs_the_header_the_plan_the_outcome_and_the_exit_code_without_colour() {
+    let fixture = Fixture::new();
+    landed_and_review(&fixture);
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let log = fs::read_to_string(run_log(&fixture)).expect("the log");
+    let (header, rest) = log.split_once('\n').expect("a header line");
+    assert!(is_header(header), "{log}");
+    assert_eq!(rest, format!("{stdout}exit code 0\n"));
+    assert!(!log.contains('\x1b'), "{log:?}");
+}
+
+#[test]
+fn logs_a_held_lock_as_one_line() {
+    let fixture = Fixture::new();
+    let lock_dir = fixture.root.join("home/Library/Caches/balai");
+    fs::create_dir_all(&lock_dir).expect("lock folder");
+    let lock = File::create(lock_dir.join("run.lock")).expect("lock file");
+    lock.try_lock().expect("hold the lock");
+
+    let output = unattended(&fixture, &[]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let log = fs::read_to_string(run_log(&fixture)).expect("the log");
+    let (header, held) = log
+        .strip_suffix('\n')
+        .and_then(|line| line.split_once(": "))
+        .expect("one line");
+    assert!(is_header(header), "{log}");
+    assert_eq!(
+        held,
+        "another balai run is in progress, so this unattended run removes nothing"
+    );
+}
+
+#[test]
+fn a_dry_run_and_an_interactive_run_log_nothing() {
+    let fixture = Fixture::new();
+    landed_and_review(&fixture);
+
+    for args in [
+        &["clean", "--unattended", "--dry-run"][..],
+        &["clean", "--dry-run"],
+        &["clean"],
+    ] {
+        fixture.command(args).output().expect("balai runs");
+
+        assert!(!run_log(&fixture).exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_log_it_cant_write_is_a_failed_step_and_the_run_continues() {
+    let fixture = Fixture::new();
+    let (landed, _) = landed_and_review(&fixture);
+    let logs = fixture.root.join("home/Library/Logs");
+    fs::create_dir_all(&logs).expect("logs folder");
+    fs::write(logs.join("balai"), "").expect("a file where the folder goes");
+
+    let output = unattended(&fixture, &[]);
+
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(!landed.exists(), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            "\nFailed\n  x can't write the log ~/Library/Logs/balai/balai.log: \
+             File exists (os error 17)\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn keeps_the_last_30_runs() {
+    let fixture = Fixture::new();
+    let log = run_log(&fixture);
+    fs::create_dir_all(log.parent().expect("logs folder")).expect("logs folder");
+    let old_runs: String = (1..=30)
+        .map(|run| format!("=== 2026-01-01T00:00:{run:02}Z unattended run, balai 0.1.0\nrun {run}\nexit code 0\n"))
+        .collect();
+    fs::write(&log, old_runs).expect("30 old runs");
+
+    let output = unattended(&fixture, &[]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let log = fs::read_to_string(log).expect("the log");
+    let headers: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("=== "))
+        .collect();
+    assert_eq!(headers.len(), 30, "{log}");
+    assert!(
+        log.starts_with("=== 2026-01-01T00:00:02Z unattended run, balai 0.1.0\nrun 2\n"),
+        "{log}"
+    );
+    assert!(is_header(headers[29]), "{log}");
+}
