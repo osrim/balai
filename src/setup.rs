@@ -5,7 +5,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use console::measure_text_width;
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
@@ -47,16 +47,16 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     let home = env::home_dir().context("can't find your home folder")?;
     let path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     let shown = display::folder(&path, &home);
-    let (config, text) = if path.exists() {
-        let config = config::read(&path, &home)?;
-        (config, fs::read_to_string(&path)?)
+    let text = read_text(&path)?;
+    let config = if path.exists() {
+        config::read(&path, &home)?
     } else {
         screen.show(&format!(
             "Setup  first run\n\
              No config yet. Answers go to {shown}.\n\
              Setup removes nothing. Each run asks before it removes.\n\n"
         ))?;
-        (config::defaults(&home), String::new())
+        config::defaults(&home)
     };
     let mut document: DocumentMut = text.parse().context("can't edit the config")?;
     let current_schedule = schedule::read(&home)?;
@@ -77,6 +77,11 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         }
         Err(error) => return Err(error),
     };
+    if read_text(&path)? != text {
+        bail!(
+            "{shown} changed while setup was open, so setup saved nothing: run balai setup again"
+        );
+    }
     answers.write_to(&mut document, &config);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
@@ -95,6 +100,14 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     };
     terminal.screen.show(&format!("{dry_run}\n"))?;
     Ok(SUCCEEDED)
+}
+
+/// The config's text, empty when there is no config yet.
+fn read_text(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        text => text.with_context(|| format!("can't read {}", path.display())),
+    }
 }
 
 struct Answers {
@@ -240,8 +253,9 @@ fn ask_scan_folders(
     loop {
         if rows.is_empty() {
             match ask_folder(terminal, home)? {
-                Some(typed) => rows.push(typed),
-                None => break,
+                Folder::Typed(typed) => rows.push(typed),
+                Folder::Empty => break,
+                Folder::Closed => return Err(Left.into()),
             }
         }
         let checklist = Checklist::new(folder_lines(&rows, home)).with_action(ANOTHER_FOLDER);
@@ -252,7 +266,7 @@ fn ask_scan_folders(
         if checked.action.is_none() {
             break;
         }
-        if let Some(typed) = ask_folder(terminal, home)? {
+        if let Folder::Typed(typed) = ask_folder(terminal, home)? {
             match rows
                 .iter_mut()
                 .find(|row| same_folder(&row.path, &typed.path))
@@ -300,19 +314,26 @@ fn ask_fetch(terminal: &mut Terminal, config: &Config) -> Result<bool> {
     terminal.ask(FETCH_QUESTION, Leaving(fetch))
 }
 
-/// A folder the person types, asked again until it follows the rules for scan folders, or
-/// `None` when they close the field or leave it empty.
-fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Option<Row>> {
+enum Folder {
+    Typed(Row),
+    /// The person pressed Enter on an empty field.
+    Empty,
+    /// The person pressed Esc.
+    Closed,
+}
+
+/// A folder the person types, asked again until it follows the rules for scan folders.
+fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Folder> {
     loop {
         let Some(typed) = terminal.ask(FOLDER_FIELD, Typed::default())? else {
-            return Ok(None);
+            return Ok(Folder::Closed);
         };
         let typed = typed.trim();
         if typed.is_empty() {
-            return Ok(None);
+            return Ok(Folder::Empty);
         }
         if let Some(path) = config::scan_folder(Path::new(typed), home) {
-            return Ok(Some(Row {
+            return Ok(Folder::Typed(Row {
                 path,
                 written: typed.to_owned(),
                 repositories: None,
@@ -476,6 +497,7 @@ impl Answers {
             .and_then(Item::as_value_mut)
         {
             None => document["scan_folders"] = Item::Value(folders),
+            // shortcut: a changed list loses the comments inside it.
             Some(old) if written_scan_folders_in(old) != self.scan_folders => {
                 let decor = old.decor().clone();
                 *old = folders;
@@ -488,12 +510,29 @@ impl Answers {
         };
         for ((name, runs), (_, was)) in unattended.targets.iter().zip(unattended_targets(config)) {
             if *runs != was {
-                target_table(document, name).insert("unattended", value(*runs));
+                set(target_table(document, name), "unattended", *runs);
             }
         }
         if unattended.fetch != config.targets.worktrees.unattended_fetch {
-            target_table(document, config::WORKTREES)
-                .insert("unattended_fetch", value(unattended.fetch));
+            set(
+                target_table(document, config::WORKTREES),
+                "unattended_fetch",
+                unattended.fetch,
+            );
+        }
+    }
+}
+
+/// Sets `key` to `answer`, keeping the comment on its line.
+fn set(table: &mut dyn toml_edit::TableLike, key: &str, answer: bool) {
+    match table.get_mut(key).and_then(Item::as_value_mut) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = answer.into();
+            *old.decor_mut() = decor;
+        }
+        None => {
+            table.insert(key, value(answer));
         }
     }
 }
@@ -570,6 +609,16 @@ mod tests {
         assert_eq!(
             written(text, &["/srv/work", "~/new"], &ALL_ON, false),
             "scan_folders = [\"/srv/work\", \"~/new\"] # folders\n"
+        );
+    }
+
+    #[test]
+    fn a_changed_answer_keeps_the_comment_on_its_line() {
+        let text = "scan_folders = []\n\n[targets.containers]\nunattended = false # on purpose\n";
+
+        assert_eq!(
+            written(text, &[], &[true; 7], false),
+            "scan_folders = []\n\n[targets.containers]\nunattended = true # on purpose\n"
         );
     }
 

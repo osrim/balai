@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+use crate::worktrees;
 
 /// How many levels below the home folder the scan looks for repositories.
 const LEVELS: usize = 3;
@@ -24,19 +26,22 @@ pub struct Scan {
 }
 
 /// Finds the folders under `home` that hold repositories, until `deadline`.
-// shortcut: the deadline is checked between folders, so one folder that never answers a read,
-// such as a hung network mount, holds the scan past it.
+// shortcut: the deadline is checked between reads, so one read that never answers, such as on a
+// hung network mount, holds the scan past it.
 pub fn scan(home: &Path, deadline: Instant) -> Scan {
     let mut found = Vec::new();
     let mut folders = VecDeque::from([(home.to_path_buf(), 0)]);
     let mut stopped_early = false;
     while let Some((folder, level)) = folders.pop_front() {
-        if Instant::now() >= deadline {
-            stopped_early = true;
-            break;
-        }
         let mut repositories = 0;
-        for subfolder in subfolders(&folder, level == 0) {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if Instant::now() >= deadline {
+                stopped_early = true;
+                break;
+            }
+            let Some(subfolder) = subfolder(&entry, level == 0) else {
+                continue;
+            };
             match Kind::of(&subfolder) {
                 Kind::Repository => repositories += 1,
                 Kind::LinkedWorktree => {}
@@ -50,6 +55,9 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
                 repositories,
             });
         }
+        if stopped_early {
+            break;
+        }
     }
     found.sort_by(|a, b| a.folder.cmp(&b.folder));
     Scan {
@@ -61,7 +69,7 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
 enum Kind {
     /// A main checkout or a bare repository.
     Repository,
-    /// A folder whose `.git` is a file, such as a linked worktree.
+    /// A linked worktree, or a folder whose `.git` file names no git folder.
     LinkedWorktree,
     Folder,
 }
@@ -70,11 +78,19 @@ impl Kind {
     fn of(folder: &Path) -> Self {
         match fs::symlink_metadata(folder.join(".git")) {
             Ok(git) if git.is_dir() => Self::Repository,
-            Ok(_) => Self::LinkedWorktree,
+            Ok(_) => match worktrees::gitfile_path(folder) {
+                Some(git_dir) if is_main_git_dir(&git_dir) => Self::Repository,
+                _ => Self::LinkedWorktree,
+            },
             Err(_) if is_bare_repository(folder) => Self::Repository,
             Err(_) => Self::Folder,
         }
     }
+}
+
+/// A git folder of its own, as `git init --separate-git-dir` makes; a linked worktree's has `commondir`.
+fn is_main_git_dir(git_dir: &Path) -> bool {
+    is_bare_repository(git_dir) && !git_dir.join("commondir").exists()
 }
 
 /// What git itself checks for a git folder: `HEAD`, `objects` and `refs`.
@@ -82,21 +98,14 @@ fn is_bare_repository(folder: &Path) -> bool {
     folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
 }
 
-/// The folders in `folder`, without hidden ones or symlinks.
-fn subfolders(folder: &Path, in_home: bool) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            !name.starts_with('.') && !(in_home && LEFT_OUT.contains(&name.as_ref()))
-        })
-        .map(|entry| entry.path())
-        .collect()
+/// The entry's path when it is a folder the scan reads: not hidden, not a symlink.
+fn subfolder(entry: &DirEntry, in_home: bool) -> Option<PathBuf> {
+    let name = entry.file_name();
+    let name = name.to_string_lossy();
+    let read = entry.file_type().is_ok_and(|kind| kind.is_dir())
+        && !name.starts_with('.')
+        && !(in_home && LEFT_OUT.contains(&name.as_ref()));
+    read.then(|| entry.path())
 }
 
 #[cfg(test)]
@@ -173,6 +182,40 @@ mod tests {
     }
 
     #[test]
+    fn a_main_checkout_with_a_separate_git_folder_counts_and_its_linked_worktree_does_not() {
+        let home = Home::new();
+        let app = home.path("code/app");
+        fs::create_dir_all(home.path("code")).unwrap();
+        fs::create_dir_all(home.path(".git-dirs")).unwrap();
+        git(
+            &home.path("code"),
+            &[
+                "init",
+                "-q",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                home.path(".git-dirs/app.git").to_str().unwrap(),
+                app.to_str().unwrap(),
+            ],
+        );
+        commit(&app, "app.txt", "app");
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                home.path("wt/feature").to_str().unwrap(),
+            ],
+        );
+
+        let scan = home.scan();
+
+        assert_eq!(scan.found, home.found(&[("code", 1)]));
+    }
+
+    #[test]
     fn the_scan_finds_repositories_up_to_three_levels_below_the_home_folder() {
         let home = Home::new();
         home.repo("top");
@@ -212,6 +255,16 @@ mod tests {
         let scan = scan(&home.path(""), Instant::now());
 
         assert_eq!(scan.found, []);
+        assert!(scan.stopped_early);
+    }
+
+    #[test]
+    fn a_passed_deadline_stops_the_scan_in_a_folder_of_files() {
+        let home = Home::new();
+        fs::write(home.path("notes.txt"), "notes").unwrap();
+
+        let scan = scan(&home.path(""), Instant::now());
+
         assert!(scan.stopped_early);
     }
 }

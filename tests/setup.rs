@@ -349,7 +349,7 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
 }
 
 #[test]
-fn with_no_folder_to_suggest_setup_asks_for_one_and_escape_goes_on_with_none() {
+fn with_no_folder_to_suggest_setup_asks_for_one_and_escape_leaves_with_nothing_saved() {
     let fixture = first_run();
     let pty = Pty::open();
     let command = setup_on(&fixture, &pty);
@@ -357,6 +357,23 @@ fn with_no_folder_to_suggest_setup_asks_for_one_and_escape_goes_on_with_none() {
 
     session.wait_for_question(FOLDER_FIELD);
     session.send(ESCAPE);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(screen.ends_with("Nothing saved."), "{screen}");
+    assert!(!config_path(&fixture).exists());
+}
+
+#[test]
+fn with_no_folder_to_suggest_an_empty_folder_goes_on_with_none() {
+    let fixture = first_run();
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDER_FIELD);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
@@ -713,4 +730,43 @@ fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads
         launchctl_calls(&fixture),
         format!("bootout gui/<uid>/io.github.osrim.balai\n{bootstrap}{bootstrap}")
     );
+}
+
+#[test]
+fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
+    let fixture = Fixture::new();
+    fixture.write_config("scan_folders = []\n\n[targets.worktrees]\nidle_days = 7\n");
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDER_FIELD);
+    let edited = "scan_folders = []\n\n[targets.worktrees]\nidle_days = 14\n";
+    fixture.write_config(edited);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("w");
+    session.send(ENTER);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        ended.output.contains(
+            "~/.config/balai/config.toml changed while setup was open, so setup saved nothing: \
+             run balai setup again"
+        ),
+        "{:?}",
+        ended.output
+    );
+    assert_eq!(
+        fs::read_to_string(config_path(&fixture)).expect("the config"),
+        edited
+    );
+    assert!(!launch_agent(&fixture).exists());
+    assert_eq!(launchctl_calls(&fixture), "");
 }

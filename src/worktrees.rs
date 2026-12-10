@@ -851,8 +851,15 @@ pub fn git_dir(worktree: &Path) -> Result<PathBuf> {
     )?))
 }
 
-/// The git folder a `.git` file names, read as git reads it, or `None` when git could resolve it differently.
+/// The git folder a linked worktree's `.git` file names, or `None` when git could resolve it differently.
 fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
+    let git_dir = gitfile_path(worktree)?;
+    let is_linked_git_dir = git_dir.join("HEAD").is_file() && git_dir.join("commondir").is_file();
+    is_linked_git_dir.then_some(git_dir)
+}
+
+/// The folder a `.git` file names, read as git reads it.
+pub fn gitfile_path(worktree: &Path) -> Option<PathBuf> {
     let gitfile = worktree.join(".git");
     if !fs::symlink_metadata(&gitfile).ok()?.is_file() {
         return None;
@@ -867,9 +874,7 @@ fn gitfile_target(worktree: &Path) -> Option<PathBuf> {
     if target.is_empty() || target.iter().any(|byte| matches!(byte, 0 | b'\n' | b'\r')) {
         return None;
     }
-    let git_dir = worktree.join(OsStr::from_bytes(target));
-    let is_linked_git_dir = git_dir.join("HEAD").is_file() && git_dir.join("commondir").is_file();
-    is_linked_git_dir.then_some(git_dir)
+    Some(worktree.join(OsStr::from_bytes(target)))
 }
 
 /// Only a git folder read from the `.git` file may end the check before git lists the files.
