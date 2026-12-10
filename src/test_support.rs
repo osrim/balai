@@ -463,7 +463,7 @@ impl Fixture {
             &scan_folders,
             SystemTime::now() + Duration::from_secs(60),
             &self.home,
-            deadline,
+            Some(deadline),
             github,
             progress,
         )

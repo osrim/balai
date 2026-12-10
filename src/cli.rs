@@ -74,6 +74,13 @@ older than 24 hours.
 main checkout, as the plan prints it, or a path to it. Repeat the flag to
 name more than one.
 
+--unattended runs without a terminal and asks nothing, for a scheduler. It
+removes what meets the rules, keeps every review, and doesn't fetch, so the
+landed check uses the default branch as last fetched. It runs only the
+targets whose [targets.<name>] table sets unattended = true, the default for
+the built-in targets except containers. When another run holds the lock, it
+says so and exits with 0.
+
 {heading}Review choices:{heading:#}
   Keep it                      Leave it as it is
   Keep it and the N after it   Keep it and the rest without asking
@@ -83,9 +90,10 @@ name more than one.
   Delete the worktree...       Ask again, then delete only the worktree
 
 {heading}Examples:{heading:#}
-  balai clean --dry-run        See the plan, remove nothing
-  balai clean                  Remove landed worktrees, review the rest
-  balai clean --repo webapp    The same, for one repository
+  balai clean --dry-run               See the plan, remove nothing
+  balai clean                         Remove landed worktrees, review the rest
+  balai clean --repo webapp           The same, for one repository
+  balai clean --unattended --dry-run  See what an unattended run would do
 
 {heading}Exit status:{heading:#}
   0    Done, or nothing to do
@@ -108,6 +116,10 @@ pub struct CleanArgs {
     /// Look only at this repository, by folder name or path.
     #[arg(long = "repo", value_name = "REPO")]
     pub repos: Vec<OsString>,
+
+    /// Ask nothing, keep every review, and don't fetch.
+    #[arg(long)]
+    pub unattended: bool,
 }
 
 /// Parses the arguments; help takes stdout's colour decision, a usage error stderr's.
@@ -189,6 +201,36 @@ mod tests {
                 "{heading}: {styled:?}"
             );
         }
+    }
+
+    #[test]
+    fn clean_help_explains_unattended_runs_and_the_unattended_key() {
+        let (plain, _) = screen(&["balai", "clean", "--help"]);
+        let prose = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        for text in [
+            "--unattended runs without a terminal and asks nothing",
+            "keeps every review, and doesn't fetch",
+            "unattended = true",
+            "except containers",
+            "balai clean --unattended --dry-run",
+        ] {
+            assert!(prose.contains(text), "{text}: {plain}");
+        }
+    }
+
+    #[test]
+    fn unattended_is_long_only() {
+        let args = clean_args(&["balai", "clean", "--unattended"]);
+
+        assert!(args.unattended);
+        let command = Cli::command();
+        let clean = command.find_subcommand("clean").expect("clean");
+        let unattended = clean
+            .get_arguments()
+            .find(|arg| arg.get_long() == Some("unattended"))
+            .expect("--unattended");
+        assert_eq!(unattended.get_short(), None);
     }
 
     #[test]

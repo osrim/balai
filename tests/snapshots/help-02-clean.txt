@@ -12,6 +12,9 @@ Options:
       --repo <REPO>
           Look only at this repository, by folder name or path
 
+      --unattended
+          Ask nothing, keep every review, and don't fetch
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -33,6 +36,13 @@ older than 24 hours.
 main checkout, as the plan prints it, or a path to it. Repeat the flag to
 name more than one.
 
+--unattended runs without a terminal and asks nothing, for a scheduler. It
+removes what meets the rules, keeps every review, and doesn't fetch, so the
+landed check uses the default branch as last fetched. It runs only the
+targets whose [targets.<name>] table sets unattended = true, the default for
+the built-in targets except containers. When another run holds the lock, it
+says so and exits with 0.
+
 Review choices:
   Keep it                      Leave it as it is
   Keep it and the N after it   Keep it and the rest without asking
@@ -42,9 +52,10 @@ Review choices:
   Delete the worktree...       Ask again, then delete only the worktree
 
 Examples:
-  balai clean --dry-run        See the plan, remove nothing
-  balai clean                  Remove landed worktrees, review the rest
-  balai clean --repo webapp    The same, for one repository
+  balai clean --dry-run               See the plan, remove nothing
+  balai clean                         Remove landed worktrees, review the rest
+  balai clean --repo webapp           The same, for one repository
+  balai clean --unattended --dry-run  See what an unattended run would do
 
 Exit status:
   0    Done, or nothing to do

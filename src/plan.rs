@@ -513,7 +513,8 @@ impl Plan {
     }
 
     /// What `balai clean` would do with this plan, as clauses; empty when it would do nothing.
-    pub fn dry_run_work(&self) -> Vec<String> {
+    /// Without `asks_reviews`, as for an unattended run, the reviews add no clause.
+    pub fn dry_run_work(&self, asks_reviews: bool) -> Vec<String> {
         let mut parts = Vec::new();
         if !self.to_remove.is_empty() {
             parts.push(format!(
@@ -524,6 +525,7 @@ impl Plan {
         parts.extend(self.prune_clause());
         match self.reviews.len() {
             0 => {}
+            _ if !asks_reviews => {}
             n if self.to_remove.is_empty() => {
                 parts.push(format!("review {}", count(n, "worktree")))
             }
@@ -561,6 +563,8 @@ pub struct DryRunFooter<'a> {
     pub work: &'a [String],
     /// The `--repo` values, which the command it suggests repeats.
     pub repos: &'a [OsString],
+    /// Suggests `--unattended` too.
+    pub unattended: bool,
     pub verbose: bool,
     pub width: usize,
 }
@@ -1262,6 +1266,9 @@ impl Render for DryRunFooter<'_> {
         let command_style = decision.style(style::COMMAND);
         let muted = decision.style(style::MUTED);
         let mut command = String::from("balai clean");
+        if self.unattended {
+            command.push_str(" --unattended");
+        }
         for repo in self.repos {
             let value = display::shell_word(&repo.to_string_lossy());
             command.push_str(&format!(" --repo {}", display::escaped(&value)));
@@ -1546,8 +1553,9 @@ correct access rights\nand the repository exists."
 
     fn footer(plan: &Plan) -> String {
         let footer = DryRunFooter {
-            work: &plan.dry_run_work(),
+            work: &plan.dry_run_work(true),
             repos: &[],
+            unattended: false,
             verbose: false,
             width: 80,
         };
@@ -2757,8 +2765,9 @@ none idle for 1 day.\n"
         let repos = [OsString::from("my app"), OsString::from("infra")];
         let footer = |width| {
             let footer = DryRunFooter {
-                work: &plan.dry_run_work(),
+                work: &plan.dry_run_work(true),
                 repos: &repos,
+                unattended: false,
                 verbose: false,
                 width,
             };

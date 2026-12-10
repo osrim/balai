@@ -105,6 +105,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         config_path: &config_path,
         repos: &args.repos,
         home: &home,
+        unattended: args.unattended,
     };
     if args.dry_run {
         let run = match planner.plan(env, screen) {
@@ -120,13 +121,23 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         screen.show(&DryRunFooter {
             work: &work,
             repos: &args.repos,
+            unattended: args.unattended,
             verbose: view.verbose,
             width: view.width,
         })?;
         return Ok(exit_code(!run.has_failed_steps()));
     }
-    require_terminal(io::stdin().is_terminal() && io::stderr().is_terminal(), env)?;
-    let _lock = lock::acquire(&home)?;
+    if !args.unattended {
+        require_terminal(io::stdin().is_terminal() && io::stderr().is_terminal(), env)?;
+    }
+    let Some(_lock) = lock::acquire(&home)? else {
+        if args.unattended {
+            let held = format!("{}, so this unattended run removes nothing\n", lock::HELD);
+            screen.show(&held)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        bail!(lock::held());
+    };
     let mut run = match planner.plan(env, screen) {
         Ok(run) => run,
         Err(no_match) => return wrong_repos(no_match, screen),
@@ -134,7 +145,12 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     run.print_plan(view, screen)?;
     let mut stopped = false;
     for target in &mut run.targets {
-        let applied = target.apply(&mut Terminal { screen, env }, &mut prompt::System);
+        let mut terminal = Terminal {
+            screen,
+            env,
+            unattended: args.unattended,
+        };
+        let applied = target.apply(&mut terminal, &mut prompt::System);
         if matches!(&applied, Err(error) if error.is::<Interrupted>()) {
             stopped = true;
             break;
@@ -184,6 +200,7 @@ struct Planner<'a> {
     config_path: &'a Path,
     repos: &'a [OsString],
     home: &'a Path,
+    unattended: bool,
 }
 
 /// The targets one run plans, in the order it asks about them.
@@ -194,9 +211,16 @@ struct Run<'a> {
 }
 
 impl<'a> Planner<'a> {
-    /// Plans every target the config turns on, with the live line on screen, which the first
-    /// write after it clears.
+    /// Whether a target the config turns on runs in this run: an unattended run runs only the
+    /// targets set to run unattended.
+    fn runs(&self, runs_unattended: bool) -> bool {
+        !self.unattended || runs_unattended
+    }
+
+    /// Plans every target that runs, with the live line on screen, which the first write after
+    /// it clears.
     fn plan(&self, env: &term::Env, screen: &mut Screen) -> Result<Run<'a>, NoMatch> {
+        let targets = &self.config.targets;
         let scan_folders = self
             .config
             .scan_folders
@@ -206,31 +230,44 @@ impl<'a> Planner<'a> {
         screen.start_progress(env, Phase::Discovery { scan_folders });
         let discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
         let repositories = discovery.repositories.clone();
-        let mut targets: Vec<Box<dyn Target + 'a>> = vec![Box::new(
-            target::worktrees::Worktrees::new(self.config, self.config_path, self.home, discovery),
-        )];
-        if self.config.targets.worktrunk_trash {
-            targets.push(Box::new(WorktrunkTrash::new(repositories, self.home)));
+        let mut planned: Vec<Box<dyn Target + 'a>> = Vec::new();
+        if self.runs(targets.worktrees.unattended) {
+            planned.push(Box::new(target::worktrees::Worktrees::new(
+                self.config,
+                self.config_path,
+                self.home,
+                discovery,
+                self.unattended,
+            )));
         }
-        for path_target in &self.config.targets.paths {
-            targets.push(Box::new(Paths::new(path_target, self.home)));
+        let worktrunk_trash = &targets.worktrunk_trash;
+        if worktrunk_trash.enabled && self.runs(worktrunk_trash.unattended) {
+            planned.push(Box::new(WorktrunkTrash::new(repositories, self.home)));
+        }
+        for path_target in &targets.paths {
+            if self.runs(path_target.unattended) {
+                planned.push(Box::new(Paths::new(path_target, self.home)));
+            }
         }
         let deadlines = Deadlines {
             dry_run: detached::deadline(),
             command: COMMAND_DEADLINES * detached::deadline(),
         };
-        for command_target in &self.config.targets.commands {
-            targets.push(Box::new(Cleanup::new(command_target, self.home, deadlines)));
+        for command_target in &targets.commands {
+            if self.runs(command_target.unattended) {
+                planned.push(Box::new(Cleanup::new(command_target, self.home, deadlines)));
+            }
         }
-        if self.config.targets.containers {
-            targets.push(Box::new(Containers::new(
+        let containers = &targets.containers;
+        if containers.enabled && self.runs(containers.unattended) {
+            planned.push(Box::new(Containers::new(
                 Runtime::all(),
                 self.home,
                 deadlines,
             )));
         }
         let (mut targets, left_out) =
-            target::limit_to_repositories(targets, !self.repos.is_empty());
+            target::limit_to_repositories(planned, !self.repos.is_empty());
         for target in &mut targets {
             target.plan(screen.progress());
         }
@@ -274,6 +311,8 @@ fn exit_code(succeeded: bool) -> ExitCode {
 struct Terminal<'a> {
     screen: &'a mut Screen,
     env: &'a term::Env,
+    /// Answers yes to each target's question and keeps each review, reading no key.
+    unattended: bool,
 }
 
 impl Prompt for Terminal<'_> {
@@ -304,10 +343,16 @@ impl Prompt for Terminal<'_> {
     }
 
     fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
+        if self.unattended {
+            return Ok(true);
+        }
         self.ask(question, YesNo::default())
     }
 
     fn choose(&mut self, question: &str, choices: &[Choice]) -> anyhow::Result<Choice> {
+        if self.unattended {
+            return Ok(Choice::Keep);
+        }
         self.ask(question, List::new(choices))
     }
 }
