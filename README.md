@@ -132,7 +132,7 @@ The full config, with the default values:
 ```toml
 roots = ["~/projects"]
 
-[worktrees]
+[targets.worktrees]
 idle_days = 3
 
 [targets.worktrunk-trash]
@@ -164,7 +164,7 @@ dry_run = ["mise", "ls", "--prunable"]
 - `roots` (required): the folders that hold your projects. balai looks for
   git repositories one level below each root. Each root starts with `/` or
   `~/`.
-- `worktrees.idle_days` (default `3`): balai looks only at worktrees whose
+- `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees whose
   files and git state haven't changed for this many days.
 - `targets.worktrunk-trash.enabled` (default `true`): set it to `false` to
   leave the Worktrunk trash in place.

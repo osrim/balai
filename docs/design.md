@@ -143,8 +143,9 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
   skips pruning.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
-  `[targets.worktrunk-trash]`. The Worktrunk trash, git temporary files and
-  container tables take only `enabled`. A user's table for a built-in target overrides
+  `[targets.worktrunk-trash]`. The worktrees table takes only `idle_days`. The
+  Worktrunk trash, git temporary files and container tables take only
+  `enabled`. A user's table for a built-in target overrides
   only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
   command targets add `command`, `requires` and `dry_run`. A table with any
   other name adds a target. balai stops with a config error that names the

@@ -3,5 +3,5 @@ hint: create it with the folders that hold your projects, for example:
 
     roots = ["~/projects"]
 
-    [worktrees]
+    [targets.worktrees]
     idle_days = 3

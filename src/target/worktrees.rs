@@ -42,7 +42,7 @@ impl<'a> Worktrees<'a> {
     ) -> Self {
         Self {
             roots: &config.roots,
-            idle_days: config.worktrees.idle_days,
+            idle_days: config.targets.worktrees.idle_days,
             config_path,
             home,
             discovery,

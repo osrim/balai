@@ -672,7 +672,7 @@ fn says_what_it_looked_at_when_no_worktree_is_idle() {
     let other = fixture.root.join("home/code");
     init_repo(&other.join("tool"));
     fixture.write_config(&format!(
-        "roots = [{:?}, {other:?}]\n\n[worktrees]\nidle_days = 1\n",
+        "roots = [{:?}, {other:?}]\n\n[targets.worktrees]\nidle_days = 1\n",
         fixture.projects()
     ));
 
