@@ -9,7 +9,7 @@ and the open decisions that need options before code.
 script balai replaces.
 
 Pin tools in `mise.toml`, and define the checks as the `ci` task there. CI runs
-`mise run ci`.
+`mise run ci` on macOS.
 
 ## Writing
 
