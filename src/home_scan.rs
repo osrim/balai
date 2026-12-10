@@ -3,7 +3,7 @@ use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::worktrees;
+use crate::{glob, worktrees};
 
 /// How many levels below the home folder the scan looks for repositories.
 const LEVELS: usize = 3;
@@ -63,6 +63,26 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
     Scan {
         found,
         stopped_early,
+    }
+}
+
+/// The folders `never_suggest` leaves out, with symlinks resolved.
+pub struct LeftOut(Vec<PathBuf>);
+
+impl LeftOut {
+    pub fn new(patterns: &[PathBuf]) -> Self {
+        let matches = patterns
+            .iter()
+            .flat_map(|pattern| glob::expand(pattern).matches)
+            .filter_map(|matched| fs::canonicalize(matched).ok())
+            .collect();
+        Self(matches)
+    }
+
+    /// Whether a pattern matches `folder` or a folder it sits inside, as in a `.gitignore`.
+    pub fn contains(&self, folder: &Path) -> bool {
+        let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        self.0.iter().any(|matched| folder.starts_with(matched))
     }
 }
 
@@ -245,6 +265,51 @@ mod tests {
         let scan = home.scan();
 
         assert_eq!(scan.found, home.found(&[("code", 1)]));
+    }
+
+    fn left_out(home: &Home, patterns: &[&str]) -> LeftOut {
+        let patterns: Vec<PathBuf> = patterns.iter().map(|pattern| home.path(pattern)).collect();
+        LeftOut::new(&patterns)
+    }
+
+    #[test]
+    fn never_suggest_leaves_out_the_folders_it_matches_and_every_folder_inside_one() {
+        let home = Home::new();
+        for folder in ["archive/old/app", "archived", "code"] {
+            fs::create_dir_all(home.path(folder)).unwrap();
+        }
+
+        let left_out = left_out(&home, &["archive"]);
+
+        assert!(left_out.contains(&home.path("archive")));
+        assert!(left_out.contains(&home.path("archive/old/app")));
+        assert!(!left_out.contains(&home.path("archived")));
+        assert!(!left_out.contains(&home.path("code")));
+    }
+
+    #[test]
+    fn a_star_leaves_out_the_folders_below_but_not_the_folder_itself() {
+        let home = Home::new();
+        for folder in ["scratch/a/deep", "scratch/b"] {
+            fs::create_dir_all(home.path(folder)).unwrap();
+        }
+
+        let left_out = left_out(&home, &["scratch/*"]);
+
+        assert!(!left_out.contains(&home.path("scratch")));
+        assert!(left_out.contains(&home.path("scratch/a")));
+        assert!(left_out.contains(&home.path("scratch/a/deep")));
+        assert!(left_out.contains(&home.path("scratch/b")));
+    }
+
+    #[test]
+    fn symlinks_are_resolved_before_comparing() {
+        let home = Home::new();
+        fs::create_dir_all(home.path("real/archive/app")).unwrap();
+        std::os::unix::fs::symlink(home.path("real"), home.path("link")).unwrap();
+
+        assert!(left_out(&home, &["real/archive"]).contains(&home.path("link/archive/app")));
+        assert!(left_out(&home, &["link/archive"]).contains(&home.path("real/archive/app")));
     }
 
     #[test]

@@ -18,6 +18,8 @@ const CREATE_HINT: &str = "run balai setup to choose the folders that hold your 
 #[derive(Debug, PartialEq)]
 pub struct Config {
     pub scan_folders: Vec<PathBuf>,
+    /// Patterns of the folders setup never suggests, absolute, with `~` expanded.
+    pub never_suggest: Vec<PathBuf>,
     pub targets: Targets,
 }
 
@@ -26,6 +28,8 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 struct File {
     scan_folders: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    never_suggest: Vec<PathBuf>,
     #[serde(default)]
     targets: TargetTables,
 }
@@ -282,11 +286,29 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
             Ok(expanded)
         })
         .collect::<Result<_>>()?;
+    let never_suggest = file
+        .never_suggest
+        .into_iter()
+        .map(|written| {
+            let expanded = expand_tilde(&written, home);
+            if !expanded.is_absolute() {
+                bail!(Hinted::new(
+                    format!(
+                        "a never_suggest entry in {shown} is not absolute:\n{}",
+                        written.display()
+                    ),
+                    "start it with / or ~/",
+                ));
+            }
+            Ok(expanded)
+        })
+        .collect::<Result<_>>()?;
     let targets = targets(file.targets, home).map_err(|(problem, hint)| {
         Hinted::new(format!("invalid config at {shown}\n{problem}"), hint)
     })?;
     Ok(Config {
         scan_folders,
+        never_suggest,
         targets,
     })
 }
@@ -301,6 +323,7 @@ pub fn scan_folder(written: &Path, home: &Path) -> Option<PathBuf> {
 pub fn defaults(home: &Path) -> Config {
     Config {
         scan_folders: Vec::new(),
+        never_suggest: Vec::new(),
         targets: targets(TargetTables::default(), home).expect("the built-in targets are valid"),
     }
 }
@@ -614,6 +637,56 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn read_takes_never_suggest_patterns_with_tilde_expanded() {
+        let (_dir, path) = write_config(
+            "scan_folders = []\nnever_suggest = [\"~/scratch/*\", \"/srv/archive\"]\n",
+        );
+
+        let config = read(&path, Path::new(HOME)).unwrap();
+
+        assert_eq!(
+            config.never_suggest,
+            [
+                PathBuf::from("/Users/someone/scratch/*"),
+                PathBuf::from("/srv/archive"),
+            ]
+        );
+    }
+
+    #[test]
+    fn never_suggest_defaults_to_empty() {
+        let (_dir, path) = write_config("scan_folders = []\n");
+
+        assert!(
+            read(&path, Path::new(HOME))
+                .unwrap()
+                .never_suggest
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_relative_never_suggest_entry_renders_as_screen_28() {
+        let (home, path) = config_in_home(Some(
+            "scan_folders = []\nnever_suggest = [\"~/archive\", \"scratch/*\"]\n",
+        ));
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_error_screen("error-28-relative-never-suggest.txt", &error);
+    }
+
+    #[test]
+    fn a_never_suggest_that_is_not_a_list_of_strings_names_the_key() {
+        let (_dir, path) = write_config("scan_folders = []\nnever_suggest = \"~/scratch\"\n");
+
+        let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
+
+        assert!(error.contains("line 2"), "{error}");
+        assert!(error.contains("never_suggest"), "{error}");
     }
 
     /// A home folder holding `text` as its config, and the config's path.

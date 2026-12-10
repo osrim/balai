@@ -1,0 +1,3 @@
+error: a never_suggest entry in ~/.config/balai/config.toml is not absolute:
+  scratch/*
+hint: start it with / or ~/

@@ -385,6 +385,47 @@ fn with_no_folder_to_suggest_an_empty_folder_goes_on_with_none() {
     );
 }
 
+#[test]
+fn the_home_scan_never_suggests_a_folder_never_suggest_leaves_out() {
+    let fixture = Fixture::new();
+    let home = fixture.root.join("home");
+    for repo in [
+        "code/app",
+        "scratch/kept",
+        "scratch/tmp/app",
+        "archive/app",
+        "archive/old/app",
+    ] {
+        init_repo(&home.join(repo));
+    }
+    fixture.write_config("scan_folders = []\nnever_suggest = [\"~/scratch/*\", \"~/archive\"]\n");
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert!(
+        ended.output.contains("~/code     1 repo"),
+        "{:?}",
+        ended.output
+    );
+    assert!(
+        ended.output.contains("~/scratch  1 repo"),
+        "{:?}",
+        ended.output
+    );
+    assert!(
+        !ended.output.contains("~/scratch/tmp"),
+        "{:?}",
+        ended.output
+    );
+    assert!(!ended.output.contains("~/archive"), "{:?}", ended.output);
+}
+
 /// The screen when setup reaches the fetch question with `ssh_auth_sock` in its environment.
 fn fetch_step_with(ssh_auth_sock: &str) -> String {
     let fixture = Fixture::new();

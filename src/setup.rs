@@ -364,7 +364,8 @@ fn is_launchds(socket: &Path) -> bool {
         && parts.next().is_none()
 }
 
-/// The scan folders in the config, checked, then the folders the scan of the home folder found.
+/// The scan folders in the config, checked, then the folders the scan of the home folder found
+/// that `never_suggest` doesn't leave out.
 fn scan_folder_rows(
     terminal: &mut Terminal,
     config: &Config,
@@ -391,10 +392,12 @@ fn scan_folder_rows(
             SCAN_TIME.as_secs()
         ))?;
     }
+    let left_out = home_scan::LeftOut::new(&config.never_suggest);
     for found in scan.found {
         let same = |row: &&mut Row| same_folder(&row.path, &found.folder);
         match rows.iter_mut().find(same) {
             Some(row) => row.repositories = Some(found.repositories),
+            None if left_out.contains(&found.folder) => {}
             None => rows.push(Row {
                 written: tilde(&found.folder, home),
                 path: found.folder,

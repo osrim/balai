@@ -242,6 +242,7 @@ The full config, with the default values:
 
 ```toml
 scan_folders = ["~/projects"]
+never_suggest = []
 
 [targets.worktrees]
 idle_days = 3
@@ -292,6 +293,12 @@ unattended = true
 - `scan_folders` (required): the folders that hold your projects. balai looks
   for git repositories one level below each scan folder. Each scan folder
   starts with `/` or `~/`.
+- `never_suggest` (default `[]`): the folders `balai setup` never suggests,
+  such as `never_suggest = ["~/Desktop", "~/scratch/*"]`. Each entry is a
+  pattern with the rules of a path target's `paths`. As in a `.gitignore`, a
+  folder is left out when it matches an entry or sits inside a folder that
+  matches one: `~/scratch/*` leaves out every folder below `~/scratch`, but
+  not `~/scratch` itself. balai resolves symlinks before it compares.
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees whose
   files and git state haven't changed for this many days.
 - `targets.worktrees.unattended_fetch` (default `false`): set it to `true` so
@@ -384,7 +391,8 @@ the disk of a Colima or Podman VM, so macOS gets the space back. When no
 runtime is running, the plan lists the target under Skipped checks.
 
 balai stops with an error when the config has a key it doesn't know, when a
-path target lacks `paths` or `older_than`, when a command target lacks
+`never_suggest` entry doesn't start with `/` or `~/`, when a path target lacks
+`paths` or `older_than`, when a command target lacks
 `command` or `requires`, or when a table mixes path keys with command keys.
 
 ## Planned
