@@ -68,6 +68,77 @@ fn compares_with_the_last_fetched_default_branch_and_never_fetches() {
     assert!(!calls.lines().any(|call| call.contains("fetch")), "{calls}");
 }
 
+fn fetching_unattended(fixture: &Fixture) {
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[targets.worktrees]\nunattended_fetch = true\n",
+        fixture.projects()
+    ));
+}
+
+#[test]
+fn with_unattended_fetch_compares_with_the_default_branch_it_fetched() {
+    let fixture = Fixture::new();
+    let (upstream, repo) = fixture.cloned_repo("app", "main");
+    let worktree = fixture.worktree(&repo, "work");
+    commit(&worktree, "work.txt");
+    age_worktree(&worktree);
+    run(git(&upstream, &["pull", "-q", "--ff-only"])
+        .arg(&repo)
+        .arg("work"));
+    fetching_unattended(&fixture);
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(!worktree.exists(), "{stdout}");
+}
+
+#[test]
+fn with_unattended_fetch_the_users_ssh_command_fetches_and_a_failure_skips_the_comparison() {
+    let fixture = Fixture::new();
+    let (landed, _) = landed_and_review(&fixture);
+    let repo = fixture.projects().join("app");
+    run(&mut git(
+        &repo,
+        &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
+    ));
+    let ssh_log = fixture.root.join("user-ssh.log");
+    fixture.write_script(
+        "user-ssh",
+        &format!(
+            "echo called >> {ssh_log:?}\necho 'Permission denied (publickey).' >&2\nexit 255\n"
+        ),
+    );
+    run(git(&repo, &["config", "core.sshCommand"]).arg(fixture.root.join("bin/user-ssh")));
+    fetching_unattended(&fixture);
+
+    let output = fixture
+        .command(&["clean", "--unattended"])
+        .env_remove("GIT_SSH_COMMAND")
+        .output()
+        .expect("balai runs");
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(ssh_log.exists(), "{stdout}");
+    assert!(landed.exists(), "{stdout}");
+    assert!(
+        stdout.contains("Permission denied (publickey)."),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn says_another_run_holds_the_lock_and_exits_0_without_removing() {
     let fixture = Fixture::new();

@@ -42,10 +42,10 @@ balai leaves these out:
 
 Built so far: the worktree, Worktrunk trash, path, command, and container
 targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`),
-`--repo` and `--unattended`, and the Homebrew tap. The other decisions on this
-page are settled and come later: scan folder depths, the reviews of worktrees
-outside every scan folder, the weekly check for suggested scan folders,
-`unattended_fetch`, the unattended run's log, `balai setup`, the known tools, the schedule, the log, the home screen,
+`--repo` and `--unattended`, `unattended_fetch`, and the Homebrew tap. The
+other decisions on this page are settled and come later: scan folder depths,
+the reviews of worktrees outside every scan folder, the weekly check for
+suggested scan folders, the unattended run's log, `balai setup`, the known tools, the schedule, the log, the home screen,
 the plan view, the run record, and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
@@ -170,9 +170,9 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
   `[targets.worktrunk-trash]`. Every table takes `unattended`, which defaults
   to `true` for the built-in targets except `containers`, and to `false` for
   `containers` and for every target a user adds. An unattended run runs only
-  the targets where it is `true`. The worktrees table also takes `idle_days`,
-  and the Worktrunk trash, git temporary files and container tables also take
-  `enabled`. A user's table for a built-in target overrides
+  the targets where it is `true`. The worktrees table also takes `idle_days`
+  and `unattended_fetch`, which defaults to `false`, and the Worktrunk trash,
+  git temporary files and container tables also take `enabled`. A user's table for a built-in target overrides
   only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
   command targets add `command`, `requires` and `dry_run`. A table with any
   other name adds a target. balai stops with a config error that names the
