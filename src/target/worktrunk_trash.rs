@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use super::entries::{self, Batch, Noun, Removal};
 use super::{Target, View};
 use crate::display;
-use crate::plan::{self, Failure, Step};
+use crate::plan::{self, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, Phase, Progress};
 use crate::prompt::{Launch, Prompt};
 use crate::screen::Render;
@@ -28,7 +28,11 @@ const REMOVING: &str = "Removing Worktrunk trash";
 pub struct WorktrunkTrash<'a> {
     repositories: Vec<Found>,
     home: &'a Path,
+    /// The config file, which the hint of a skipped scan folder names.
+    config: &'a Path,
     entries: Vec<Entry>,
+    /// The checks finding the repositories skipped.
+    skipped_checks: Vec<SkippedCheck>,
     /// Trash folders balai couldn't read, after the failures to find the repositories.
     failures: Vec<Failure>,
     noun: Noun,
@@ -44,13 +48,21 @@ struct Entry {
 }
 
 impl<'a> WorktrunkTrash<'a> {
-    /// `discovery_failures` are the failures to find the repositories that no other target reports.
-    pub fn new(repositories: Vec<Found>, discovery_failures: Vec<Failure>, home: &'a Path) -> Self {
+    /// `unreported_discovery` is what finding the repositories added to the plan, when no other
+    /// target reports it.
+    pub fn new(
+        repositories: Vec<Found>,
+        unreported_discovery: Plan,
+        home: &'a Path,
+        config: &'a Path,
+    ) -> Self {
         Self {
             repositories,
             home,
+            config,
             entries: Vec::new(),
-            failures: discovery_failures,
+            skipped_checks: unreported_discovery.skipped_checks,
+            failures: unreported_discovery.failures,
             noun: Noun {
                 one: "Worktrunk trash entry".to_owned(),
                 many: "Worktrunk trash entries".to_owned(),
@@ -258,6 +270,16 @@ impl Render for Listing<'_> {
                 )?;
             }
         }
+        if !trash.skipped_checks.is_empty() {
+            writeln!(f)?;
+            plan::write_skipped_checks(
+                f,
+                decision,
+                &trash.skipped_checks,
+                trash.home,
+                trash.config,
+            )?;
+        }
         if !trash.failures.is_empty() {
             writeln!(f)?;
             entries::failed(&trash.failures, trash.home).render(f, decision)?;
@@ -276,6 +298,8 @@ mod tests {
     use crate::prompt::Interrupted;
     use crate::screen::Styled;
     use crate::test_support::{Launched, Reply, Script};
+
+    const CONFIG: &str = "/config.toml";
 
     const VIEW: View = View {
         width: 80,
@@ -313,7 +337,12 @@ mod tests {
         }
 
         fn trash(&self, repo: &Found) -> WorktrunkTrash<'_> {
-            WorktrunkTrash::new(vec![repo.clone()], Vec::new(), &self.home)
+            WorktrunkTrash::new(
+                vec![repo.clone()],
+                Plan::default(),
+                &self.home,
+                Path::new(CONFIG),
+            )
         }
     }
 
@@ -412,7 +441,8 @@ mod tests {
     #[test]
     fn the_plan_lists_each_entry_with_its_size_under_a_heading_with_the_total() {
         let home = Home::new();
-        let mut trash = WorktrunkTrash::new(Vec::new(), Vec::new(), &home.home);
+        let mut trash =
+            WorktrunkTrash::new(Vec::new(), Plan::default(), &home.home, Path::new(CONFIG));
         trash.entries = [
             ("app", "feature-x-1733000000", 400_000_000),
             ("infra", "old-1732000000", 800_000_000),
@@ -512,7 +542,12 @@ mod tests {
         let outside = home.repository(&home.outside, "infra");
         let kept = entry(&outside, "old-1733000000", 10_000, OLD);
         let removed = entry(&inside, "old-1733000000", 10_000, OLD);
-        let mut trash = WorktrunkTrash::new(vec![inside, outside], Vec::new(), &home.home);
+        let mut trash = WorktrunkTrash::new(
+            vec![inside, outside],
+            Plan::default(),
+            &home.home,
+            Path::new(CONFIG),
+        );
         trash.plan(&Silent);
 
         let (_, applied) = apply(&mut trash, vec![Reply::Yes]);

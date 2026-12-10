@@ -660,24 +660,7 @@ impl Render for Listing<'_> {
         }
         if !plan.skipped_checks.is_empty() {
             sections.start(f)?;
-            let heading = decision.style(style::HEADING);
-            writeln!(f, "{heading}Skipped checks{heading:#}")?;
-            let (pull_requests, others): (Vec<_>, Vec<_>) = plan
-                .skipped_checks
-                .iter()
-                .partition(|check| matches!(check, SkippedCheck::PullRequests { .. }));
-            for check in pull_requests.into_iter().chain(others) {
-                writeln!(f, "  {}", check.cause(self.home))?;
-                if let SkippedCheck::PullRequests { worktrees, .. } = check {
-                    let stay = if *worktrees == 1 { "stays" } else { "stay" };
-                    writeln!(
-                        f,
-                        "    {} {stay} under Review",
-                        count(*worktrees, "worktree")
-                    )?;
-                }
-                write_hint(f, decision, &check.hint(self.home, self.config))?;
-            }
+            write_skipped_checks(f, decision, &plan.skipped_checks, self.home, self.config)?;
         }
         if plan.has_failed_steps() {
             sections.start(f)?;
@@ -692,6 +675,34 @@ impl Render for Listing<'_> {
         }
         Ok(())
     }
+}
+
+/// The Skipped checks section: each check with its effect and its hint, pull request checks first.
+pub fn write_skipped_checks(
+    f: &mut fmt::Formatter<'_>,
+    decision: Decision,
+    checks: &[SkippedCheck],
+    home: &Path,
+    config: &Path,
+) -> fmt::Result {
+    let heading = decision.style(style::HEADING);
+    writeln!(f, "{heading}Skipped checks{heading:#}")?;
+    let (pull_requests, others): (Vec<_>, Vec<_>) = checks
+        .iter()
+        .partition(|check| matches!(check, SkippedCheck::PullRequests { .. }));
+    for check in pull_requests.into_iter().chain(others) {
+        writeln!(f, "  {}", check.cause(home))?;
+        if let SkippedCheck::PullRequests { worktrees, .. } = check {
+            let stay = if *worktrees == 1 { "stays" } else { "stay" };
+            writeln!(
+                f,
+                "    {} {stay} under Review",
+                count(*worktrees, "worktree")
+            )?;
+        }
+        write_hint(f, decision, &check.hint(home, config))?;
+    }
+    Ok(())
 }
 
 /// A section's first line: its mark, its bold heading, and faint details after it.

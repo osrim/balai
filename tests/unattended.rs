@@ -174,3 +174,24 @@ fn reports_a_scan_folder_it_cannot_read_when_only_worktrunk_trash_runs() {
     );
     assert!(stdout.contains("~/locked"), "{stdout}");
 }
+
+#[test]
+fn reports_a_missing_scan_folder_when_only_worktrunk_trash_runs() {
+    let fixture = Fixture::new();
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}, {:?}]\n\n[targets.worktrees]\nunattended = false\n",
+        fixture.projects(),
+        fixture.root.join("home/gone")
+    ));
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(stdout.contains("scan folder not found: ~/gone"), "{stdout}");
+}
