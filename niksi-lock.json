@@ -14,7 +14,7 @@
       "source": "local:.",
       "path": "skills/start-release",
       "root": "skills/start-release",
-      "integrity": "sha256-Y7RdXAZJ4uIHIrhkUeIPJJxJxbEISE/iPcd+l7WuJIg=",
+      "integrity": "sha256-VuhiDhXkG7ezoGwuozYotkHYy7agn4dA4fchch2pk4A=",
       "track": "auto",
       "agents": [
         "claude"
