@@ -1,0 +1,2 @@
+error: the config at ~/.config/balai/config.toml has no scan_folders key
+hint: list the folders that hold your projects: scan_folders = ["~/projects"]

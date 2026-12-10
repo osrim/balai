@@ -22,11 +22,11 @@ use crate::worktrees::Discovery;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The linked worktrees under the roots: landed ones to remove, and reviews to ask about.
+/// The linked worktrees under the scan folders: landed ones to remove, and reviews to ask about.
 pub struct Worktrees<'a> {
-    roots: &'a [PathBuf],
+    scan_folders: &'a [PathBuf],
     idle_days: u32,
-    /// The config file balai read, which a root hint names.
+    /// The config file balai read, which a scan folder hint names.
     config_path: &'a Path,
     home: &'a Path,
     /// Taken by the plan.
@@ -43,7 +43,7 @@ impl<'a> Worktrees<'a> {
         discovery: Discovery,
     ) -> Self {
         Self {
-            roots: &config.roots,
+            scan_folders: &config.scan_folders,
             idle_days: config.targets.worktrees.idle_days,
             config_path,
             home,
@@ -70,7 +70,7 @@ impl Target for Worktrees<'_> {
         let deadline = detached::deadline();
         self.plan = crate::worktrees::plan(
             mem::take(&mut self.discovery),
-            self.roots,
+            self.scan_folders,
             cutoff,
             self.home,
             deadline,
@@ -83,7 +83,7 @@ impl Target for Worktrees<'_> {
         Box::new(Listing {
             plan: &self.plan,
             home: self.home,
-            roots: self.roots,
+            scan_folders: self.scan_folders,
             config: self.config_path,
             idle_days: self.idle_days,
             width: view.width,

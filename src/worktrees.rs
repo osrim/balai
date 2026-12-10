@@ -36,18 +36,18 @@ pub struct Discovery {
     pub repositories: Vec<Found>,
 }
 
-/// A repository under the roots: its main worktree, and the git folder its worktrees share.
+/// A repository under the scan folders: its main worktree, and the git folder its worktrees share.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub main: PathBuf,
     pub common_dir: PathBuf,
 }
 
-/// Finds the repositories `repos` names among those under the roots, or every one found when it
+/// Finds the repositories `repos` names among those under the scan folders, or every one found when it
 /// names none.
-pub fn discover(roots: &[PathBuf], repos: &[OsString]) -> Result<Discovery, NoMatch> {
+pub fn discover(scan_folders: &[PathBuf], repos: &[OsString]) -> Result<Discovery, NoMatch> {
     let mut found = Plan::default();
-    let mut repositories = find_repositories(roots, &mut found);
+    let mut repositories = find_repositories(scan_folders, &mut found);
     let git_not_found = found.skipped_checks.contains(&SkippedCheck::GitNotFound);
     if !repos.is_empty() && !git_not_found {
         let mains: Vec<PathBuf> = repositories.iter().map(|repo| repo.main.clone()).collect();
@@ -65,7 +65,7 @@ pub fn discover(roots: &[PathBuf], repos: &[OsString]) -> Result<Discovery, NoMa
 /// is idle.
 pub fn plan(
     discovery: Discovery,
-    roots: &[PathBuf],
+    scan_folders: &[PathBuf],
     cutoff: SystemTime,
     home: &Path,
     deadline: Duration,
@@ -76,13 +76,13 @@ pub fn plan(
         found: mut plan,
         repositories,
     } = discovery;
-    let resolved_roots: Vec<PathBuf> = roots
+    let resolved_scan_folders: Vec<PathBuf> = scan_folders
         .iter()
-        .filter_map(|root| root.canonicalize().ok())
+        .filter_map(|scan_folder| scan_folder.canonicalize().ok())
         .collect();
     let listings = pool::each(repositories, |repo| {
         let entries = list(&repo.main);
-        Listing::new(repo.main, entries, &resolved_roots)
+        Listing::new(repo.main, entries, &resolved_scan_folders)
     });
     plan_listings(
         listings,
@@ -199,18 +199,20 @@ struct Listing {
 
 impl Listing {
     /// Prunes only a whole repository, since `git worktree prune` takes every stale record it has.
-    fn new(path: PathBuf, entries: Result<Vec<Entry>>, roots: &[PathBuf]) -> Self {
+    fn new(path: PathBuf, entries: Result<Vec<Entry>>, scan_folders: &[PathBuf]) -> Self {
         let mut found = Plan::default();
         let linked = match entries.and_then(|entries| listed_from(&path, entries)) {
             Ok(entries) => {
-                let whole_repository = roots.iter().any(|root| path.starts_with(root));
+                let whole_repository = scan_folders
+                    .iter()
+                    .any(|scan_folder| path.starts_with(scan_folder));
                 found.seen.repositories += 1;
                 let mut linked = Vec::new();
                 for entry in entries.into_iter().skip(1) {
                     let in_scope = if whole_repository {
                         Ok(true)
                     } else {
-                        is_under_a_root(&entry.identity.path, roots)
+                        is_under_a_scan_folder(&entry.identity.path, scan_folders)
                     };
                     match in_scope {
                         Ok(true) => linked.push(entry),
@@ -529,37 +531,39 @@ fn judge(Idle { identity, git_dir }: Idle, verdict: Result<Verdict>, home: &Path
     Judged::Review(identity, verdict)
 }
 
-/// Resolves the folders under the roots on the pool, and records the outcomes in root and folder
+/// Resolves the folders under the scan folders on the pool, and records the outcomes in scan folder and folder
 /// order.
-fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
-    let walks: Vec<(&PathBuf, io::Result<Vec<PathBuf>>)> = roots
+fn find_repositories(scan_folders: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
+    let walks: Vec<(&PathBuf, io::Result<Vec<PathBuf>>)> = scan_folders
         .iter()
-        .map(|root| (root, repository_folders(root)))
+        .map(|scan_folder| (scan_folder, repository_folders(scan_folder)))
         .collect();
     let folders: Vec<(&Path, &Path)> = walks
         .iter()
-        .flat_map(|(root, folders)| {
+        .flat_map(|(scan_folder, folders)| {
             folders
                 .iter()
                 .flatten()
-                .map(|folder| (folder.as_path(), root.as_path()))
+                .map(|folder| (folder.as_path(), scan_folder.as_path()))
         })
         .collect();
-    let mut resolved =
-        pool::each(folders, |(folder, root)| common_dir_within(folder, root)).into_iter();
+    let mut resolved = pool::each(folders, |(folder, scan_folder)| {
+        common_dir_within(folder, scan_folder)
+    })
+    .into_iter();
     let mut common_dirs = HashSet::new();
     let mut repositories = Vec::new();
-    for (root, folders) in walks {
+    for (scan_folder, folders) in walks {
         let folders = match folders {
             Ok(folders) => folders,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 plan.skipped_checks
-                    .push(SkippedCheck::RootNotFound(root.clone()));
+                    .push(SkippedCheck::ScanFolderNotFound(scan_folder.clone()));
                 continue;
             }
             Err(error) => {
                 plan.failures.push(Failure {
-                    step: Step::Root(root.clone()),
+                    step: Step::ScanFolder(scan_folder.clone()),
                     error: error.into(),
                 });
                 continue;
@@ -567,7 +571,9 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
         };
         if folders.is_empty() {
             plan.skipped_checks
-                .push(SkippedCheck::RootWithoutRepositories(root.clone()));
+                .push(SkippedCheck::ScanFolderWithoutRepositories(
+                    scan_folder.clone(),
+                ));
         }
         for (folder, common_dir) in folders.into_iter().zip(resolved.by_ref()) {
             match common_dir {
@@ -593,8 +599,8 @@ fn find_repositories(roots: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
     repositories
 }
 
-fn repository_folders(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut folders: Vec<PathBuf> = fs::read_dir(root)?
+fn repository_folders(scan_folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut folders: Vec<PathBuf> = fs::read_dir(scan_folder)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| !is_git_metadata_name(path) && path.is_dir())
@@ -604,10 +610,12 @@ fn repository_folders(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(folders)
 }
 
-/// Compares real paths, so a symlink can't bring a folder outside the roots under one.
-fn is_under_a_root(path: &Path, roots: &[PathBuf]) -> io::Result<bool> {
+/// Compares real paths, so a symlink can't bring a folder outside the scan folders under one.
+fn is_under_a_scan_folder(path: &Path, scan_folders: &[PathBuf]) -> io::Result<bool> {
     let real = real_path(path)?;
-    Ok(roots.iter().any(|root| real.starts_with(root)))
+    Ok(scan_folders
+        .iter()
+        .any(|scan_folder| real.starts_with(scan_folder)))
 }
 
 /// A missing folder, such as a stale record's, resolves through its parent.
@@ -643,8 +651,8 @@ fn main_worktree(common_dir: &Path) -> PathBuf {
     }
 }
 
-fn common_dir_within(dir: &Path, root: &Path) -> Result<PathBuf> {
-    read_common_dir(git::at(dir).env("GIT_CEILING_DIRECTORIES", root))
+fn common_dir_within(dir: &Path, scan_folder: &Path) -> Result<PathBuf> {
+    read_common_dir(git::at(dir).env("GIT_CEILING_DIRECTORIES", scan_folder))
 }
 
 fn common_dir(repo: &Path) -> Result<PathBuf> {
@@ -783,7 +791,7 @@ fn triage(repo: &Path, entry: Entry, may_prune: bool) -> Linked {
         } else {
             Settled::Skip(Skipped {
                 identity,
-                reason: "stale record, main checkout outside the roots".to_owned(),
+                reason: "stale record, main checkout outside the scan folders".to_owned(),
             })
         });
     }
@@ -948,11 +956,11 @@ mod tests {
         plan
     }
 
-    fn plan_under(root: &Path, home: &Path) -> Plan {
-        let roots = [root.to_owned()];
+    fn plan_under(scan_folder: &Path, home: &Path) -> Plan {
+        let scan_folders = [scan_folder.to_owned()];
         plan(
-            discover(&roots, &[]).expect("no --repo value to miss"),
-            &roots,
+            discover(&scan_folders, &[]).expect("no --repo value to miss"),
+            &scan_folders,
             SystemTime::now() + Duration::from_secs(60),
             home,
             DEADLINE,
@@ -968,21 +976,21 @@ mod tests {
     }
 
     #[test]
-    fn removes_the_worktrees_under_the_roots_of_a_main_checkout_outside_them() {
+    fn removes_the_worktrees_under_the_scan_folders_of_a_main_checkout_outside_them() {
         let fixture = Fixture::new();
-        let root = fixture.home.join("worktrees");
+        let scan_folder = fixture.home.join("worktrees");
         let first = fixture.worktree("a-feature");
         let later = fixture.worktree("z-later");
         let outside = fixture.worktree_at(&fixture.home.join("elsewhere/outside"), "outside");
-        fixture.worktree_at(&root.join("nested/moved"), "moved");
+        fixture.worktree_at(&scan_folder.join("nested/moved"), "moved");
         let moved_parent = fixture.home.join("elsewhere/moved-parent");
-        fs::rename(root.join("nested"), &moved_parent).unwrap();
-        symlink(&moved_parent, root.join("nested")).unwrap();
+        fs::rename(scan_folder.join("nested"), &moved_parent).unwrap();
+        symlink(&moved_parent, scan_folder.join("nested")).unwrap();
         fs::write(fixture.repo.join(".git/info/exclude"), "*.local\n").unwrap();
         fs::write(outside.join("settings.local"), "kept\n").unwrap();
         fs::write(moved_parent.join("moved/settings.local"), "kept\n").unwrap();
 
-        let plan = plan_under(&root, &fixture.home);
+        let plan = plan_under(&scan_folder, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
 
         assert!(summary.failures.is_empty(), "{summary}");
@@ -1002,16 +1010,17 @@ mod tests {
     }
 
     #[test]
-    fn keeps_and_reports_the_stale_records_under_the_roots_of_a_main_checkout_outside_them() {
+    fn keeps_and_reports_the_stale_records_under_the_scan_folders_of_a_main_checkout_outside_them()
+    {
         let fixture = Fixture::new();
-        let root = fixture.home.join("worktrees");
+        let scan_folder = fixture.home.join("worktrees");
         fixture.worktree("live");
         let under = fixture.worktree("stale");
         let outside = fixture.worktree_at(&fixture.home.join("elsewhere/outside"), "outside");
         fs::remove_dir_all(&under).unwrap();
         fs::remove_dir_all(&outside).unwrap();
 
-        let plan = plan_under(&root, &fixture.home);
+        let plan = plan_under(&scan_folder, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
 
         assert!(plan.records_to_prune.is_empty(), "{plan}");
@@ -1024,14 +1033,15 @@ mod tests {
     }
 
     #[test]
-    fn keeps_and_reports_a_worktree_it_cannot_resolve_for_a_main_checkout_outside_the_roots() {
+    fn keeps_and_reports_a_worktree_it_cannot_resolve_for_a_main_checkout_outside_the_scan_folders()
+    {
         let fixture = Fixture::new();
-        let root = fixture.home.join("worktrees");
+        let scan_folder = fixture.home.join("worktrees");
         fixture.worktree("live");
         let gone = fixture.worktree_at(&fixture.home.join("elsewhere/gone/parent"), "gone");
         fs::remove_dir_all(fixture.home.join("elsewhere/gone")).unwrap();
 
-        let plan = plan_under(&root, &fixture.home);
+        let plan = plan_under(&scan_folder, &fixture.home);
 
         assert!(plan.records_to_prune.is_empty(), "{plan}");
         assert_eq!(plan.skipped.len(), 1, "{plan}");
@@ -1042,15 +1052,15 @@ mod tests {
     #[test]
     fn removes_the_worktrees_of_a_bare_repository_and_keeps_its_folder() {
         let fixture = Fixture::new();
-        let root = fixture.home.join("code");
-        let bare = root.join("app.git");
+        let scan_folder = fixture.home.join("code");
+        let bare = scan_folder.join("app.git");
         fs::create_dir_all(&bare).unwrap();
         git(&bare, &["init", "-q", "--bare", "-b", "main"]);
         git(
             &fixture.repo,
             &["push", "-q", &bare.to_string_lossy(), "main"],
         );
-        let feature = root.join("a-feature");
+        let feature = scan_folder.join("a-feature");
         git(
             &bare,
             &[
@@ -1063,7 +1073,7 @@ mod tests {
             ],
         );
 
-        let plan = plan_under(&root, &fixture.home);
+        let plan = plan_under(&scan_folder, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
 
         assert!(summary.failures.is_empty(), "{summary}");
@@ -1228,10 +1238,10 @@ mod tests {
         commit(&work, "work.txt", "work");
         let timeline = Timeline::default();
 
-        let roots = [fixture.home.join("projects")];
+        let scan_folders = [fixture.home.join("projects")];
         plan(
-            discover(&roots, &[]).expect("no --repo value to miss"),
-            &roots,
+            discover(&scan_folders, &[]).expect("no --repo value to miss"),
+            &scan_folders,
             SystemTime::now() + Duration::from_secs(60),
             &fixture.home,
             DEADLINE,

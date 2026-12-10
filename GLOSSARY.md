@@ -46,14 +46,15 @@ installed, which it reports to the user.
 
 ### Worktrees
 
-**Root**:
+**Scan folder**:
 A folder balai looks in for repositories and worktrees, such as a projects
 folder or a tool's worktrees folder.
-_Avoid_: project folder, search folder
+_Avoid_: root, project folder, search folder
 
-**Suggested root**:
+**Suggested scan folder**:
 A folder balai found, in a tool's config or under the home folder, that it
-offers to add to the roots, or a root it offers to look deeper in.
+offers to add to the scan folders, or a scan folder it offers to look deeper
+in.
 _Avoid_: candidate, found folder
 
 **Landed**:

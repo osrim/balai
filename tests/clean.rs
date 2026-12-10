@@ -1054,7 +1054,7 @@ fn clean_refuses_a_dumb_or_unknown_terminal_before_planning() {
 #[test]
 fn removing_a_linked_worktree_that_sorts_before_its_main_checkout_keeps_the_rest_of_the_run() {
     let fixture = Fixture::new();
-    let code = fixture.code_root();
+    let code = fixture.code_scan_folder();
     let main = code.join("b-main");
     init_repo(&main);
     let first = idle_worktree_at(&main, &code.join("a-feature"), "a-feature");
@@ -1096,7 +1096,7 @@ const A_DAY_AND_AN_HOUR: Duration = Duration::from_secs(25 * 60 * 60);
 /// A repository under `~/code` with a landed worktree and an old Worktrunk trash entry.
 fn landed_and_trash() -> (Worktrees, PathBuf) {
     let fixture = Fixture::new();
-    let code = fixture.code_root();
+    let code = fixture.code_scan_folder();
     let main = code.join("app");
     init_repo(&main);
     let landed = idle_worktree_at(&main, &code.join("landed"), "landed");

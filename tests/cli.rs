@@ -88,14 +88,15 @@ fn clean_help_shows_the_dry_run_flag() {
 
 #[test]
 fn clean_dry_run_reads_the_config_in_dot_config_by_default() {
-    let output = Env::with_config(r#"roots = ["~/projects"]"#).balai(&["clean", "--dry-run"]);
+    let output =
+        Env::with_config(r#"scan_folders = ["~/projects"]"#).balai(&["clean", "--dry-run"]);
 
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]
 fn clean_n_prints_what_clean_dry_run_prints() {
-    let env = Env::with_config(r#"roots = ["~/projects"]"#);
+    let env = Env::with_config(r#"scan_folders = ["~/projects"]"#);
 
     let short = env.balai(&["clean", "-n"]);
     let long = env.balai(&["clean", "--dry-run"]);
@@ -107,7 +108,7 @@ fn clean_n_prints_what_clean_dry_run_prints() {
 
 #[test]
 fn clean_capital_n_is_a_usage_error() {
-    let output = Env::with_config(r#"roots = ["~/projects"]"#).balai(&["clean", "-N"]);
+    let output = Env::with_config(r#"scan_folders = ["~/projects"]"#).balai(&["clean", "-N"]);
 
     assert_eq!(output.status.code(), Some(2));
     assert!(
@@ -121,7 +122,7 @@ fn clean_capital_n_is_a_usage_error() {
 fn clean_dry_run_reads_the_config_in_xdg_config_home() {
     let env = Env::new();
     let config_home = tempfile::tempdir().expect("temp config home");
-    write_config(config_home.path(), r#"roots = ["~/projects"]"#);
+    write_config(config_home.path(), r#"scan_folders = ["~/projects"]"#);
 
     let output = env
         .command()
@@ -146,7 +147,7 @@ fn hint(lines: &[String]) -> Option<&str> {
 fn a_dry_run_reports_a_closed_stdout_pipe() {
     let (reader, writer) = std::io::pipe().expect("stdout pipe");
     drop(reader);
-    let output = Env::with_config("roots = []")
+    let output = Env::with_config("scan_folders = []")
         .command()
         .args(["clean", "--dry-run"])
         .stdout(writer)
@@ -175,7 +176,7 @@ fn a_missing_config_names_its_path_and_hints_at_an_example() {
         Some("create it with the folders that hold your projects, for example:")
     );
     assert!(
-        lines.contains(&"    roots = [\"~/projects\"]".to_owned()),
+        lines.contains(&"    scan_folders = [\"~/projects\"]".to_owned()),
         "{lines:?}"
     );
 }
@@ -183,7 +184,7 @@ fn a_missing_config_names_its_path_and_hints_at_an_example() {
 #[test]
 fn a_config_syntax_error_shows_toml_s_caret_block_then_a_hint() {
     let output =
-        Env::with_config("roots = [\"~/projects\"\n\n[targets.worktrees]\nidle_days = 3\n")
+        Env::with_config("scan_folders = [\"~/projects\"\n\n[targets.worktrees]\nidle_days = 3\n")
             .balai(&["clean", "--dry-run"]);
 
     let lines = error_lines(&output);
@@ -203,7 +204,7 @@ fn a_config_syntax_error_shows_toml_s_caret_block_then_a_hint() {
 }
 
 #[test]
-fn a_config_without_roots_hints_at_the_key_instead_of_showing_toml() {
+fn a_config_without_scan_folders_hints_at_the_key_instead_of_showing_toml() {
     let output =
         Env::with_config("[targets.worktrees]\nidle_days = 3\n").balai(&["clean", "--dry-run"]);
 
@@ -212,22 +213,22 @@ fn a_config_without_roots_hints_at_the_key_instead_of_showing_toml() {
     assert_eq!(
         lines,
         [
-            "error: the config at ~/.config/balai/config.toml has no roots key",
-            "hint: list the folders that hold your projects: roots = [\"~/projects\"]",
+            "error: the config at ~/.config/balai/config.toml has no scan_folders key",
+            "hint: list the folders that hold your projects: scan_folders = [\"~/projects\"]",
         ]
     );
 }
 
 #[test]
-fn a_relative_root_is_named_last_after_a_colon() {
-    let output = Env::with_config("roots = [\"projects\"]\n").balai(&["clean", "--dry-run"]);
+fn a_relative_scan_folder_is_named_last_after_a_colon() {
+    let output = Env::with_config("scan_folders = [\"projects\"]\n").balai(&["clean", "--dry-run"]);
 
     let lines = error_lines(&output);
     assert_eq!(output.status.code(), Some(1), "{lines:?}");
     assert_eq!(
         lines,
         [
-            "error: a root in ~/.config/balai/config.toml is not absolute: projects",
+            "error: a scan folder in ~/.config/balai/config.toml is not absolute: projects",
             "hint: start it with / or ~/",
         ]
     );
@@ -247,7 +248,7 @@ fn clean_without_dry_run_reports_a_missing_config_first() {
 
 #[test]
 fn clean_without_a_terminal_stops_and_hints_at_a_dry_run() {
-    let output = Env::with_config(r#"roots = ["~/projects"]"#).balai(&["clean"]);
+    let output = Env::with_config(r#"scan_folders = ["~/projects"]"#).balai(&["clean"]);
 
     let lines = error_lines(&output);
     assert_eq!(output.status.code(), Some(1), "{lines:?}");
@@ -286,7 +287,7 @@ fn clean_on_a_terminal(
 
 #[test]
 fn a_dumb_or_unset_term_stops_clean_and_names_the_setting() {
-    let env = Env::with_config(r#"roots = ["~/projects"]"#);
+    let env = Env::with_config(r#"scan_folders = ["~/projects"]"#);
     for (term, named) in [(Some("dumb"), "TERM=dumb"), (None, "TERM is unset")] {
         let (code, lines) = clean_on_a_terminal(&env, |command| {
             match term {
@@ -308,7 +309,7 @@ fn a_dumb_or_unset_term_stops_clean_and_names_the_setting() {
 
 #[test]
 fn a_held_lock_stops_clean_with_a_red_error_and_a_faint_hint() {
-    let env = Env::with_config(r#"roots = ["~/projects"]"#);
+    let env = Env::with_config(r#"scan_folders = ["~/projects"]"#);
     let lock_dir = env.home().join("Library/Caches/balai");
     fs::create_dir_all(&lock_dir).expect("lock folder");
     let lock = File::create(lock_dir.join("run.lock")).expect("lock file");

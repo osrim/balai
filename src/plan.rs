@@ -79,8 +79,8 @@ pub enum SkippedCheck {
         cause: PullRequestSkip,
         worktrees: usize,
     },
-    RootNotFound(PathBuf),
-    RootWithoutRepositories(PathBuf),
+    ScanFolderNotFound(PathBuf),
+    ScanFolderWithoutRepositories(PathBuf),
     GitNotFound,
 }
 
@@ -163,8 +163,8 @@ impl Unanswered {
 /// What a failed step acted on, which its Failed entry names.
 #[derive(Debug)]
 pub enum Step {
-    /// A configured root folder.
-    Root(PathBuf),
+    /// A configured scan folder.
+    ScanFolder(PathBuf),
     Repository(PathBuf),
     /// The fetch of a repository's default branch from `origin`.
     Fetch(PathBuf),
@@ -205,9 +205,10 @@ impl Failure {
 impl Step {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Root(path) | Self::Repository(path) | Self::Fetch(path) | Self::Path(path) => {
-                path
-            }
+            Self::ScanFolder(path)
+            | Self::Repository(path)
+            | Self::Fetch(path)
+            | Self::Path(path) => path,
             Self::Worktree(identity) => &identity.path,
             Self::Command(name) => Path::new(name),
         }
@@ -386,7 +387,7 @@ impl Plan {
                 self.failures
                     .iter()
                     .filter_map(|failure| match &failure.step {
-                        Step::Root(_) | Step::Path(_) | Step::Command(_) => None,
+                        Step::ScanFolder(_) | Step::Path(_) | Step::Command(_) => None,
                         Step::Repository(repo) | Step::Fetch(repo) => Some(repo),
                         Step::Worktree(identity) => Some(&identity.repo),
                     }),
@@ -544,8 +545,8 @@ impl fmt::Display for Plan {
 pub struct Listing<'a> {
     pub plan: &'a Plan,
     pub home: &'a Path,
-    pub roots: &'a [PathBuf],
-    /// The config file balai read, which a root hint names.
+    pub scan_folders: &'a [PathBuf],
+    /// The config file balai read, which a scan folder hint names.
     pub config: &'a Path,
     pub idle_days: u32,
     pub width: usize,
@@ -758,7 +759,7 @@ impl Render for Failed<'_> {
             )?;
             let folder = match &failure.step {
                 Step::Worktree(identity) => Some(display::folder(&identity.path, self.home)),
-                Step::Root(_)
+                Step::ScanFolder(_)
                 | Step::Repository(_)
                 | Step::Fetch(_)
                 | Step::Path(_)
@@ -807,12 +808,15 @@ impl SkippedCheck {
                 };
                 format!("pull request check: {cause}")
             }
-            Self::RootNotFound(root) => {
-                format!("project root not found: {}", display::folder(root, home))
+            Self::ScanFolderNotFound(scan_folder) => {
+                format!(
+                    "scan folder not found: {}",
+                    display::folder(scan_folder, home)
+                )
             }
-            Self::RootWithoutRepositories(root) => format!(
-                "project root has no repositories one level down: {}",
-                display::folder(root, home)
+            Self::ScanFolderWithoutRepositories(scan_folder) => format!(
+                "scan folder has no repositories one level down: {}",
+                display::folder(scan_folder, home)
             ),
             Self::GitNotFound => "worktrees: can't find git".to_owned(),
         }
@@ -837,10 +841,12 @@ impl SkippedCheck {
                     "rename the branch with git branch -m, then run balai again"
                 }
             },
-            Self::RootNotFound(_) => {
-                return format!("fix roots in {}", display::folder(config, home));
+            Self::ScanFolderNotFound(_) => {
+                return format!("fix scan_folders in {}", display::folder(config, home));
             }
-            Self::RootWithoutRepositories(_) => "balai looks one folder below each root",
+            Self::ScanFolderWithoutRepositories(_) => {
+                "balai looks one folder below each scan folder"
+            }
             Self::GitNotFound => "add /usr/bin to PATH, then run balai again",
         };
         hint.to_owned()
@@ -881,7 +887,7 @@ impl Failure {
             Step::Fetch(_) => {
                 Some("check the URL of origin and your network, then run balai again")
             }
-            Step::Root(_)
+            Step::ScanFolder(_)
             | Step::Repository(_)
             | Step::Worktree(_)
             | Step::Path(_)
@@ -894,7 +900,7 @@ impl Failed<'_> {
     fn subject(&self, step: &Step) -> String {
         let repository = |repo| display::repository(repo, self.repositories, self.home);
         match step {
-            Step::Root(path) | Step::Path(path) => display::folder(path, self.home),
+            Step::ScanFolder(path) | Step::Path(path) => display::folder(path, self.home),
             Step::Command(name) => name.clone(),
             Step::Repository(repo) | Step::Fetch(repo) => repository(repo),
             Step::Worktree(identity) => format!(
@@ -1208,10 +1214,10 @@ impl Listing<'_> {
             return writeln!(f, "No repositories found.");
         }
         let idle = self.idle_period();
-        let roots: Vec<String> = self
-            .roots
+        let scan_folders: Vec<String> = self
+            .scan_folders
             .iter()
-            .map(|root| display::folder(root, self.home))
+            .map(|scan_folder| display::folder(scan_folder, self.home))
             .collect();
         if let Some(scope) = &self.plan.scope {
             let headline = format!(
@@ -1229,19 +1235,19 @@ impl Listing<'_> {
             "Nothing to clean. {} in {} under {},",
             count(seen.worktrees, "worktree"),
             plural(seen.repositories, "repository", "repositories"),
-            join_and(&roots)
+            join_and(&scan_folders)
         )?;
         writeln!(f, "none idle for {idle}.")
     }
 
     /// Unlike a zero repository count, false when a broken checkout or a missing git hid one.
     fn found_no_repository(&self) -> bool {
-        self.roots.iter().all(|root| {
+        self.scan_folders.iter().all(|scan_folder| {
             self.plan.skipped_checks.iter().any(|check| {
                 matches!(
                     check,
-                    SkippedCheck::RootNotFound(skipped) | SkippedCheck::RootWithoutRepositories(skipped)
-                        if skipped == root
+                    SkippedCheck::ScanFolderNotFound(skipped) | SkippedCheck::ScanFolderWithoutRepositories(skipped)
+                        if skipped == scan_folder
                 )
             })
         })
@@ -1493,11 +1499,11 @@ correct access rights\nand the repository exists."
     }
 
     fn show(plan: &Plan, decision: Decision, dry_run: bool, verbose: bool) -> String {
-        let roots = [PathBuf::from("/Users/dev/projects")];
+        let scan_folders = [PathBuf::from("/Users/dev/projects")];
         let listing = Listing {
             plan,
             home: Path::new(HOME),
-            roots: &roots,
+            scan_folders: &scan_folders,
             config: Path::new(CONFIG),
             idle_days: 3,
             width: 80,
@@ -1637,7 +1643,9 @@ correct access rights\nand the repository exists."
     fn counts_the_worktrees_not_idle_after_the_worktree_sections_and_before_the_checks() {
         let mut plan = failed_fetch();
         plan.skipped = rich().skipped;
-        plan.skipped_checks = vec![SkippedCheck::RootNotFound(PathBuf::from("/Users/dev/code"))];
+        plan.skipped_checks = vec![SkippedCheck::ScanFolderNotFound(PathBuf::from(
+            "/Users/dev/code",
+        ))];
         plan.seen.active = 1;
         let not_listed = "\n\nNot listed: 1 skipped, 1 changed in the last 3 days\n\n";
 
@@ -1661,12 +1669,12 @@ correct access rights\nand the repository exists."
     fn the_not_listed_line_takes_the_plural_and_the_configured_days_and_wraps() {
         let mut plan = rich();
         plan.seen.active = 83;
-        let roots = [PathBuf::from("/Users/dev/projects")];
+        let scan_folders = [PathBuf::from("/Users/dev/projects")];
         let listing = |width| {
             let listing = Listing {
                 plan: &plan,
                 home: Path::new(HOME),
-                roots: &roots,
+                scan_folders: &scan_folders,
                 config: Path::new(CONFIG),
                 idle_days: 1,
                 width,
@@ -1703,7 +1711,7 @@ correct access rights\nand the repository exists."
         let listing = Listing {
             plan: &plan,
             home: Path::new(HOME),
-            roots: &[],
+            scan_folders: &[],
             config: Path::new(config),
             idle_days: 3,
             width: 80,
@@ -1727,8 +1735,8 @@ correct access rights\nand the repository exists."
         plan.skipped.clear();
         plan.reviews.drain(..3);
         plan.skipped_checks = vec![
-            SkippedCheck::RootNotFound(PathBuf::from("/Users/dev/code")),
-            SkippedCheck::RootWithoutRepositories(PathBuf::from("/Users/dev/work")),
+            SkippedCheck::ScanFolderNotFound(PathBuf::from("/Users/dev/code")),
+            SkippedCheck::ScanFolderWithoutRepositories(PathBuf::from("/Users/dev/work")),
             pull_requests(PullRequestSkip::Gh(Unavailable::LoginUnconfirmed), 2),
         ];
 
@@ -1877,8 +1885,12 @@ hint: rename the branch with git branch -m, then run balai again\n"
     }
 
     #[test]
-    fn the_root_hint_names_the_config_file_balai_read() {
-        let missing = || vec![SkippedCheck::RootNotFound(PathBuf::from("/Volumes/code"))];
+    fn the_scan_folder_hint_names_the_config_file_balai_read() {
+        let missing = || {
+            vec![SkippedCheck::ScanFolderNotFound(PathBuf::from(
+                "/Volumes/code",
+            ))]
+        };
 
         assert_eq!(
             skipped_checks(
@@ -1886,12 +1898,12 @@ hint: rename the branch with git branch -m, then run balai again\n"
                 "/Volumes/dotfiles/balai/config.toml",
                 Decision::PLAIN
             ),
-            "  project root not found: /Volumes/code\n    \
-hint: fix roots in /Volumes/dotfiles/balai/config.toml\n"
+            "  scan folder not found: /Volumes/code\n    \
+hint: fix scan_folders in /Volumes/dotfiles/balai/config.toml\n"
         );
         assert!(
             skipped_checks(missing(), CONFIG, Decision::PLAIN)
-                .ends_with("    hint: fix roots in ~/.config/balai/config.toml\n")
+                .ends_with("    hint: fix scan_folders in ~/.config/balai/config.toml\n")
         );
     }
 
@@ -2127,9 +2139,9 @@ fatal: '/Users/dev/remotes/a\\u{1b}[2J.git' does not exist\n    \\u{1b}[2Jsecond
     }
 
     #[test]
-    fn a_failed_root_is_named_by_its_folder() {
+    fn a_failed_scan_folder_is_named_by_its_folder() {
         let failure = |path: &str| Failure {
-            step: Step::Root(PathBuf::from(path)),
+            step: Step::ScanFolder(PathBuf::from(path)),
             error: anyhow::anyhow!("Permission denied (os error 13)"),
         };
 
@@ -2301,7 +2313,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let listing = Listing {
             plan: &plan,
             home: Path::new(HOME),
-            roots: &[],
+            scan_folders: &[],
             config: Path::new(CONFIG),
             idle_days: 3,
             width: 48,
@@ -2327,7 +2339,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let listing = Listing {
             plan: &plan,
             home: Path::new(HOME),
-            roots: &[],
+            scan_folders: &[],
             config: Path::new(CONFIG),
             idle_days: 3,
             width: 48,
@@ -2572,7 +2584,7 @@ records in 1 repository and review 5.\n{VERBOSE_HINT}"
     }
 
     #[test]
-    fn the_empty_state_names_each_root_and_singular_counts() {
+    fn the_empty_state_names_each_scan_folder_and_singular_counts() {
         let plan = Plan {
             seen: Seen {
                 repositories: 1,
@@ -2581,14 +2593,14 @@ records in 1 repository and review 5.\n{VERBOSE_HINT}"
             },
             ..Plan::default()
         };
-        let roots = [
+        let scan_folders = [
             PathBuf::from("/Users/dev/projects"),
             PathBuf::from("/Volumes/work"),
         ];
         let listing = Listing {
             plan: &plan,
             home: Path::new(HOME),
-            roots: &roots,
+            scan_folders: &scan_folders,
             config: Path::new(CONFIG),
             idle_days: 1,
             width: 80,
@@ -2605,11 +2617,11 @@ none idle for 1 day.\n"
         );
     }
 
-    fn empty_state(plan: &Plan, roots: &[PathBuf]) -> String {
+    fn empty_state(plan: &Plan, scan_folders: &[PathBuf]) -> String {
         let listing = Listing {
             plan,
             home: Path::new(HOME),
-            roots,
+            scan_folders,
             config: Path::new(CONFIG),
             idle_days: 3,
             width: 80,
@@ -2620,20 +2632,20 @@ none idle for 1 day.\n"
     }
 
     #[test]
-    fn roots_without_repositories_head_the_plan_with_no_repositories_found() {
-        let roots = [
+    fn scan_folders_without_repositories_head_the_plan_with_no_repositories_found() {
+        let scan_folders = [
             PathBuf::from("/Users/dev/code"),
             PathBuf::from("/Users/dev/empty"),
         ];
         let plan = Plan {
             skipped_checks: vec![
-                SkippedCheck::RootNotFound(roots[0].clone()),
-                SkippedCheck::RootWithoutRepositories(roots[1].clone()),
+                SkippedCheck::ScanFolderNotFound(scan_folders[0].clone()),
+                SkippedCheck::ScanFolderWithoutRepositories(scan_folders[1].clone()),
             ],
             ..Plan::default()
         };
 
-        let shown = empty_state(&plan, &roots);
+        let shown = empty_state(&plan, &scan_folders);
 
         assert_eq!(
             shown.lines().nth(2),
@@ -2645,7 +2657,7 @@ none idle for 1 day.\n"
 
     #[test]
     fn zero_repositories_after_a_failure_keep_nothing_to_clean() {
-        let roots = [PathBuf::from("/Users/dev/projects")];
+        let scan_folders = [PathBuf::from("/Users/dev/projects")];
         let broken = Plan {
             failures: vec![Failure {
                 step: Step::Repository(PathBuf::from("/Users/dev/projects/broken")),
@@ -2659,7 +2671,7 @@ none idle for 1 day.\n"
         };
 
         for plan in [broken, without_git] {
-            let shown = empty_state(&plan, &roots);
+            let shown = empty_state(&plan, &scan_folders);
 
             assert!(
                 shown.contains(
@@ -2702,11 +2714,11 @@ none idle for 1 day.\n"
             }),
             ..Plan::default()
         };
-        let roots = [PathBuf::from("/Users/dev/projects")];
+        let scan_folders = [PathBuf::from("/Users/dev/projects")];
         let listing = Listing {
             plan: &plan,
             home: Path::new(HOME),
-            roots: &roots,
+            scan_folders: &scan_folders,
             config: Path::new(CONFIG),
             idle_days: 3,
             width: 48,

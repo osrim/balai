@@ -12,7 +12,7 @@ pub struct Scope {
     pub found: usize,
 }
 
-/// The `--repo` values that name no repository found under the roots.
+/// The `--repo` values that name no repository found under the scan folders.
 #[derive(Debug)]
 pub struct NoMatch {
     misses: Vec<OsString>,
@@ -51,7 +51,7 @@ pub fn select(found: &[PathBuf], values: &[OsString]) -> Result<Scope, NoMatch> 
 
 impl NoMatch {
     /// The error that names the misses, with a hint that lists the names that would match.
-    pub fn error(&self, roots: &[PathBuf], home: &Path, width: usize) -> anyhow::Error {
+    pub fn error(&self, scan_folders: &[PathBuf], home: &Path, width: usize) -> anyhow::Error {
         let misses: Vec<String> = self
             .misses
             .iter()
@@ -59,11 +59,11 @@ impl NoMatch {
             .collect();
         let message = format!("no repository matches {}", join_and(&misses));
         if self.found.is_empty() {
-            return Hinted::new(message, "balai looks one folder below each root").into();
+            return Hinted::new(message, "balai looks one folder below each scan folder").into();
         }
-        let roots: Vec<String> = roots
+        let scan_folders: Vec<String> = scan_folders
             .iter()
-            .map(|root| display::folder(root, home))
+            .map(|scan_folder| display::folder(scan_folder, home))
             .collect();
         let mut names: Vec<String> = self
             .found
@@ -72,7 +72,7 @@ impl NoMatch {
             .collect();
         names.sort();
         names.dedup();
-        let lead = format!("hint: balai found these under {}:", join_and(&roots));
+        let lead = format!("hint: balai found these under {}:", join_and(&scan_folders));
         let names = display::comma_separated(&names);
         let lines = display::wrap_units(
             lead.split(' ').chain(names.iter().map(String::as_str)),
@@ -149,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_two_roots_share_selects_both() {
+    fn a_name_two_scan_folders_share_selects_both() {
         let (_one, mut found) = found(&["app"]);
         let (_two, other) = self::found(&["app"]);
         found.extend(other);

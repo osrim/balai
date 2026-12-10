@@ -1,2 +1,0 @@
-error: the config at ~/.config/balai/config.toml has no roots key
-hint: list the folders that hold your projects: roots = ["~/projects"]
