@@ -87,6 +87,24 @@ plan view, the run record, the Homebrew tap, and every other target.
   a first run: balai stops with the setup error. `balai clean` never opens
   setup. The home screen's Setup entry, `balai setup` and a first run open the
   same setup.
+- Setup asks for the roots, then whether to turn the schedule on. Only while
+  the schedule is on does it ask whether each target runs unattended and offer
+  `unattended_fetch`. With the schedule off, it leaves those keys as they are.
+  Setup doesn't ask about `enabled`: you turn a target off in the config.
+- Setup ends with `Saved <path>`, then points to
+  `balai clean --unattended --dry-run` when the schedule is on, or to
+  `balai clean --dry-run` when it's off. It never starts a run.
+- When balai has no config, setup starts with these lines, whichever way you
+  opened it, with the config's own path:
+
+  ```
+  Setup  first run
+  No config yet. Answers go to ~/.config/balai/config.toml.
+  Setup removes nothing. Each run asks before it removes.
+  ```
+
+  It then writes a new config with `roots`, which may be empty, and only the
+  `unattended` and `unattended_fetch` answers that differ from the defaults.
 
 A flag that removes more or skips a question never gets a short form, so a
 mistyped letter can't widen a run. Examples, hints and docs spell flags in full.
@@ -468,11 +486,11 @@ inferred and needs a source before it's built.
 
 ### Screens
 
-balai draws two screens, as [Mole](https://github.com/tw93/Mole) does: the
-home screen and the plan view. See
+balai draws three screens, as [Mole](https://github.com/tw93/Mole) does: the
+home screen, the plan view and the setup screen. See
 [ADR 0005](adr/0005-draw-the-interface-by-hand.md).
 
-- Both screens need a terminal of at least 80x24, and every line fits 80
+- Every screen needs a terminal of at least 80x24, and every line fits 80
   columns, with ASCII glyphs and without colour too. Below that size, a screen
   shows one line at the top left,
   `Make the window at least 80x24 (now 70x20).  Q Quit`, with an ASCII `x`
@@ -630,6 +648,83 @@ home screen and the plan view. See
   `up/down  |  Enter  |  left/right Scroll  |  Bksp Back  |  Q Quit`. Without
   colour, the marker and the `✓` and `·` glyphs alone carry the meaning.
 
+#### Setup screen
+
+Setup asks its questions in a view on the alternate screen, laid out like the
+plan view: a header, a body that scrolls, and a footer with the question. It
+uses the plan view's glyphs, colours and ASCII forms. The weekly check keeps
+its prompt on the normal screen.
+
+- On the normal screen, setup first prints the three lines for a missing
+  config (see [Commands](#commands)), then a live line while it reads the
+  tools' configs and scans the home folder, as the weekly check does. Then it
+  opens the view.
+- The header shows `Setup`, with `first run` after two spaces when balai has
+  no config, and the step count on the right, such as `2 / 4`. The steps are
+  Roots, Schedule, Unattended targets and Fetch. The last two show only while
+  the schedule is on. Until then, a dimmed line says they come once it's on.
+- The body lists the steps. An answered step folds to one green line with its
+  answer, the current step has a cyan, bold `➤` and shows its content, and a
+  later step is one dimmed line:
+
+  ```
+  Setup  first run                                                           3 / 4
+  ────────────────────────────────────────────────────────────────────────────────
+  ✓ Roots  3 folders: ~/.t3/worktrees and 2 more
+  ✓ Schedule  weekdays at 12:00
+  ➤ Unattended targets
+    > [x] worktrees        Landed worktrees. Reviews always wait for you.
+      [x] worktrunk-trash  Worktrunk's staged removals, after 24 hours
+      [ ] tmp              Entries in /private/tmp, after 1 day
+      [ ] containers       Stopped containers and their data, unused images
+  · Fetch
+
+  ────────────────────────────────────────────────────────────────────────────────
+  ? Run the checked targets unattended?
+  Landed worktrees. Unchecked, it waits for an interactive run.
+  ↑↓  |  Space Check  |  Enter Next  |  ⌫ Back  |  Q Quit
+  ```
+
+- Roots lists the suggested roots and the roots in the config, each with a
+  `[x]` or `[ ]` box and the weekly check's four columns, then
+  `+   Type another folder...`. A root in the config starts checked. That last
+  row opens a field in the footer, `? Folder to look in: ~/`. Enter adds the
+  folder, checked, when it follows the rules for roots. Otherwise the footer
+  shows the label in red with a hint, and the field stays open.
+- Schedule asks `? Run balai clean --unattended on a schedule?` with
+  `o  Off`, `w  Weekdays at 12:00`, `e  Every day at 12:00` and
+  `t  Change the time...`, and starts on the current schedule, or on Off.
+  Change the time opens a `Time:` field in the footer that takes a 24-hour
+  `HH:MM`, and the choices then show the new time.
+- Unattended targets lists every target with a box, checked when it runs
+  unattended, by the config's value or the default.
+- Fetch shows what `unattended_fetch` changes and its warnings in the body,
+  and asks `? Fetch before each unattended run?` with Yes and No, starting on
+  the config's value.
+- The footer holds the question, the choices, a line about the row in focus,
+  such as `~/.t3/worktrees: T3 Code, 14 repos, looks 2 levels down.`, and the
+  hint line.
+- ↑↓ move, Space checks a box, a letter moves to its choice, and Enter
+  chooses or goes to the next step. Backspace goes back one step and keeps
+  its answers. On Roots it does nothing. ←→, Page Up and Page Down scroll the
+  body by a page. `q`, Esc and Ctrl-C leave setup (see
+  [Commands](#commands)). In a field, every key types, Backspace deletes, Esc
+  closes the field, and Enter submits it.
+- After the last step, setup writes the config and the LaunchAgent, closes
+  the view, and prints a summary on the normal screen, then `Saved <path>`
+  and its pointer to a dry run:
+
+  ```
+  Setup
+    Roots       ~/.t3/worktrees, ~/code and 2 more
+    Schedule    weekdays at 12:00
+    Unattended  7 of 9 targets
+    Fetch       off
+  Saved ~/.config/balai/config.toml
+  ```
+
+  With the schedule off, the summary has only Roots and Schedule.
+
 ### Safety
 
 - balai never removes a path outside `$HOME`, or `$HOME` itself, after
@@ -723,7 +818,7 @@ are documentation and follow the docs' style.
   for tests. balai writes the escape sequences for the alternate screen and
   cursor positioning itself. See
   [ADR 0005](adr/0005-draw-the-interface-by-hand.md).
-- One rendering path serves the plain output and both screens. The tests run
+- One rendering path serves the plain output and the screens. The tests run
   balai in a pty whose emulator knows the alternate screen, cursor
   positioning and resizes, and snapshot each frame as text.
 - The code is one crate, organized by concern: command line, config,
