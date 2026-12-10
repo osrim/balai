@@ -370,6 +370,7 @@ impl Answers {
             .and_then(Item::as_value_mut)
         {
             None => document["scan_folders"] = Item::Value(folders),
+            // shortcut: a changed list loses the comments inside it.
             Some(old) if written_scan_folders_in(old) != self.scan_folders => {
                 let decor = old.decor().clone();
                 *old = folders;
@@ -380,12 +381,29 @@ impl Answers {
         for ((name, unattended), (_, was)) in self.unattended.iter().zip(unattended_targets(config))
         {
             if *unattended != was {
-                target_table(document, name).insert("unattended", value(*unattended));
+                set(target_table(document, name), "unattended", *unattended);
             }
         }
         if self.unattended_fetch != config.targets.worktrees.unattended_fetch {
-            target_table(document, config::WORKTREES)
-                .insert("unattended_fetch", value(self.unattended_fetch));
+            set(
+                target_table(document, config::WORKTREES),
+                "unattended_fetch",
+                self.unattended_fetch,
+            );
+        }
+    }
+}
+
+/// Sets `key` to `answer`, keeping the comment on its line.
+fn set(table: &mut dyn toml_edit::TableLike, key: &str, answer: bool) {
+    match table.get_mut(key).and_then(Item::as_value_mut) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = answer.into();
+            *old.decor_mut() = decor;
+        }
+        None => {
+            table.insert(key, value(answer));
         }
     }
 }
@@ -456,6 +474,16 @@ mod tests {
         assert_eq!(
             written(text, &["/srv/work", "~/new"], &ALL_ON, false),
             "scan_folders = [\"/srv/work\", \"~/new\"] # folders\n"
+        );
+    }
+
+    #[test]
+    fn a_changed_answer_keeps_the_comment_on_its_line() {
+        let text = "scan_folders = []\n\n[targets.containers]\nunattended = false # on purpose\n";
+
+        assert_eq!(
+            written(text, &[], &[true; 7], false),
+            "scan_folders = []\n\n[targets.containers]\nunattended = true # on purpose\n"
         );
     }
 

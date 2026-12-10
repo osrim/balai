@@ -206,7 +206,8 @@ For the rules and the exit codes, run `balai clean --help`.
 balai reads `~/.config/balai/config.toml`, or
 `$XDG_CONFIG_HOME/balai/config.toml` when you set `XDG_CONFIG_HOME`.
 `balai setup` writes the file. Run it again to change your answers: it changes
-only the keys it asks about, and keeps your comments. A minimal config:
+only the keys it asks about, and keeps your comments, except those inside a
+`scan_folders` list whose folders change. A minimal config:
 
 ```toml
 scan_folders = ["~/projects"]
