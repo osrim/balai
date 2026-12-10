@@ -58,7 +58,8 @@ and every other target.
   the folder name of a main checkout or a path to it, among those found under
   the roots. Repeat it to name more. balai still finds every repository, but
   lists, fetches, reviews and prunes only the named ones. `--repo` limits the
-  run to the repository targets, worktrees and Worktrunk trash. The targets
+  run to the repository targets: worktrees, Worktrunk trash and git temporary
+  files. The targets
   that belong to no repository, such as path, command and container targets,
   sit out, and the plan names them.
 - `balai clean --unattended` starts an unattended run. The schedule uses it.
@@ -111,8 +112,8 @@ attached, so an unattended run never waits for input.
   skips pruning.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
-  `[targets.worktrunk-trash]`. The Worktrunk trash and container tables take
-  only `enabled`. A user's table for a built-in target overrides
+  `[targets.worktrunk-trash]`. The Worktrunk trash, git temporary files and
+  container tables take only `enabled`. A user's table for a built-in target overrides
   only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
   command targets add `command`, `requires` and `dry_run`. A table with any
   other name adds a target. balai stops with a config error that names the
@@ -264,6 +265,18 @@ inferred and needs a source before it's built.
   folder, `.git/wt/trash/`, more than 24 hours ago and that haven't changed
   since. Worktrunk stages a removed worktree there as `<name>-<unix time>`,
   and balai leaves every other entry alone.
+- The `git-tmp` target is built in, on by default, and runs unattended. In
+  each repository, it removes the temporary files that git leaves when a fetch
+  stops halfway, such as `objects/pack/tmp_pack_*`, once they are 14 days old,
+  git's own grace period. It matches what `git prune` treats as temporary, in
+  the repository's common git folder: `objects/tmp_*`, `objects/pack/tmp_*`
+  and `objects/<xx>/tmp_obj_*`. balai removes them itself and runs no git
+  command: `git prune` also deletes unreachable commits, such as those of a
+  deleted review with a detached HEAD, and `git gc` also repacks and expires
+  reflogs. A download in progress keeps its file fresh, so balai takes no git
+  lock, and it checks each file's age again right before removing it. The
+  plan lists one line per repository, with the number of files and their
+  size. A run plans it after the Worktrunk trash target.
 
 ### Runs
 
