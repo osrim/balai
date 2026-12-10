@@ -11,6 +11,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 
 use crate::display;
 use crate::error::Hinted;
+use crate::safety;
 
 const CREATE_HINT: &str = "run balai setup to choose the folders that hold your projects";
 
@@ -152,6 +153,11 @@ paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
 older_than = "14d"
 type = "file"
 unattended = true
+
+[tmp]
+paths = ["/private/tmp/*", "/private/tmp/claude-*/*/*"]
+older_than = "1d"
+unattended = false
 
 [mise-prune]
 command = ["mise", "prune", "--yes"]
@@ -413,7 +419,7 @@ fn path_target(
     let patterns = paths
         .into_iter()
         .map(|path| {
-            let expanded = expand_tilde(&path, home);
+            let expanded = in_tmp_root(expand_tilde(&path, home));
             if expanded.is_absolute() {
                 Ok(expanded)
             } else {
@@ -500,6 +506,13 @@ fn arguments(
 fn days(age: &str) -> Option<Duration> {
     let days: u32 = age.strip_suffix('d')?.parse().ok()?;
     Some(DAY * days)
+}
+
+fn in_tmp_root(path: PathBuf) -> PathBuf {
+    match path.strip_prefix(safety::TMP) {
+        Ok(inside) => safety::tmp_root().join(inside),
+        Err(_) => path,
+    }
 }
 
 fn expand_tilde(path: &Path, home: &Path) -> PathBuf {
@@ -839,6 +852,7 @@ mod tests {
                             14,
                         )
                     },
+                    path_target("tmp", &["/private/tmp/*", "/private/tmp/claude-*/*/*"], 1),
                 ],
                 commands: vec![brew_autoremove(), mise_prune()],
             }
@@ -883,7 +897,12 @@ mod tests {
             .collect();
         assert_eq!(
             paths,
-            [("codex-tmp", false), ("old-cache", true), ("t3-logs", true)]
+            [
+                ("codex-tmp", false),
+                ("old-cache", true),
+                ("t3-logs", true),
+                ("tmp", false)
+            ]
         );
         let commands: Vec<(&str, bool)> = targets
             .commands
@@ -918,7 +937,7 @@ mod tests {
         let targets = targets_of("[targets.t3-logs]\nenabled = false\n");
 
         let names: Vec<&str> = targets.paths.iter().map(|target| &*target.name).collect();
-        assert_eq!(names, ["codex-tmp"]);
+        assert_eq!(names, ["codex-tmp", "tmp"]);
     }
 
     #[test]
@@ -929,7 +948,7 @@ mod tests {
         );
 
         let names: Vec<&str> = targets.paths.iter().map(|target| &*target.name).collect();
-        assert_eq!(names, ["codex-tmp", "old-cache", "t3-logs"]);
+        assert_eq!(names, ["codex-tmp", "old-cache", "t3-logs", "tmp"]);
         assert_eq!(
             targets.paths[1],
             path_target(

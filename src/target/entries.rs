@@ -9,7 +9,7 @@ use crate::display::{self, plural};
 use crate::plan::{Failed, Failure, Step};
 use crate::progress::Phase;
 use crate::prompt::{Interrupted, Prompt};
-use crate::safety;
+use crate::safety::{self, Tmp};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -47,6 +47,8 @@ pub struct Batch<'a> {
     pub activity: &'static str,
     pub items: Vec<String>,
     pub home: &'a Path,
+    /// Set for a path target, which may remove the current user's entries in it.
+    pub tmp: Option<&'a Tmp>,
     /// Checks an entry again right before it goes: false keeps it, an error fails it.
     pub recheck: &'a dyn Fn(&Path) -> Result<bool>,
 }
@@ -85,7 +87,7 @@ impl Removal {
             prompt.progress().started(index);
             let removed = (batch.recheck)(path).and_then(|removable| {
                 if removable {
-                    remove(path, batch.home)?;
+                    remove(path, batch.home, batch.tmp)?;
                 }
                 Ok(removable)
             });
@@ -125,8 +127,8 @@ impl Removal {
 }
 
 /// Removes the entry itself, never what a symlink entry points at.
-fn remove(path: &Path, home: &Path) -> Result<()> {
-    let path = safety::removable_entry(path, home)?;
+fn remove(path: &Path, home: &Path, tmp: Option<&Tmp>) -> Result<()> {
+    let path = safety::removable_entry(path, home, tmp)?;
     let metadata = fs::symlink_metadata(&path).context("can't read the entry")?;
     if metadata.is_dir() {
         fs::remove_dir_all(&path)

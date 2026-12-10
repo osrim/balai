@@ -29,6 +29,7 @@ impl Fixture {
         fs::create_dir_all(root.join("projects")).expect("projects dir");
         fs::create_dir_all(root.join("home/worktrees")).expect("worktrees dir");
         fs::create_dir_all(root.join("bin")).expect("bin dir");
+        fs::create_dir_all(root.join("tmp")).expect("tmp dir");
         symlink(installed("git"), root.join("bin/git")).expect("git on the test PATH");
         let fixture = Self { _dir: dir, root };
         fixture.write_script(
@@ -50,6 +51,11 @@ impl Fixture {
 
     pub fn write_config(&self, text: &str) {
         fs::write(self.root.join("home/.config/balai/config.toml"), text).expect("config");
+    }
+
+    /// The folder balai treats as `/private/tmp`.
+    pub fn tmp(&self) -> PathBuf {
+        self.root.join("tmp")
     }
 
     pub fn projects(&self) -> PathBuf {
@@ -260,17 +266,12 @@ exec \"{real}\" \"$@\"\n",
     /// A file at `relative` under the home folder, with it and each folder above it up to the
     /// home folder last changed `age` ago.
     pub fn home_file(&self, relative: &str, age: Duration) -> PathBuf {
-        let home = self.root.join("home");
-        let path = home.join(relative);
-        fs::create_dir_all(path.parent().expect("a folder above")).expect("folders");
-        fs::write(&path, "log\n").expect("file");
-        for changed in path.ancestors().take_while(|folder| *folder != home) {
-            File::open(changed)
-                .expect("open to age")
-                .set_modified(SystemTime::now() - age)
-                .expect("set modified");
-        }
-        path
+        aged_file(&self.root.join("home"), relative, age)
+    }
+
+    /// A file in the folder balai treats as `/private/tmp`, aged like `home_file`.
+    pub fn tmp_file(&self, relative: &str, age: Duration) -> PathBuf {
+        aged_file(&self.tmp(), relative, age)
     }
 
     pub fn dry_run_command(&self) -> Command {
@@ -285,6 +286,7 @@ exec \"{real}\" \"$@\"\n",
             .env("PATH", self.root.join("bin"))
             .env("GIT_SSH_COMMAND", self.root.join("bin/ssh"))
             .env("GIT_SSH_VARIANT", "simple")
+            .env("BALAI_TEST_TMP", self.tmp())
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("COLUMNS")
             .env_remove("NO_COLOR")
@@ -473,5 +475,19 @@ pub fn trash_entry(repo: &Path, name: &str, age: Duration) -> PathBuf {
         .expect("open to age")
         .set_modified(SystemTime::now() - age)
         .expect("set modified");
+    path
+}
+
+/// A file at `relative` in `base`, it and the folders above it up to `base` last changed `age` ago.
+fn aged_file(base: &Path, relative: &str, age: Duration) -> PathBuf {
+    let path = base.join(relative);
+    fs::create_dir_all(path.parent().expect("a folder above")).expect("folders");
+    fs::write(&path, "log\n").expect("file");
+    for changed in path.ancestors().take_while(|folder| *folder != base) {
+        File::open(changed)
+            .expect("open to age")
+            .set_modified(SystemTime::now() - age)
+            .expect("set modified");
+    }
     path
 }

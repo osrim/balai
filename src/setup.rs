@@ -589,7 +589,8 @@ mod tests {
         document.to_string()
     }
 
-    const ALL_ON: [bool; 7] = [true, true, true, true, true, true, false];
+    /// Each target's default: `tmp` and `containers` don't run unattended.
+    const ALL_ON: [bool; 8] = [true, true, true, true, false, true, true, false];
 
     #[test]
     fn unchanged_answers_leave_the_file_as_it_was() {
@@ -617,7 +618,12 @@ mod tests {
         let text = "scan_folders = []\n\n[targets.containers]\nunattended = false # on purpose\n";
 
         assert_eq!(
-            written(text, &[], &[true; 7], false),
+            written(
+                text,
+                &[],
+                &[true, true, true, true, false, true, true, true],
+                false
+            ),
             "scan_folders = []\n\n[targets.containers]\nunattended = true # on purpose\n"
         );
     }

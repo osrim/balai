@@ -19,8 +19,9 @@ Mac.
   worktree after a second question.
 - Prunes the records of worktrees whose folders are gone.
 - Removes paths that match a pattern once nothing in them changed for a set
-  age: Codex temporary checkouts and T3 Code logs older than 14 days, and the
-  paths you add to the config.
+  age: Codex temporary checkouts and T3 Code logs older than 14 days, what
+  agents and test runners leave in `/private/tmp` after 1 day, and the paths
+  you add to the config.
 - Removes the worktrees that [Worktrunk](https://github.com/max-sixty/worktrunk)
   staged in its trash more than 24 hours ago.
 - Shows the plan, with sizes, before it removes anything. It sorts the
@@ -263,6 +264,11 @@ older_than = "14d"
 type = "file"
 unattended = true
 
+[targets.tmp]
+paths = ["/private/tmp/*", "/private/tmp/claude-*/*/*"]
+older_than = "1d"
+unattended = false
+
 [targets.brew-autoremove]
 command = ["brew", "autoremove"]
 requires = "brew"
@@ -300,7 +306,8 @@ unattended = true
   change, such as `older_than = "30d"` in `[targets.codex-tmp]`.
 - `targets.<name>.unattended`: whether an unattended run runs the target. Every
   table takes it. It defaults to `true` for the built-in targets except
-  `containers`, and to `false` for `containers` and for every target you add.
+  `containers` and `tmp`, and to `false` for those two and for every target
+  you add.
 
 A path target removes each path that matches one of its `paths` once nothing
 in it changed for `older_than`:
@@ -311,7 +318,7 @@ in it changed for `older_than`:
 - `older_than`: an age in days, such as `"14d"`.
 - `type` (optional): set it to `"file"` to remove only regular files, so a
   folder or a symlink that matches stays. Without it, a match of any type
-  goes.
+  goes, except a socket, which always stays.
 
 To add a path target, give it a table of its own:
 
@@ -323,7 +330,14 @@ older_than = "30d"
 
 balai asks once for each path target that has paths to remove. It never
 removes a path outside your home folder, after it resolves symlinks, and lists
-such a match as skipped in the plan.
+such a match as skipped in the plan. One exception: a path target may remove
+an entry inside `/private/tmp` that you own, but never `/private/tmp` itself.
+
+The `tmp` target cleans `/private/tmp` and each Claude Code session folder in
+it. It skips an entry that a running process of yours has as its working
+folder, or that holds such a folder, from one `lsof` call. When `lsof` fails,
+balai skips the target and lists it under Skipped checks. It leaves
+`$TMPDIR` to macOS.
 
 A command target runs a tool's own cleanup command when the tool is
 installed:
