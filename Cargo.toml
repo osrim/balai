@@ -18,6 +18,7 @@ rustix = { version = "1.1.6", features = ["process", "termios"] }
 serde = { version = "1.0.230", features = ["derive"] }
 signal-hook = "0.4.6"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
+toml_edit = "0.25.21"
 
 [dev-dependencies]
 rustix = { version = "1.1.6", features = ["pty", "termios"] }

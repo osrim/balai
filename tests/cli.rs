@@ -162,7 +162,7 @@ fn a_dry_run_reports_a_closed_stdout_pipe() {
 }
 
 #[test]
-fn a_missing_config_names_its_path_and_hints_at_an_example() {
+fn a_missing_config_names_its_path_and_hints_at_setup() {
     let output = Env::new().balai(&["clean", "--dry-run"]);
 
     let lines = error_lines(&output);
@@ -173,11 +173,7 @@ fn a_missing_config_names_its_path_and_hints_at_an_example() {
     );
     assert_eq!(
         hint(&lines),
-        Some("create it with the folders that hold your projects, for example:")
-    );
-    assert!(
-        lines.contains(&"    scan_folders = [\"~/projects\"]".to_owned()),
-        "{lines:?}"
+        Some("run balai setup to choose the folders that hold your projects")
     );
 }
 

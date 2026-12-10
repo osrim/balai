@@ -42,11 +42,13 @@ balai leaves these out:
 
 Built so far: the worktree, Worktrunk trash, path, command, and container
 targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`),
-`--repo` and `--unattended`, `unattended_fetch`, the unattended run's log, and
-the Homebrew tap. The other decisions on this page are settled and come later:
-scan folder depths, the reviews of worktrees outside every scan folder, the
-weekly check for suggested scan folders, `balai setup`, the known tools, the schedule, the log, the home screen,
-the plan view, the run record, and every other target.
+`--repo` and `--unattended`, `unattended_fetch`, the unattended run's log,
+`balai setup` with the scan folders, the unattended targets and the fetch,
+asked at the prompt, and the Homebrew tap. The other decisions on this page
+are settled and come later: scan folder depths, the reviews of worktrees
+outside every scan folder, the weekly check for suggested scan folders, the
+known tools, the schedule, the log, the home screen, the plan view, the setup
+screen, the run record, and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
 - **Platform:** macOS. Linux support comes later.
