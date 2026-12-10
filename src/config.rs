@@ -100,7 +100,7 @@ older_than = "14d"
 [mise-prune]
 command = ["mise", "prune", "--yes"]
 requires = "mise"
-dry_run = ["mise", "prune", "--dry-run"]
+dry_run = ["mise", "ls", "--prunable"]
 "#;
 
 const WORKTRUNK_TRASH: &str = "worktrunk-trash";
@@ -638,7 +638,7 @@ mod tests {
     fn mise_prune() -> CommandTarget {
         with_dry_run(
             command_target("mise-prune", &["mise", "prune", "--yes"], "mise"),
-            &["mise", "prune", "--dry-run"],
+            &["mise", "ls", "--prunable"],
         )
     }
 
@@ -841,7 +841,7 @@ mod tests {
             targets.commands[1],
             with_dry_run(
                 command_target("mise-prune", &["mise", "prune", "-y"], "mise"),
-                &["mise", "prune", "--dry-run"],
+                &["mise", "ls", "--prunable"],
             )
         );
     }

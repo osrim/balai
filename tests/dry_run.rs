@@ -2725,7 +2725,7 @@ fn a_dry_run_that_fails_is_a_failed_step_and_exits_1() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\nFailed\n  x mise-prune: mise prune --dry-run exited with code 1\n    \
+            "\nFailed\n  x mise-prune: mise ls --prunable exited with code 1\n    \
              mise ERROR config not trusted\n"
         ),
         "{stdout}"
@@ -2746,7 +2746,7 @@ fn a_dry_run_past_the_deadline_is_a_failed_step() {
     assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert!(
-        stdout.contains("x mise-prune: mise prune --dry-run didn't finish within 1 s\n"),
+        stdout.contains("x mise-prune: mise ls --prunable didn't finish within 1 s\n"),
         "{stdout}"
     );
 }

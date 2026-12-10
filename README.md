@@ -57,6 +57,8 @@ balai has no release yet, so you build it from source. You need:
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`) 2.57 or newer,
   logged in. Without it, balai can't see merged pull requests, and reports
   that check as skipped.
+- Optional: [mise](https://mise.jdx.dev) 2025.1.5 or newer, for the
+  `mise-prune` target. With an older mise, its dry run fails.
 
 Clone the repository and install the binary:
 
@@ -152,7 +154,7 @@ dry_run = ["brew", "autoremove", "--dry-run"]
 [targets.mise-prune]
 command = ["mise", "prune", "--yes"]
 requires = "mise"
-dry_run = ["mise", "prune", "--dry-run"]
+dry_run = ["mise", "ls", "--prunable"]
 ```
 
 - `roots` (required): the folders that hold your projects. balai looks for
