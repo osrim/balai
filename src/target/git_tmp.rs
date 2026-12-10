@@ -126,7 +126,7 @@ impl Target for GitTmp<'_> {
                 if !unchanged_since(&path, self.cutoff) {
                     continue;
                 }
-                match safety::removable_entry(&path, self.home) {
+                match safety::removable_entry(&path, self.home, None) {
                     Ok(_) => self.files.push(TmpFile {
                         repo: repo.main.clone(),
                         path,
@@ -179,6 +179,7 @@ impl Target for GitTmp<'_> {
             activity: REMOVING,
             items: self.items(),
             home: self.home,
+            tmp: None,
             recheck: &|path| Ok(unchanged_since(path, cutoff)),
         };
         self.removal.ask(prompt, batch)

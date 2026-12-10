@@ -2452,7 +2452,7 @@ fn a_limited_run_with_nothing_to_clean_names_its_repositories() {
         assert_eq!(
             text(&output.stdout),
             format!(
-                "{TITLE}\n{expected}\nLeft out by --repo: codex-tmp, t3-logs, brew-autoremove, mise-prune and containers.\n"
+                "{TITLE}\n{expected}\nLeft out by --repo: codex-tmp, t3-logs, tmp, brew-autoremove, mise-prune and containers.\n"
             ),
             "{args:?}"
         );
@@ -2661,6 +2661,36 @@ fn lists_each_built_in_path_target_in_its_own_section() {
 }
 
 #[test]
+fn the_tmp_target_lists_old_entries_after_the_other_built_in_path_targets() {
+    let fixture = Fixture::new();
+    let a_day = Duration::from_secs(25 * 60 * 60);
+    fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+    fixture.tmp_file("pytest-of-someone/old.txt", a_day);
+    fixture.tmp_file("fresh/new.txt", AN_HOUR);
+    fixture.tmp_file("claude-501/project/old-session/out.txt", a_day);
+    fixture.tmp_file("claude-501/project/new-session/out.txt", AN_HOUR);
+    let tmp = fixture.tmp();
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = without_sizes(&text(&output.stdout));
+    assert!(
+        stdout.contains(&format!(
+            "\n+ Remove 1 codex-tmp path  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n\
+             + Remove 2 tmp paths  <size>\n  \
+             {tmp}/claude-501/project/old-session  <size>\n  \
+             {tmp}/pytest-of-someone  <size>\n",
+            tmp = tmp.display()
+        )),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn a_path_target_from_the_config_has_its_own_section() {
     let fixture = Fixture::new();
     fixture.home_file("build/old.log", Duration::from_secs(2 * 24 * 60 * 60));
@@ -2723,7 +2753,7 @@ fn repo_leaves_out_the_path_targets_and_names_them() {
     assert!(!stdout.contains("git-old"), "{stdout}");
     assert!(
         stdout.ends_with(
-            "\nLeft out by --repo: codex-tmp, t3-logs, brew-autoremove, mise-prune and containers.\n"
+            "\nLeft out by --repo: codex-tmp, t3-logs, tmp, brew-autoremove, mise-prune and containers.\n"
         ),
         "{stdout}"
     );

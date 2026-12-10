@@ -165,6 +165,7 @@ impl Target for WorktrunkTrash<'_> {
             activity: REMOVING,
             items: self.items(),
             home: self.home,
+            tmp: None,
             recheck: &|_| Ok(true),
         };
         self.removal.ask(prompt, batch)

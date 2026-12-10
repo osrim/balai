@@ -271,7 +271,8 @@ inferred and needs a source before it's built.
   to the last file of a folder, changed within that age. balai lists a match
   inside another old match once, as part of it. `type = "file"` limits the
   target to regular files: the plan leaves out a match of another type, such
-  as a folder or a symlink. Without `type`, a match of any type goes.
+  as a folder or a symlink. Without `type`, a match of any type goes, except a
+  socket, which no path target matches.
 - Two path targets are built in and on by default: `codex-tmp` removes
   Codex's temporary checkouts, `~/.codex/.tmp/git-*`, and `t3-logs` removes
   the log files in T3 Code's logs folder, `~/.t3/userdata/logs/*`, and in its
@@ -289,8 +290,9 @@ inferred and needs a source before it's built.
   Code session folder, `/private/tmp/claude-*/*/*`, since the `claude-<uid>`
   folder stays fresh while any session runs. It never matches a socket, and it
   skips an entry that a running process of the current user has as its
-  working folder, which one `lsof -a -d cwd -u <uid>` call lists. When that
-  call fails, balai skips the target and reports a skipped check. macOS
+  working folder, or that holds such a folder, from the folders one
+  `lsof -a -d cwd -u <uid>` call lists. When that call fails, balai skips
+  the target and reports a skipped check. macOS
   deletes these files after 3 days or on restart; the target shortens the
   wait. `$TMPDIR` stays with macOS, because running apps keep live state
   there.
