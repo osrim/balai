@@ -666,4 +666,51 @@ fn a_launch_agent_launchd_refuses_fails_setup_with_launchctls_error() {
         ),
         "{screen}"
     );
+    assert!(!launch_agent(&fixture).exists());
+}
+
+#[test]
+fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads_it() {
+    let fixture = Fixture::new();
+    write_launch_agent(&fixture, &WEEKDAYS_AT_NOON);
+    let previous = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    fixture.write_script(
+        "launchctl",
+        &format!(
+            "printf '%s\\n' \"$*\" >> \"{}\"\n[ \"$1\" = bootstrap ] || exit 0\n\
+             echo 'Bootstrap failed: 5: Input/output error' >&2\nexit 5\n",
+            launchctl_log(&fixture).display()
+        ),
+    );
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press("e");
+    session.send(ENTER);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        screen.ends_with("5: Bootstrap failed: 5: Input/output error"),
+        "{screen}"
+    );
+    assert_eq!(
+        fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent"),
+        previous
+    );
+    let bootstrap =
+        "bootstrap gui/<uid> <root>/home/Library/LaunchAgents/io.github.osrim.balai.plist\n";
+    assert_eq!(
+        launchctl_calls(&fixture),
+        format!("bootout gui/<uid>/io.github.osrim.balai\n{bootstrap}{bootstrap}")
+    );
 }

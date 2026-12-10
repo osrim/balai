@@ -96,7 +96,7 @@ pub fn read(home: &Path) -> Result<Option<Schedule>> {
 }
 
 /// Writes the LaunchAgent with this process's `PATH` and `XDG_CONFIG_HOME`, and loads it in
-/// place of the one launchd has.
+/// place of the one launchd has. When launchd refuses it, the previous LaunchAgent goes back.
 pub fn turn_on(home: &Path, schedule: Schedule) -> Result<()> {
     let path = path(home);
     let shown = display::folder(&path, home);
@@ -110,14 +110,27 @@ pub fn turn_on(home: &Path, schedule: Schedule) -> Result<()> {
         env::var_os("XDG_CONFIG_HOME").as_deref(),
         &run_log::path(home),
     );
+    let previous = fs::read(&path).ok();
     unload()?;
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
     }
     fs::write(&path, plist).with_context(|| format!("can't write {shown}"))?;
-    let output = launchctl(&["bootstrap".as_ref(), domain().as_ref(), path.as_os_str()])?;
+    let output = bootstrap(&path)?;
     if !output.status.success() {
-        bail!(failed("bootstrap", &output));
+        let refused = failed("bootstrap", &output);
+        // shortcut: a failed restore goes unreported, since the refusal is the error to act on.
+        match previous {
+            Some(previous) => {
+                if fs::write(&path, previous).is_ok() {
+                    let _ = bootstrap(&path);
+                }
+            }
+            None => {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        bail!(refused);
     }
     Ok(())
 }
@@ -136,6 +149,10 @@ fn path(home: &Path) -> PathBuf {
 
 fn domain() -> String {
     format!("gui/{}", rustix::process::getuid().as_raw())
+}
+
+fn bootstrap(path: &Path) -> Result<Output> {
+    launchctl(&["bootstrap".as_ref(), domain().as_ref(), path.as_os_str()])
 }
 
 fn unload() -> Result<()> {
