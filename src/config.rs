@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
+use serde::de::{Deserializer, MapAccess, Visitor};
 
 use crate::display;
 use crate::error::Hinted;
@@ -15,13 +16,12 @@ const CREATE_HINT: &str = r#"create it with the folders that hold your projects,
 
     roots = ["~/projects"]
 
-    [worktrees]
+    [targets.worktrees]
     idle_days = 3"#;
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
     pub roots: Vec<PathBuf>,
-    pub worktrees: Worktrees,
     pub targets: Targets,
 }
 
@@ -31,9 +31,42 @@ pub struct Config {
 struct File {
     roots: Option<Vec<PathBuf>>,
     #[serde(default)]
+    targets: TargetTables,
+}
+
+/// The `[targets]` tables, where `worktrees` takes its own keys.
+#[derive(Default)]
+struct TargetTables {
     worktrees: Worktrees,
-    #[serde(default)]
-    targets: BTreeMap<String, Table>,
+    others: BTreeMap<String, Table>,
+}
+
+impl<'de> Deserialize<'de> for TargetTables {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TargetTablesVisitor;
+
+        impl<'de> Visitor<'de> for TargetTablesVisitor {
+            type Value = TargetTables;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a table of target tables")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<TargetTables, A::Error> {
+                let mut tables = TargetTables::default();
+                while let Some(name) = map.next_key::<String>()? {
+                    if name == WORKTREES {
+                        tables.worktrees = map.next_value()?;
+                    } else {
+                        tables.others.insert(name, map.next_value()?);
+                    }
+                }
+                Ok(tables)
+            }
+        }
+
+        deserializer.deserialize_map(TargetTablesVisitor)
+    }
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -51,6 +84,7 @@ impl Default for Worktrees {
 /// The targets the config turns on.
 #[derive(Debug, PartialEq)]
 pub struct Targets {
+    pub worktrees: Worktrees,
     pub worktrunk_trash: bool,
     pub containers: bool,
     /// In the order of their names.
@@ -110,6 +144,7 @@ requires = "mise"
 dry_run = ["mise", "ls", "--prunable"]
 "#;
 
+const WORKTREES: &str = "worktrees";
 const WORKTRUNK_TRASH: &str = "worktrunk-trash";
 const CONTAINERS: &str = "containers";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -218,22 +253,19 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     let targets = targets(file.targets, home).map_err(|(problem, hint)| {
         Hinted::new(format!("invalid config at {shown}\n{problem}"), hint)
     })?;
-    Ok(Config {
-        roots,
-        worktrees: file.worktrees,
-        targets,
-    })
+    Ok(Config { roots, targets })
 }
 
 /// The built-in targets with the user's tables over them, or the problem and its hint.
-fn targets(user: BTreeMap<String, Table>, home: &Path) -> Result<Targets, (String, &'static str)> {
+fn targets(user: TargetTables, home: &Path) -> Result<Targets, (String, &'static str)> {
     let mut tables: BTreeMap<String, Table> =
         toml::from_str(BUILT_IN_TARGETS).expect("the built-in targets parse");
-    for (name, table) in user {
+    for (name, table) in user.others {
         let built_in = tables.remove(&name).unwrap_or_default();
         tables.insert(name, built_in.overridden_by(table));
     }
     let mut targets = Targets {
+        worktrees: user.worktrees,
         worktrunk_trash: true,
         containers: true,
         paths: Vec::new(),
@@ -529,7 +561,7 @@ mod tests {
     #[test]
     fn an_invalid_config_renders_as_screen_27() {
         let (home, path) = config_in_home(Some(
-            "roots = [\"~/projects\"]\n\n[worktrees]\nidle_day = 3\n",
+            "roots = [\"~/projects\"]\n\n[targets.worktrees]\nidle_day = 3\n",
         ));
 
         let error = read(&path, home.path()).unwrap_err();
@@ -540,7 +572,7 @@ mod tests {
     #[test]
     fn a_syntax_error_renders_as_screen_27() {
         let (home, path) = config_in_home(Some(
-            "roots = [\"~/projects\"\n\n[worktrees]\nidle_days = 3\n",
+            "roots = [\"~/projects\"\n\n[targets.worktrees]\nidle_days = 3\n",
         ));
 
         let error = read(&path, home.path()).unwrap_err();
@@ -565,7 +597,7 @@ mod tests {
 
     #[test]
     fn a_config_without_roots_renders_as_screen_28() {
-        let (home, path) = config_in_home(Some("[worktrees]\nidle_days = 3\n"));
+        let (home, path) = config_in_home(Some("[targets.worktrees]\nidle_days = 3\n"));
 
         let error = read(&path, home.path()).unwrap_err();
 
@@ -606,23 +638,44 @@ mod tests {
 
     #[test]
     fn read_defaults_idle_days_to_three() {
-        let (_dir, path) = write_config(r#"roots = ["/srv/code"]"#);
-
-        assert_eq!(read(&path, Path::new(HOME)).unwrap().worktrees.idle_days, 3);
+        assert_eq!(targets_of("").worktrees.idle_days, 3);
     }
 
     #[test]
     fn read_defaults_idle_days_in_an_empty_worktrees_table() {
-        let (_dir, path) = write_config("roots = []\n\n[worktrees]\n");
-
-        assert_eq!(read(&path, Path::new(HOME)).unwrap().worktrees.idle_days, 3);
+        assert_eq!(targets_of("[targets.worktrees]\n").worktrees.idle_days, 3);
     }
 
     #[test]
     fn read_takes_idle_days_from_the_worktrees_table() {
+        let idle_days = targets_of("[targets.worktrees]\nidle_days = 7\n")
+            .worktrees
+            .idle_days;
+
+        assert_eq!(idle_days, 7);
+    }
+
+    #[test]
+    fn read_rejects_a_top_level_worktrees_table() {
         let (_dir, path) = write_config("roots = []\n\n[worktrees]\nidle_days = 7\n");
 
-        assert_eq!(read(&path, Path::new(HOME)).unwrap().worktrees.idle_days, 7);
+        let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
+
+        assert!(error.contains("line 3"), "{error}");
+        assert!(error.contains("unknown field `worktrees`"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_worktrees_table_is_an_error_that_names_it() {
+        let (_dir, path) = write_config("roots = []\n\n[targets.worktrees]\nenabled = false\n");
+
+        let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
+
+        assert!(error.contains("line 4"), "{error}");
+        assert!(
+            error.contains("unknown field `enabled`, expected `idle_days`"),
+            "{error}"
+        );
     }
 
     fn targets_of(text: &str) -> Targets {
@@ -679,6 +732,7 @@ mod tests {
         assert_eq!(
             targets_of(""),
             Targets {
+                worktrees: Worktrees { idle_days: 3 },
                 worktrunk_trash: true,
                 containers: true,
                 paths: vec![
@@ -1040,7 +1094,8 @@ mod tests {
 
     #[test]
     fn read_points_at_a_wrong_type() {
-        let (_dir, path) = write_config("roots = []\n\n[worktrees]\nidle_days = \"three\"\n");
+        let (_dir, path) =
+            write_config("roots = []\n\n[targets.worktrees]\nidle_days = \"three\"\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
@@ -1059,7 +1114,7 @@ mod tests {
 
     #[test]
     fn read_requires_roots() {
-        let (_dir, path) = write_config("[worktrees]\nidle_days = 3\n");
+        let (_dir, path) = write_config("[targets.worktrees]\nidle_days = 3\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 

@@ -42,7 +42,7 @@ impl Fixture {
             fixture.write_script(program, "");
         }
         fixture.write_config(&format!(
-            "roots = [{:?}]\n\n[worktrees]\nidle_days = 3\n",
+            "roots = [{:?}]\n\n[targets.worktrees]\nidle_days = 3\n",
             fixture.projects()
         ));
         fixture

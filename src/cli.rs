@@ -38,8 +38,9 @@ fn clean_explanation() -> String {
 balai looks one folder below each root in its config file (by default
 ~/.config/balai/config.toml) for git repositories, and checks their linked
 worktrees. A worktree is idle when neither its files nor its git state changed
-for idle_days (3 by default). An idle worktree has landed when its commit is
-in the default branch, or is the exact commit of a merged pull request.
+for idle_days in [targets.worktrees] (3 by default). An idle worktree has
+landed when its commit is in the default branch, or is the exact commit of a
+merged pull request.
 
 balai prints the plan, then asks once before it removes the landed worktrees
 without changes or submodules, deletes each of their branches that points at

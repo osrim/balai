@@ -182,8 +182,9 @@ fn a_missing_config_names_its_path_and_hints_at_an_example() {
 
 #[test]
 fn a_config_syntax_error_shows_toml_s_caret_block_then_a_hint() {
-    let output = Env::with_config("roots = [\"~/projects\"\n\n[worktrees]\nidle_days = 3\n")
-        .balai(&["clean", "--dry-run"]);
+    let output =
+        Env::with_config("roots = [\"~/projects\"\n\n[targets.worktrees]\nidle_days = 3\n")
+            .balai(&["clean", "--dry-run"]);
 
     let lines = error_lines(&output);
     assert_eq!(output.status.code(), Some(1), "{lines:?}");
@@ -193,7 +194,7 @@ fn a_config_syntax_error_shows_toml_s_caret_block_then_a_hint() {
             "error: invalid config at ~/.config/balai/config.toml",
             "  TOML parse error at line 3, column 1",
             "    |",
-            "  3 | [worktrees]",
+            "  3 | [targets.worktrees]",
             "    | ^",
             "  missing comma between array elements, expected `,`",
             "hint: fix the line shown",
@@ -203,7 +204,8 @@ fn a_config_syntax_error_shows_toml_s_caret_block_then_a_hint() {
 
 #[test]
 fn a_config_without_roots_hints_at_the_key_instead_of_showing_toml() {
-    let output = Env::with_config("[worktrees]\nidle_days = 3\n").balai(&["clean", "--dry-run"]);
+    let output =
+        Env::with_config("[targets.worktrees]\nidle_days = 3\n").balai(&["clean", "--dry-run"]);
 
     let lines = error_lines(&output);
     assert_eq!(output.status.code(), Some(1), "{lines:?}");
