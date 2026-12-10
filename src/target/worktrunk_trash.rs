@@ -161,6 +161,14 @@ impl Target for WorktrunkTrash<'_> {
         Box::new(self.removal.outcome(&self.noun, self.home, view.width))
     }
 
+    fn planned_size(&self) -> Option<Size> {
+        (!self.entries.is_empty()).then(|| self.total())
+    }
+
+    fn freed(&self) -> Option<Size> {
+        self.removal.freed()
+    }
+
     fn has_failed_steps(&self) -> bool {
         !self.failures.is_empty() || self.removal.has_failed_steps()
     }
@@ -430,6 +438,7 @@ mod tests {
              app    feature-x-1733000000  400.0 MB\n  \
              infra  old-1732000000        800.0 MB\n"
         );
+        assert_eq!(trash.planned_size(), Some(trash.total()));
     }
 
     #[test]
@@ -454,6 +463,7 @@ mod tests {
             render(&*trash.outcome(VIEW)),
             format!("\nRemoved 2 Worktrunk trash entries. Freed {total}.\n")
         );
+        assert_eq!(trash.freed(), Some(total));
         assert!(!trash.has_failed_steps());
     }
 
@@ -473,6 +483,7 @@ mod tests {
             render(&*trash.outcome(VIEW)),
             "\nKept 1 Worktrunk trash entry.\n"
         );
+        assert_eq!(trash.freed(), None);
     }
 
     #[test]

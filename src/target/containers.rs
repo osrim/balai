@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
+use std::ops::Add;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -565,6 +566,20 @@ impl Target for Containers<'_> {
         })
     }
 
+    fn planned_size(&self) -> Option<Size> {
+        self.with_work().next().map(|_| Size::UNKNOWN)
+    }
+
+    fn freed(&self) -> Option<Size> {
+        let Ran::Pruned { freed, .. } = &self.ran else {
+            return None;
+        };
+        freed
+            .iter()
+            .map(|(_, size)| size.unwrap_or(Size::UNKNOWN))
+            .reduce(Add::add)
+    }
+
     fn has_failed_steps(&self) -> bool {
         !self.plan_failures.is_empty()
             || matches!(&self.ran, Ran::Pruned { failures, .. } if !failures.is_empty())
@@ -909,6 +924,10 @@ mod tests {
             render(&*containers.outcome(VIEW)),
             "\nPruned Docker. Freed 1.2 GB.\n"
         );
+        assert_eq!(
+            containers.freed().map(|size| size.to_string()).as_deref(),
+            Some("1.2 GB")
+        );
         assert!(!containers.has_failed_steps());
     }
 
@@ -958,6 +977,7 @@ mod tests {
         );
         let mut containers = planned(vec![fakes.runtime(Kind::Podman, &cases)]);
 
+        assert_eq!(containers.planned_size(), Some(Size::UNKNOWN));
         assert_eq!(
             render(&*containers.listing(VIEW)),
             "\n+ Prune Podman  size unknown\n  container  old-web-1\n  network    old_net\n  \
@@ -986,6 +1006,7 @@ mod tests {
             ]
         );
         assert_eq!(render(&*containers.outcome(VIEW)), "\nPruned Podman.\n");
+        assert_eq!(containers.freed(), Some(Size::UNKNOWN));
     }
 
     #[test]
@@ -998,6 +1019,7 @@ mod tests {
         applied.unwrap();
         assert!(script.questions.is_empty());
         assert_eq!(render(&*containers.listing(VIEW)), "");
+        assert_eq!(containers.planned_size(), None);
         assert!(containers.dry_run_work().is_empty());
         assert_eq!(render(&*containers.outcome(VIEW)), "");
     }
@@ -1089,6 +1111,7 @@ mod tests {
             render(&*containers.outcome(VIEW)),
             "\nDidn't prune Docker.\n"
         );
+        assert_eq!(containers.freed(), None);
     }
 
     #[test]

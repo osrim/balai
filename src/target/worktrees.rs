@@ -1,5 +1,6 @@
 use std::fmt;
 use std::mem;
+use std::ops::Add;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -15,6 +16,7 @@ use crate::prompt::{Interrupted, Launch, Prompt};
 use crate::removal::{self, Summary};
 use crate::review;
 use crate::screen::Render;
+use crate::size::Size;
 use crate::term::Decision;
 use crate::worktrees::Discovery;
 
@@ -107,6 +109,19 @@ impl Target for Worktrees<'_> {
             worktrees: self,
             width: view.width,
         })
+    }
+
+    fn planned_size(&self) -> Option<Size> {
+        let plan = &self.plan;
+        plan.to_remove
+            .iter()
+            .chain(plan.reviews.iter().map(|review| &review.candidate))
+            .map(|candidate| candidate.size)
+            .reduce(Add::add)
+    }
+
+    fn freed(&self) -> Option<Size> {
+        (self.summary.removed > 0).then_some(self.summary.freed)
     }
 
     fn has_failed_steps(&self) -> bool {

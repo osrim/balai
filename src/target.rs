@@ -6,6 +6,7 @@ pub mod worktrees;
 pub mod worktrunk_trash;
 
 use std::fmt;
+use std::ops::Add;
 
 use anyhow::Result;
 
@@ -13,6 +14,7 @@ use crate::display::{self, join_and};
 use crate::progress::Progress;
 use crate::prompt::{Launch, Prompt};
 use crate::screen::Render;
+use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
 
@@ -39,11 +41,17 @@ pub trait Target {
     /// What `balai clean` would do with the plan, as clauses of the note after a dry run's
     /// listing; empty when it would do nothing.
     fn dry_run_work(&self) -> Vec<String>;
+    /// The size of every candidate the plan lists, a lower bound when one has no size; `None`
+    /// when it lists none.
+    fn planned_size(&self) -> Option<Size>;
     /// Asks the target's questions and removes what the answers allow; fails with
     /// `Interrupted` when Ctrl-C stops a question.
     fn apply(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()>;
     /// What the run removed and kept, and the steps that failed, for stdout after the questions.
     fn outcome(&self, view: View) -> Box<dyn Render + '_>;
+    /// The space the run freed, a lower bound when what it ran reports no size; `None` when it
+    /// removed and ran nothing.
+    fn freed(&self) -> Option<Size>;
     /// Whether a step failed, while planning or applying the plan.
     fn has_failed_steps(&self) -> bool;
 }
@@ -62,6 +70,48 @@ pub fn limit_to_repositories<'a>(
         .map(|target| target.name().to_owned())
         .collect();
     (kept, names)
+}
+
+/// The sum of the sizes the targets give, when more than one target gives one and balai measured
+/// some of it; a single target's own size already shows its total.
+pub fn run_total(sizes: impl IntoIterator<Item = Option<Size>>) -> Option<Size> {
+    let sizes: Vec<Size> = sizes.into_iter().flatten().collect();
+    if sizes.len() < 2 {
+        return None;
+    }
+    sizes
+        .into_iter()
+        .reduce(Add::add)
+        .filter(|total| *total != Size::UNKNOWN)
+}
+
+/// The line that ends the plan: the size of what every target lists; empty when it lists nothing.
+pub struct PlanTotal(pub Option<Size>);
+
+impl Render for PlanTotal {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let Some(size) = self.0 else {
+            return Ok(());
+        };
+        let heading = decision.style(style::HEADING);
+        let muted = decision.style(style::MUTED);
+        writeln!(f)?;
+        writeln!(f, "{heading}Total{heading:#}  {muted}{size}{muted:#}")
+    }
+}
+
+/// The line that ends the summary: the space every target freed; empty when none freed any.
+pub struct FreedTotal(pub Option<Size>);
+
+impl Render for FreedTotal {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let Some(size) = self.0 else {
+            return Ok(());
+        };
+        let heading = decision.style(style::HEADING);
+        writeln!(f)?;
+        writeln!(f, "{heading}Freed {size} in total.{heading:#}")
+    }
 }
 
 /// The plan's line that names the targets `--repo` left out; empty when it left out none.
@@ -95,6 +145,17 @@ mod tests {
         in_repositories: bool,
     }
 
+    const fn exact(bytes: u64) -> Size {
+        Size {
+            bytes,
+            is_lower_bound: false,
+        }
+    }
+
+    fn render(value: &dyn Render) -> String {
+        Styled::new(value, Decision::PLAIN).to_string()
+    }
+
     impl Target for Fake {
         fn name(&self) -> &str {
             self.name
@@ -114,12 +175,20 @@ mod tests {
             Vec::new()
         }
 
+        fn planned_size(&self) -> Option<Size> {
+            None
+        }
+
         fn apply(&mut self, _: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
             Ok(())
         }
 
         fn outcome(&self, _: View) -> Box<dyn Render + '_> {
             Box::new(String::new())
+        }
+
+        fn freed(&self) -> Option<Size> {
+            None
         }
 
         fn has_failed_steps(&self) -> bool {
@@ -180,6 +249,65 @@ mod tests {
         assert_eq!(
             line(&left_out, 30),
             "\nLeft out by --repo: Codex\ncheckouts and T3 Code logs.\n"
+        );
+    }
+
+    #[test]
+    fn the_totals_of_measured_targets_add_their_sizes() {
+        let sizes = [Some(exact(44_900_000)), None, Some(exact(1_200_000))];
+
+        assert_eq!(render(&PlanTotal(run_total(sizes))), "\nTotal  46.1 MB\n");
+        assert_eq!(
+            render(&FreedTotal(run_total(sizes))),
+            "\nFreed 46.1 MB in total.\n"
+        );
+    }
+
+    #[test]
+    fn a_target_without_a_size_makes_the_totals_a_lower_bound() {
+        let sizes = [Some(exact(44_900_000)), Some(Size::UNKNOWN)];
+
+        assert_eq!(
+            render(&PlanTotal(run_total(sizes))),
+            "\nTotal  at least 44.9 MB\n"
+        );
+        assert_eq!(
+            render(&FreedTotal(run_total(sizes))),
+            "\nFreed at least 44.9 MB in total.\n"
+        );
+    }
+
+    #[test]
+    fn with_no_target_listing_or_freeing_anything_there_is_no_total() {
+        assert_eq!(run_total([None, None]), None);
+        assert_eq!(
+            run_total([None, Some(Size::UNKNOWN), Some(Size::UNKNOWN)]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_single_target_has_no_run_total() {
+        assert_eq!(run_total([Some(exact(44_900_000)), None]), None);
+        assert_eq!(render(&PlanTotal(None)), "");
+        assert_eq!(render(&FreedTotal(None)), "");
+    }
+
+    #[test]
+    fn the_totals_are_bold_with_the_plan_size_faint() {
+        let total = Some(exact(2_000));
+        let colour = Decision {
+            colour: true,
+            unicode: false,
+        };
+
+        assert_eq!(
+            Styled::new(&PlanTotal(total), colour).to_string(),
+            "\n\x1b[1mTotal\x1b[0m  \x1b[2m2.0 kB\x1b[0m\n"
+        );
+        assert_eq!(
+            Styled::new(&FreedTotal(total), colour).to_string(),
+            "\n\x1b[1mFreed 2.0 kB in total.\x1b[0m\n"
         );
     }
 }

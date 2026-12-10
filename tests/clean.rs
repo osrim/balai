@@ -1129,8 +1129,14 @@ fn asks_once_about_the_trash_after_the_landed_question_and_removes_it_on_yes() {
     );
     assert!(
         summary
-            .last()
-            .is_some_and(|line| line.starts_with("Removed 1 Worktrunk trash entry. Freed ")),
+            .iter()
+            .any(|line| line.starts_with("Removed 1 Worktrunk trash entry. Freed ")),
+        "{screen}"
+    );
+    assert!(
+        summary.last().is_some_and(|line| line.starts_with("Freed ")
+            && !line.starts_with("Freed at least")
+            && line.ends_with(" in total.")),
         "{screen}"
     );
     assert!(!worktrees.landed().exists(), "{screen}");
@@ -1249,9 +1255,14 @@ fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allo
             .any(|line| line.starts_with("Removed 1 codex-tmp path. Freed ")),
         "{screen}"
     );
-    assert_eq!(
-        summary.last().map(String::as_str),
-        Some("Kept 1 t3-logs path."),
+    assert!(
+        summary.iter().any(|line| line == "Kept 1 t3-logs path."),
+        "{screen}"
+    );
+    assert!(
+        summary
+            .last()
+            .is_some_and(|line| line.starts_with("Freed ") && line.ends_with(" in total.")),
         "{screen}"
     );
     assert!(!trash.exists(), "{screen}");
@@ -1370,7 +1381,7 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
     let question = "? Remove 1 stopped container with its data from Docker?";
 
     session.wait_for_question(LANDED_QUESTION);
-    session.send("n\r");
+    session.send("y\r");
     session.wait_for_question(TRASH_QUESTION);
     session.send("n\r");
     session.wait_for_question(question);
@@ -1389,9 +1400,77 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
         ["container prune", "image prune", "network prune"],
         "{screen}"
     );
+    let summary = lines_after(&ended, question);
+    assert!(
+        summary[0].starts_with("Removed 1 landed worktree. Freed "),
+        "{screen}"
+    );
     assert_eq!(
-        lines_after(&ended, question).last().map(String::as_str),
-        Some("Pruned Docker. Freed 1.2 GB."),
+        summary[1..],
+        [
+            "Deleted 1 branch: app landed",
+            "Kept 1 Worktrunk trash entry.",
+            "Pruned Docker. Freed 1.2 GB.",
+            "Freed 1.2 GB in total.",
+        ],
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
+    let (worktrees, _) = landed_and_trash();
+    let fixture = &worktrees.fixture;
+    fixture.write_script("brew", "echo \"brew $*\"\n");
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("y\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("n\r");
+    session.wait_for_question("? Run brew autoremove?");
+    session.send("y\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let summary = lines_after(&ended, "? Run brew autoremove?");
+    let freed = summary
+        .iter()
+        .find_map(|line| line.strip_prefix("Removed 1 landed worktree. Freed "))
+        .and_then(|rest| rest.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert_eq!(
+        summary.last(),
+        Some(&format!("Freed at least {freed} in total.")),
+        "{screen}"
+    );
+}
+
+#[test]
+fn no_to_every_question_shows_no_freed_total() {
+    let (worktrees, _) = landed_and_trash();
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("n\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("n\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert_eq!(
+        lines_after(&ended, TRASH_QUESTION)[..],
+        [
+            "Nothing removed.",
+            "Kept 1 landed worktree.",
+            "Kept 1 Worktrunk trash entry."
+        ],
         "{screen}"
     );
 }

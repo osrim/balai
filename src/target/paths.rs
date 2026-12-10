@@ -192,6 +192,14 @@ impl Target for Paths<'_> {
         Box::new(self.removal.outcome(&self.noun, self.home, view.width))
     }
 
+    fn planned_size(&self) -> Option<Size> {
+        (!self.candidates.is_empty()).then(|| self.total())
+    }
+
+    fn freed(&self) -> Option<Size> {
+        self.removal.freed()
+    }
+
     fn has_failed_steps(&self) -> bool {
         !self.failures.is_empty() || self.removal.has_failed_steps()
     }
@@ -622,6 +630,7 @@ mod tests {
              ~/.codex/.tmp/git-abc  400.0 MB\n  \
              ~/.codex/.tmp/git-de   800.0 MB\n"
         );
+        assert_eq!(paths.planned_size(), Some(paths.total()));
     }
 
     #[test]
@@ -657,6 +666,7 @@ mod tests {
             render(&*paths.outcome(VIEW)),
             format!("\nRemoved 2 codex-tmp paths. Freed {total}.\n")
         );
+        assert_eq!(paths.freed(), Some(total));
         assert!(!paths.has_failed_steps());
     }
 
@@ -672,6 +682,7 @@ mod tests {
         applied.unwrap();
         assert!(one.exists());
         assert_eq!(render(&*paths.outcome(VIEW)), "\nKept 1 codex-tmp path.\n");
+        assert_eq!(paths.freed(), None);
     }
 
     #[test]

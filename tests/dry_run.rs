@@ -201,6 +201,13 @@ fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
     }
 }
 
+/// The size after the plan's first heading, such as `44.9 MB` in `+ Remove 4 landed worktrees  44.9 MB · deletes 4 branches`.
+fn first_heading_size(listing: &str) -> &str {
+    let heading = body(listing).lines().next().expect("a heading");
+    let (_, details) = heading.split_once("  ").expect("details after the heading");
+    details.split(" · ").next().expect("a size")
+}
+
 #[test]
 fn lists_an_idle_worktree_with_its_size_and_the_total_in_the_heading() {
     let fixture = Fixture::new();
@@ -217,6 +224,53 @@ fn lists_an_idle_worktree_with_its_size_and_the_total_in_the_heading() {
         "{listing}"
     );
     assert!(!listing.contains("Total"), "{listing}");
+}
+
+#[test]
+fn a_plan_with_two_measured_targets_ends_with_their_total() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "feature");
+    fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+
+    let listing = fixture.listing();
+
+    assert!(
+        listing.contains("\n+ Remove 1 codex-tmp path  "),
+        "{listing}"
+    );
+    let total = listing
+        .strip_suffix('\n')
+        .and_then(|rest| rest.rsplit_once("\n\nTotal  "))
+        .map(|(_, total)| total)
+        .unwrap_or_else(|| panic!("no total at the end of:\n{listing}"));
+    assert!(
+        total.ends_with(" kB") && !total.starts_with("at least"),
+        "{listing}"
+    );
+}
+
+#[test]
+fn a_command_target_in_the_plan_makes_the_total_a_lower_bound() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "feature");
+    fixture.write_script(
+        "brew",
+        "echo \"==> Would autoremove 1 unneeded formula:\"\n",
+    );
+
+    let listing = fixture.listing();
+
+    let size = first_heading_size(&listing);
+    assert!(
+        listing.contains("\n+ Run brew-autoremove  size unknown\n"),
+        "{listing}"
+    );
+    assert!(
+        listing.ends_with(&format!("\n\nTotal  at least {size}\n")),
+        "{listing}"
+    );
 }
 
 #[test]
