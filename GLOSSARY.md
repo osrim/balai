@@ -49,7 +49,7 @@ _Avoid_: project folder, search folder
 
 **Suggested root**:
 A folder balai found, in a tool's config or under the home folder, that it
-offers to add to the roots.
+offers to add to the roots, or a root it offers to look deeper in.
 _Avoid_: candidate, found folder
 
 **Landed**:

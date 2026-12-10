@@ -78,8 +78,15 @@ attached, so an unattended run never waits for input.
 - The `[discovery]` table controls the weekly check. `tools = false` stops it
   from reading the tools' configs, and `home = false` stops it from scanning
   the home folder. Both default to `true`, and neither changes what setup
-  suggests. `never_suggest` lists the folders you answered "Never ask again"
-  to, such as `never_suggest = ["~/Desktop"]`.
+  suggests.
+- `never_suggest` lists the folders that setup and the weekly check never
+  suggest, such as `never_suggest = ["~/Desktop", "~/scratch/*"]`. Each entry
+  is a pattern with the rules of a path target's `paths` (see
+  [Targets](#targets)), and balai resolves symlinks before it compares. As in
+  a `.gitignore`, a folder is left out when it matches an entry or sits inside
+  a folder that matches one: `~/scratch/*` leaves out every folder below
+  `~/scratch`, but not `~/scratch` itself. "Never ask again" adds the exact
+  folder.
 - A root can set a depth for a tool that nests its worktrees, such as
   `{ path = "~/worktrees", depth = 2 }` for `<folder>/<repo>/<name>`. balai
   then looks up to that many levels below the root, and never inside a
@@ -234,13 +241,31 @@ inferred and needs a source before it's built.
   home folder for up to 10 seconds, as setup does. A dry run, a `--repo` run
   and an unattended run never check. balai stores the date of the last check
   with the run record.
-- A folder is a suggested root unless it is already a root, is in
-  `never_suggest`, or holds only repositories that balai already finds through
-  the roots. For each one, tool folders first, the run asks, such as "T3 Code
-  keeps worktrees in `~/wt`. Add it to your roots?" Yes adds the root and
-  plans it in this run. No asks again at the next weekly check. Never ask
-  again adds the folder to `never_suggest`. balai writes each answer to the
-  config right away, keeping its comments and order.
+- A folder is a suggested root unless `never_suggest` leaves it out or it
+  holds only repositories that balai already finds through the roots. So a
+  root too shallow for a tool's folder comes back, for its depth. For each
+  suggested root, tool folders first, the run asks, such as "T3 Code keeps
+  worktrees in `~/wt`. Add it to your roots?", or "T3 Code keeps worktrees 2
+  levels down in `~/worktrees`. Look 2 levels deep in this root?" Yes adds the
+  root, or raises its depth, and plans it in this run. No asks again at the
+  next weekly check. Never ask again adds the folder to `never_suggest`.
+  balai writes each answer to the config right away, keeping its comments and
+  order. After each Yes, the run works out the remaining suggested roots
+  again, so it doesn't ask about a folder whose repositories the new root
+  finds.
+- balai suggests a folder once, however many sources name it. Two paths name
+  the same folder once balai expands `~` and resolves symlinks. The question
+  names every known tool that names the folder, such as "T3 Code and `gwq`
+  keep worktrees in `~/worktrees`.", and leaves out the scan of the home
+  folder when a tool names the folder. The root gets the largest depth a
+  source gives, and the path the first source in the list of known tools
+  gives, with the home folder written as `~/`.
+- Setup lists the same suggested roots, and you pick any number of them. It
+  lists a folder inside another suggested root too, because a repository two
+  roots find counts once. A root too shallow for a tool's folder shows the new
+  depth and the tool, such as "`~/worktrees`: look 2 levels deep (T3 Code)",
+  and starts picked. Keeping it picked writes the depth. Setup never lowers a
+  depth.
 - An interactive run lists the landed worktrees and asks once to remove all of
   them. Then it asks about each review.
 - After the worktree questions, an interactive run asks once for each other
