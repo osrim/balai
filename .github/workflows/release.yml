@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to release again, for example v0.1.0
+        required: true
+        type: string
+
+permissions: {}
+# No cache saved by another workflow, such as CI on main, may feed a release.
+cache-mode: none
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+      # The release job installs nothing, so the checks run here.
+      - run: mise run ci
+        if: ${{ matrix.target == 'aarch64-apple-darwin' }}
+      - name: Build
+        run: |
+          mise exec -- rustup target add "$TARGET"
+          mise exec -- cargo build --locked --release --target "$TARGET"
+      # The runner is Apple silicon, so the x86_64 binary runs under Rosetta.
+      - name: Smoke test
+        run: scripts/smoke-test.sh "target/$TARGET/release/balai" "${TAG#v}"
+      - name: Pack
+        run: |
+          mkdir dist
+          cp "target/$TARGET/release/balai" LICENSE README.md dist/
+          tar czf "balai-$TARGET.tar.gz" -C dist balai LICENSE README.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: balai-${{ matrix.target }}
+          path: balai-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create, upload to, and publish the release
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Check the version and write the notes
+        run: scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: balai-*
+          path: dist
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: dist
+        run: shasum -a 256 balai-*.tar.gz > checksums.txt && cat checksums.txt
+      # Assets change only while the release is a draft: once published, it is immutable.
+      - name: Publish the GitHub release
+        run: |
+          draft=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          case $draft in
+            "")
+              prerelease=false
+              case $TAG in *-*) prerelease=true ;; esac
+              gh release create "$TAG" --draft --verify-tag --prerelease="$prerelease" \
+                --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" ;;
+            true) ;;
+            false)
+              echo "$TAG is already published, so this run leaves it unchanged."
+              exit 0 ;;
+            *)
+              echo "error: more than one release has the tag $TAG. Delete the extra drafts." >&2
+              exit 1 ;;
+          esac
+          gh release upload "$TAG" dist/balai-*.tar.gz dist/checksums.txt --clobber
+          gh release edit "$TAG" --draft=false
