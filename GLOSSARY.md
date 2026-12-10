@@ -31,6 +31,10 @@ age.
 **Command target**:
 A target that runs a tool's own cleanup command when the tool is installed.
 
+**Repository target**:
+A target that works in each repository balai finds, such as worktrees or
+Worktrunk trash.
+
 **Plan**:
 Everything one run would do: the candidates it removes, its reviews, and its
 skipped checks.
