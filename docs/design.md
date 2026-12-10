@@ -273,11 +273,12 @@ inferred and needs a source before it's built.
   the same folder once balai expands `~` and resolves symlinks. The suggestion
   names every known tool that names the folder, such as "T3 Code, gwq", and
   leaves out the scan of the home folder when a tool names the folder. The
-  root gets the largest depth a
-  source gives, and the path the first source in the list of known tools
-  gives, with the home folder written as `~/`.
+  root gets the largest depth a source gives, and the path the first source
+  in the list of known tools gives, with the home folder written as `~/`.
 - The weekly check runs on the normal screen. While it reads and scans, the
-  live line names the tool or the folder it's at. Then it lists the suggested
+  live line names the tool or the folder it's at, such as
+  `Reading tool configs, 5 of 14: VS Code`, then
+  `Scanning home folder: ~/code (8 s)`. Then it lists the suggested
   roots once under a heading, one line each: the folder, the change (`add`,
   or `depth 1 → 2`), the known tools that name it or `home scan`, and the
   number of repositories balai misses there. The list doesn't change as you
@@ -310,11 +311,11 @@ inferred and needs a source before it's built.
   ```
 - Setup lists the same suggested roots, and you pick any number of them. It
   lists a folder inside another suggested root too, because a repository two
-  roots find counts once. A root too shallow for a tool's folder shows the new
-  depth and the tool in the weekly check's columns, such as
-  `~/worktrees  depth 1 → 2  T3 Code`, and starts picked. Keeping it picked
-  writes the depth. Setup never lowers a
-  depth.
+  roots find counts once. Each suggested root shows the weekly check's four
+  columns: the folder, the change, the sources and the number of
+  repositories. A root too shallow for a tool's folder, such as
+  `~/worktrees  depth 1 → 2  T3 Code  2 repos`, starts picked. Keeping it
+  picked writes the depth. Setup never lowers a depth.
 - An interactive run lists the landed worktrees and asks once to remove all of
   them. Then it asks about each review.
 - After the worktree questions, an interactive run asks once for each other
@@ -425,10 +426,11 @@ are documentation and follow the docs' style.
 - **Errors:** an `error:` line names the one cause, and a `hint:` line gives
   the one thing to do next, starting with a verb, such as
   `hint: start it with / or ~/`.
-- **Progress:** `<Verb>ing <noun>, N of M: <item>`, with the elapsed time
-  after 2 quiet seconds, such as
-  `Fetching repositories, 3 of 12: infra (24 s)`. The spinner shows that
-  work goes on, so progress has no `...`.
+- **Progress:** `<Verb>ing <noun>: <item>`, with `, N of M` before the colon
+  when the total is known, and the elapsed time after 2 quiet seconds, such
+  as `Fetching repositories, 3 of 12: infra (24 s)` or
+  `Scanning home folder: ~/code (8 s)`. The spinner shows that work goes on,
+  so progress has no `...`.
 - **Outcomes:** past tense, verb first, one sentence each, ending with a
   period, such as `Removed 3 landed worktrees. Freed 44.6 MB.` A line that
   ends with a path or a command has no period, so it copies cleanly.
