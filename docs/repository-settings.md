@@ -162,6 +162,21 @@ pull requests, so the ruleset requires no approvals.
       **Settings > Rules > Rulesets > New ruleset > New tag ruleset** that
       targets `v*` and selects **Restrict updates** and **Restrict deletions**.
 
+  ```sh
+  gh api -X POST repos/{owner}/{repo}/rulesets --input - <<'EOF'
+  {
+    "name": "release tags",
+    "target": "tag",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": { "include": ["refs/tags/v*"], "exclude": [] }
+    },
+    "rules": [{ "type": "update" }, { "type": "deletion" }]
+  }
+  EOF
+  ```
+
 ## Actions
 
 - [ ] In **Settings > Actions > General > Actions permissions**, select
