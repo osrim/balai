@@ -200,12 +200,14 @@ such a match as skipped in the plan.
 A command target runs a tool's own cleanup command when the tool is
 installed:
 
-- `command`: the program and its arguments. balai runs it without a shell.
+- `command`: the program and its arguments. balai runs it without a shell,
+  from your home folder.
 - `requires`: the program that must be on `PATH`. Without it, balai skips the
   target and lists it under Skipped checks.
 - `dry_run` (optional): the program and its arguments that show what
-  `command` would do. The plan shows their output, or `command` when the
-  target has no `dry_run`. A dry run without output plans nothing.
+  `command` would do. balai runs it the way it runs `command`. The plan shows
+  their output, or `command` when the target has no `dry_run`. A dry run
+  without output plans nothing.
 
 To add a command target, give it a table of its own:
 

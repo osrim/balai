@@ -1290,17 +1290,20 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
     let (worktrees, _) = landed_and_trash();
     let fixture = &worktrees.fixture;
     let calls = fixture.root.join("calls");
+    let folders = fixture.root.join("folders");
     for program in ["brew", "mise"] {
         fixture.write_script(
             program,
             &format!(
-                "echo \"{program} $*\" >> {calls:?}\necho \"{program} would clean\"\n\
+                "echo \"{program} $*\" >> {calls:?}\npwd -P >> {folders:?}\n\
+                 echo \"{program} would clean\"\n\
                  [ \"$*\" = autoremove ] && echo \"==> Autoremoving 1 formula\"\nexit 0\n"
             ),
         );
     }
     let pty = Pty::open();
-    let command = worktrees.clean_on(&pty);
+    let mut command = worktrees.clean_on(&pty);
+    command.current_dir(fixture.projects());
     let mut session = pty.spawn(command);
 
     session.wait_for_question(LANDED_QUESTION);
@@ -1318,6 +1321,12 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
     assert_eq!(
         fs::read_to_string(&calls).expect("calls"),
         "brew autoremove --dry-run\nmise ls --prunable\nbrew autoremove\n",
+        "{screen}"
+    );
+    let home = fixture.root.join("home");
+    assert_eq!(
+        fs::read_to_string(&folders).expect("folders"),
+        format!("{0}\n{0}\n{0}\n", home.display()),
         "{screen}"
     );
     let summary = lines_after(&ended, "? Run mise prune --yes?");

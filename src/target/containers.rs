@@ -69,7 +69,7 @@ impl Runtime {
             Kind::Docker => self.arguments(&["info", "--format", "{{.Name}}"]),
             Kind::Podman => self.arguments(&["info"]),
         };
-        command::execute(&arguments, deadline)
+        command::execute(&arguments, None, deadline)
             .ok()
             .map(|written| written.stdout)
     }
@@ -78,7 +78,7 @@ impl Runtime {
     /// networks, each created before `cutoff`, in Unix seconds.
     fn candidates(&self, cutoff: u64, deadline: Duration) -> Result<Vec<Candidate>> {
         let list = |rest: &[&str]| -> Result<Vec<Vec<String>>> {
-            let written = command::execute(&self.arguments(rest), deadline)?;
+            let written = command::execute(&self.arguments(rest), None, deadline)?;
             Ok(display::lines(&written.stdout)
                 .map(|line| line.split('\t').map(str::to_owned).collect())
                 .collect())
@@ -453,7 +453,7 @@ impl<'a> Containers<'a> {
         let mut pruned = false;
         let mut freed: Option<Size> = None;
         for prune in planned.runtime.prune(self.cutoff) {
-            match command::execute(&prune, self.deadlines.command) {
+            match command::execute(&prune, None, self.deadlines.command) {
                 Ok(written) => {
                     pruned = true;
                     if let Some(size) = reclaimed(&written.stdout) {
@@ -464,7 +464,7 @@ impl<'a> Containers<'a> {
             }
         }
         if let Some(trim) = planned.runtime.trim(&planned.info)
-            && let Err(error) = command::execute(&trim, self.deadlines.command)
+            && let Err(error) = command::execute(&trim, None, self.deadlines.command)
         {
             failures.push(failure(error));
         }
