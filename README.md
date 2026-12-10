@@ -185,11 +185,11 @@ balai clean --unattended
 ```
 
 An unattended run needs no terminal and asks nothing. It removes what meets
-the rules and keeps every review. It doesn't fetch, so the landed check uses
-the default branch as last fetched, and a worktree that landed since then
-waits for a later run. It runs only the targets whose table sets
-`unattended = true` (see [Config](#config)). When another run holds the lock,
-it says so and exits with 0. To see what it would do, add `--dry-run`:
+the rules and keeps every review. Unless you set `unattended_fetch = true`, it
+doesn't fetch, so the landed check uses the default branch as last fetched,
+and a worktree that landed since then waits for a later run. It runs only the
+targets whose table sets `unattended = true` (see [Config](#config)). When
+another run holds the lock, it says so and exits with 0. To see what it would do, add `--dry-run`:
 
 ```sh
 balai clean --unattended --dry-run
@@ -215,6 +215,7 @@ scan_folders = ["~/projects"]
 [targets.worktrees]
 idle_days = 3
 unattended = true
+unattended_fetch = false
 
 [targets.worktrunk-trash]
 enabled = true
@@ -253,6 +254,16 @@ unattended = true
   starts with `/` or `~/`.
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees whose
   files and git state haven't changed for this many days.
+- `targets.worktrees.unattended_fetch` (default `false`): set it to `true` so
+  an unattended run fetches the default branch before the landed check, as an
+  interactive run does. The fetch can then ask for an SSH passphrase, or an SSH
+  agent such as 1Password or Secretive can show an approval dialog, while
+  nobody is at the Mac. A fetch that gets no answer in 30 seconds fails, and
+  the run exits with 1. Without the fetch, a worktree that landed since the
+  last fetch waits for a later run, and after someone force-pushes a rewrite
+  of the default branch, balai can remove a worktree whose commit the rewrite
+  dropped. See
+  [ADR 0003](docs/adr/0003-unattended-runs-do-not-fetch.md).
 - `targets.worktrunk-trash.enabled` (default `true`): set it to `false` to
   leave the Worktrunk trash in place.
 - `targets.containers.enabled` (default `true`): set it to `false` to leave

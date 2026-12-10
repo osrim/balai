@@ -75,11 +75,12 @@ main checkout, as the plan prints it, or a path to it. Repeat the flag to
 name more than one.
 
 --unattended runs without a terminal and asks nothing, for a scheduler. It
-removes what meets the rules, keeps every review, and doesn't fetch, so the
-landed check uses the default branch as last fetched. It runs only the
-targets whose [targets.<name>] table sets unattended = true, the default for
-the built-in targets except containers. When another run holds the lock, it
-says so and exits with 0.
+removes what meets the rules and keeps every review. It doesn't fetch unless
+[targets.worktrees] sets unattended_fetch = true, so the landed check uses the
+default branch as last fetched. It runs only the targets whose
+[targets.<name>] table sets unattended = true, the default for the built-in
+targets except containers. When another run holds the lock, it says so and
+exits with 0.
 
 {heading}Review choices:{heading:#}
   Keep it                      Leave it as it is
@@ -210,7 +211,7 @@ mod tests {
 
         for text in [
             "--unattended runs without a terminal and asks nothing",
-            "keeps every review, and doesn't fetch",
+            "It doesn't fetch unless [targets.worktrees] sets unattended_fetch = true",
             "unattended = true",
             "except containers",
             "balai clean --unattended --dry-run",
