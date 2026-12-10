@@ -25,7 +25,7 @@ git -C "$home/projects/fixture" worktree add -q -b landed "$home/worktrees/lande
 
 mkdir -p "$home/.config/balai"
 cat > "$home/.config/balai/config.toml" <<'EOF'
-roots = ["~/projects"]
+scan_folders = ["~/projects"]
 
 [targets.worktrees]
 idle_days = 0
