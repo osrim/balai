@@ -28,7 +28,7 @@ balai leaves these out:
 Built so far: the worktree, Worktrunk trash, path, command, and container
 targets, and `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
 decisions on this page are settled and come later: unattended runs,
-`balai setup`, the schedule, the log and the notification, the Homebrew tap,
+`balai setup`, the schedule, the log, the Homebrew tap,
 and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
@@ -197,9 +197,8 @@ attached, so an unattended run never waits for input.
 - balai reports each skipped check, such as the pull request check when `gh`
   isn't installed. A repository whose `origin` isn't on GitHub has no pull
   request check: its line in the Review section says so, with the host.
-- An unattended run writes to `~/Library/Logs/balai/balai.log`, and ends with
-  a macOS notification. It shows the space freed, the reviews waiting, and any
-  failed steps or skipped checks.
+- An unattended run writes its plan and its outcome to
+  `~/Library/Logs/balai/balai.log`. It sends no macOS notification.
 - Only one run works at a time. A second run stops with a message. A run that
   can remove takes the lock before it builds the plan. A dry run doesn't take
   it, so it works while another run removes.
