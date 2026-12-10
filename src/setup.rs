@@ -3,7 +3,6 @@ use std::fs;
 use std::io::{self, IsTerminal};
 use std::iter;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -16,7 +15,7 @@ use crate::home_scan;
 use crate::prompt::{Interrupted, Left, Prompt};
 use crate::question::{Checklist, Leaving, Typed, YesNo};
 use crate::screen::Screen;
-use crate::{STOPPED_BY_CTRL_C, Terminal, term};
+use crate::{STOPPED_BY_CTRL_C, SUCCEEDED, Terminal, term};
 
 /// How long the scan of the home folder looks for repositories.
 const SCAN_TIME: Duration = Duration::from_secs(10);
@@ -33,7 +32,7 @@ const ANOTHER_FOLDER: &str = "Type another folder...";
 const FOLDER_FIELD: &str = "Folder to look in:";
 
 /// Asks about the settings, then writes the config, or nothing when the person leaves early.
-pub fn run(env: &term::Env, screen: &mut Screen) -> Result<ExitCode> {
+pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     crate::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         env,
@@ -64,9 +63,9 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<ExitCode> {
         Err(error) if error.is::<Left>() || error.is::<Interrupted>() => {
             terminal.screen.show(&"Nothing saved.\n".to_owned())?;
             return Ok(if error.is::<Left>() {
-                ExitCode::SUCCESS
+                SUCCEEDED
             } else {
-                ExitCode::from(STOPPED_BY_CTRL_C)
+                STOPPED_BY_CTRL_C
             });
         }
         Err(error) => return Err(error),
@@ -80,7 +79,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<ExitCode> {
         "\nSaved {shown}\n\
          Run balai clean --unattended --dry-run to see what an unattended run would do.\n"
     ))?;
-    Ok(ExitCode::SUCCESS)
+    Ok(SUCCEEDED)
 }
 
 struct Answers {
