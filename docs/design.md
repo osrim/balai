@@ -87,6 +87,24 @@ plan view, the run record, the Homebrew tap, and every other target.
   a first run: balai stops with the setup error. `balai clean` never opens
   setup. The home screen's Setup entry, `balai setup` and a first run open the
   same setup.
+- Setup asks for the roots, then whether to turn the schedule on. Only while
+  the schedule is on does it ask whether each target runs unattended and offer
+  `unattended_fetch`. With the schedule off, it leaves those keys as they are.
+  Setup doesn't ask about `enabled`: you turn a target off in the config.
+- Setup ends with `Saved <path>`, then points to
+  `balai clean --unattended --dry-run` when the schedule is on, or to
+  `balai clean --dry-run` when it's off. It never starts a run.
+- When balai has no config, setup starts with these lines, whichever way you
+  opened it, with the config's own path:
+
+  ```
+  Setup  first run
+  No config yet. Answers go to ~/.config/balai/config.toml.
+  Setup removes nothing. Each run asks before it removes.
+  ```
+
+  It then writes a new config with `roots`, which may be empty, and only the
+  `unattended` and `unattended_fetch` answers that differ from the defaults.
 
 A flag that removes more or skips a question never gets a short form, so a
 mistyped letter can't widen a run. Examples, hints and docs spell flags in full.
