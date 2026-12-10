@@ -29,7 +29,7 @@ pub struct WorktrunkTrash<'a> {
     repositories: Vec<Found>,
     home: &'a Path,
     entries: Vec<Entry>,
-    /// Trash folders balai couldn't read.
+    /// Trash folders balai couldn't read, after the failures to find the repositories.
     failures: Vec<Failure>,
     noun: Noun,
     removal: Removal,
@@ -44,12 +44,13 @@ struct Entry {
 }
 
 impl<'a> WorktrunkTrash<'a> {
-    pub fn new(repositories: Vec<Found>, home: &'a Path) -> Self {
+    /// `discovery_failures` are the failures to find the repositories that no other target reports.
+    pub fn new(repositories: Vec<Found>, discovery_failures: Vec<Failure>, home: &'a Path) -> Self {
         Self {
             repositories,
             home,
             entries: Vec::new(),
-            failures: Vec::new(),
+            failures: discovery_failures,
             noun: Noun {
                 one: "Worktrunk trash entry".to_owned(),
                 many: "Worktrunk trash entries".to_owned(),
@@ -312,7 +313,7 @@ mod tests {
         }
 
         fn trash(&self, repo: &Found) -> WorktrunkTrash<'_> {
-            WorktrunkTrash::new(vec![repo.clone()], &self.home)
+            WorktrunkTrash::new(vec![repo.clone()], Vec::new(), &self.home)
         }
     }
 
@@ -411,7 +412,7 @@ mod tests {
     #[test]
     fn the_plan_lists_each_entry_with_its_size_under_a_heading_with_the_total() {
         let home = Home::new();
-        let mut trash = WorktrunkTrash::new(Vec::new(), &home.home);
+        let mut trash = WorktrunkTrash::new(Vec::new(), Vec::new(), &home.home);
         trash.entries = [
             ("app", "feature-x-1733000000", 400_000_000),
             ("infra", "old-1732000000", 800_000_000),
@@ -511,7 +512,7 @@ mod tests {
         let outside = home.repository(&home.outside, "infra");
         let kept = entry(&outside, "old-1733000000", 10_000, OLD);
         let removed = entry(&inside, "old-1733000000", 10_000, OLD);
-        let mut trash = WorktrunkTrash::new(vec![inside, outside], &home.home);
+        let mut trash = WorktrunkTrash::new(vec![inside, outside], Vec::new(), &home.home);
         trash.plan(&Silent);
 
         let (_, applied) = apply(&mut trash, vec![Reply::Yes]);

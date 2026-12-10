@@ -3,6 +3,7 @@
 mod fixture;
 
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Output;
 
@@ -148,4 +149,28 @@ fn a_dry_run_prints_the_unattended_plan_and_removes_nothing() {
         ),
         "{stderr}"
     );
+}
+
+#[test]
+fn reports_a_scan_folder_it_cannot_read_when_only_worktrunk_trash_runs() {
+    let fixture = Fixture::new();
+    let unreadable = fixture.root.join("home/locked");
+    fs::create_dir_all(&unreadable).expect("scan folder");
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}, {unreadable:?}]\n\n[targets.worktrees]\nunattended = false\n",
+        fixture.projects()
+    ));
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).expect("lock folder");
+
+    let output = unattended(&fixture, &[]);
+
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).expect("unlock folder");
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(stdout.contains("~/locked"), "{stdout}");
 }

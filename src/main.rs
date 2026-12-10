@@ -231,7 +231,7 @@ impl<'a> Planner<'a> {
         let discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
         let repositories = discovery.repositories.clone();
         let mut planned: Vec<Box<dyn Target + 'a>> = Vec::new();
-        if self.runs(targets.worktrees.unattended) {
+        let unreported_discovery_failures = if self.runs(targets.worktrees.unattended) {
             planned.push(Box::new(target::worktrees::Worktrees::new(
                 self.config,
                 self.config_path,
@@ -239,10 +239,17 @@ impl<'a> Planner<'a> {
                 discovery,
                 self.unattended,
             )));
-        }
+            Vec::new()
+        } else {
+            discovery.found.failures
+        };
         let worktrunk_trash = &targets.worktrunk_trash;
         if worktrunk_trash.enabled && self.runs(worktrunk_trash.unattended) {
-            planned.push(Box::new(WorktrunkTrash::new(repositories, self.home)));
+            planned.push(Box::new(WorktrunkTrash::new(
+                repositories,
+                unreported_discovery_failures,
+                self.home,
+            )));
         }
         for path_target in &targets.paths {
             if self.runs(path_target.unattended) {
