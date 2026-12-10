@@ -1347,3 +1347,51 @@ fn a_command_that_fails_is_a_failed_step_with_its_output_and_exits_1() {
         "{screen}"
     );
 }
+
+#[test]
+fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed() {
+    let (worktrees, _) = landed_and_trash();
+    let fixture = &worktrees.fixture;
+    let calls = fixture.root.join("calls");
+    fixture.write_script(
+        "docker",
+        &format!(
+            "case \"$*\" in\n\
+             'container ls --all'*) printf 'c1\\t2020-01-01 10:00:00 +0100 CET\\told-web-1\\n' ;;\n\
+             'container prune'*) echo \"$*\" >> {calls:?}; echo 'Total reclaimed space: 2MB' ;;\n\
+             'image prune'*) echo \"$*\" >> {calls:?}; echo 'Total reclaimed space: 1.2GB' ;;\n\
+             'network prune'*) echo \"$*\" >> {calls:?} ;;\n\
+             esac\n"
+        ),
+    );
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+    let question = "? Remove 1 stopped container with its data from Docker?";
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("n\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("n\r");
+    session.wait_for_question(question);
+    session.send("y\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let pruned: Vec<String> = fs::read_to_string(&calls)
+        .expect("calls")
+        .lines()
+        .map(|line| line.split(" --").next().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        pruned,
+        ["container prune", "image prune", "network prune"],
+        "{screen}"
+    );
+    assert_eq!(
+        lines_after(&ended, question).last().map(String::as_str),
+        Some("Pruned Docker. Freed 1.2 GB."),
+        "{screen}"
+    );
+}

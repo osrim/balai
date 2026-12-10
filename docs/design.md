@@ -25,8 +25,8 @@ balai leaves these out:
 
 ## Product decisions
 
-Built so far: the worktree, Worktrunk trash, path, and command targets, and
-`balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
+Built so far: the worktree, Worktrunk trash, path, command, and container
+targets, and `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
 decisions on this page are settled and come later: unattended runs,
 `balai setup`, the schedule, the log and the notification, the Homebrew tap,
 and every other target.
@@ -80,7 +80,8 @@ attached, so an unattended run never waits for input.
   and skips pruning for that repository.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
-  `[targets.worktrunk-trash]`. A user's table for a built-in target overrides
+  `[targets.worktrunk-trash]`. The Worktrunk trash and container tables take
+  only `enabled`. A user's table for a built-in target overrides
   only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
   command targets add `command`, `requires` and `dry_run`. A table with any
   other name adds a target. balai stops with a config error that names the
@@ -123,6 +124,20 @@ attached, so an unattended run never waits for input.
   needs mise 2025.1.5 or newer and lists the versions `mise prune` would
   delete even when `MISE_QUIET` hides the output of `mise prune --dry-run`. A
   run plans command targets after path targets, in the order of their names.
+- The container target, `containers`, is built in and on by default. It
+  prunes Docker when a daemon answers `docker info` (Docker Desktop, OrbStack
+  or Colima) and Podman when `podman info` answers, which on macOS needs a
+  running machine. In each, it removes stopped containers, unused images and
+  unused networks created more than 7 days before the plan, and never pods,
+  volumes or Docker's build cache. Each runtime runs `container prune`,
+  `image prune --all` and `network prune`, each with `--filter until=` the
+  plan's cutoff. The plan lists the candidates from each runtime's list
+  commands, filtered the same way. Podman's prunes don't report the space they
+  free, so its summary names no size. After the prune, balai trims the VM
+  disk with `fstrim` for Colima (when `docker info` names a Colima VM) and for
+  the Podman machine; Docker Desktop and OrbStack reclaim the space
+  themselves. When no runtime answers, balai reports a skipped check. A run
+  plans it last.
 - Worktrees are built into the code, because their rules need git.
 - The Worktrunk trash target is built in and on by default. In each
   repository, it removes the entries that
@@ -140,7 +155,8 @@ attached, so an unattended run never waits for input.
   them. Then it asks about each review.
 - After the worktree questions, an interactive run asks once for each other
   target with candidates, such as "Remove 3 Worktrunk trash entries (1.2 GB)?",
-  or "Run mise prune --yes?" for a command target.
+  or "Run mise prune --yes?" for a command target. The container question
+  warns that stopped containers go with their data.
   No keeps that target's candidates and leaves the other targets as they are.
   A target with no candidates adds nothing to the plan and asks nothing.
 - The same question gives the number of branches balai deletes and of
@@ -155,8 +171,9 @@ attached, so an unattended run never waits for input.
 - The plan and the final summary show the size of each candidate they list
   and the total. When balai can't measure a candidate, the total is a lower bound.
   A command target's size is unknown: the plan says so, and the summary shows
-  the command's output. A command that exits with an error is a failed step
-  with its output.
+  the command's output. The container target's size is unknown too, and the
+  summary shows the space Docker reports as freed. A command that exits with
+  an error is a failed step with its output.
 - A step that fails is logged, and the run continues.
 - `balai clean` exits with one of these codes, in a dry run too:
   - `0`: the run finished, or found nothing to do. Answering no, keeping a
@@ -191,8 +208,9 @@ attached, so an unattended run never waits for input.
 
 - balai never removes a path outside `$HOME`, or `$HOME` itself, after
   resolving symlinks. This applies to paths from user-defined targets too,
-  but not to command targets: their tools remove files wherever they can
-  write, such as `brew autoremove` in `/opt/homebrew`.
+  but not to command targets or the container target: their tools remove
+  files wherever they can write, such as `brew autoremove` in
+  `/opt/homebrew`, or inside a VM.
   balai checks a worktree against this rule twice. When it builds the plan,
   it lists a clean landed worktree outside `$HOME` as skipped, which keeps
   exit code 0. Right before each removal, including a review's Delete, it

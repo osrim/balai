@@ -113,7 +113,7 @@ balai clean --repo webapp --repo ~/projects/infra
 A folder name selects every repository with that name, under all your
 roots. To select only one of them, give its path. `--repo` limits the
 worktrees and the Worktrunk trash to the repositories you name, and leaves out
-the path and command targets.
+the path, command, and container targets.
 
 For the rules and the exit codes, run `balai clean --help`.
 
@@ -136,6 +136,9 @@ roots = ["~/projects"]
 idle_days = 3
 
 [targets.worktrunk-trash]
+enabled = true
+
+[targets.containers]
 enabled = true
 
 [targets.codex-tmp]
@@ -165,6 +168,8 @@ dry_run = ["mise", "ls", "--prunable"]
   files and git state haven't changed for this many days.
 - `targets.worktrunk-trash.enabled` (default `true`): set it to `false` to
   leave the Worktrunk trash in place.
+- `targets.containers.enabled` (default `true`): set it to `false` to leave
+  container data in place.
 - `targets.<name>`: a path target or a command target. Set `enabled = false`
   to turn a target off. To change a built-in target, set only the keys you
   change, such as `older_than = "30d"` in `[targets.codex-tmp]`.
@@ -213,6 +218,14 @@ requires = "docker"
 balai asks once for each command target in the plan, and shows the command's
 output in the summary. A dry run has 30 seconds, and a command 5 minutes.
 
+The container target prunes Docker, served by Docker Desktop, OrbStack, or
+Colima, and Podman, when its daemon or machine is running. It removes stopped
+containers, unused images, and unused networks created more than 7 days ago,
+and never pods or volumes. The plan lists them for each runtime, and the
+summary shows the space Docker reports as freed. After the prune, balai trims
+the disk of a Colima or Podman VM, so macOS gets the space back. When no
+runtime is running, the plan lists the target under Skipped checks.
+
 balai stops with an error when the config has a key it doesn't know, when a
 path target lacks `paths` or `older_than`, when a command target lacks
 `command` or `requires`, or when a table mixes path keys with command keys.
@@ -222,7 +235,6 @@ path target lacks `paths` or `older_than`, when a command target lacks
 These targets and commands are designed and not built yet. The
 [design](docs/design.md) describes them.
 
-- Pruning old container data.
 - Unattended runs on a schedule, and a setup command that writes the config
   and the schedule.
 

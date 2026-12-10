@@ -49,6 +49,7 @@ use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
 use target::command::{Cleanup, Deadlines};
+use target::containers::{Containers, Runtime};
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
 use target::{LeftOut, Target, View};
@@ -211,6 +212,13 @@ impl<'a> Planner<'a> {
         };
         for command_target in &self.config.targets.commands {
             targets.push(Box::new(Cleanup::new(command_target, self.home, deadlines)));
+        }
+        if self.config.targets.containers {
+            targets.push(Box::new(Containers::new(
+                Runtime::all(),
+                self.home,
+                deadlines,
+            )));
         }
         let (mut targets, left_out) =
             target::limit_to_repositories(targets, !self.repos.is_empty());

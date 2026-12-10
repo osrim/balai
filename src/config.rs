@@ -52,6 +52,7 @@ impl Default for Worktrees {
 #[derive(Debug, PartialEq)]
 pub struct Targets {
     pub worktrunk_trash: bool,
+    pub containers: bool,
     /// In the order of their names.
     pub paths: Vec<PathTarget>,
     /// In the order of their names.
@@ -86,6 +87,9 @@ const BUILT_IN_TARGETS: &str = r#"
 [worktrunk-trash]
 enabled = true
 
+[containers]
+enabled = true
+
 [brew-autoremove]
 command = ["brew", "autoremove"]
 requires = "brew"
@@ -107,6 +111,7 @@ dry_run = ["mise", "ls", "--prunable"]
 "#;
 
 const WORKTRUNK_TRASH: &str = "worktrunk-trash";
+const CONTAINERS: &str = "containers";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One `[targets.<name>]` table, with every key any kind of target takes. `path_target` and
@@ -230,12 +235,18 @@ fn targets(user: BTreeMap<String, Table>, home: &Path) -> Result<Targets, (Strin
     }
     let mut targets = Targets {
         worktrunk_trash: true,
+        containers: true,
         paths: Vec::new(),
         commands: Vec::new(),
     };
     for (name, table) in tables {
         let enabled = table.enabled.unwrap_or(true);
-        if name == WORKTRUNK_TRASH {
+        let switch = match name.as_str() {
+            WORKTRUNK_TRASH => Some(&mut targets.worktrunk_trash),
+            CONTAINERS => Some(&mut targets.containers),
+            _ => None,
+        };
+        if let Some(switch) = switch {
             if let Some(key) = table
                 .path_keys()
                 .into_iter()
@@ -247,7 +258,7 @@ fn targets(user: BTreeMap<String, Table>, home: &Path) -> Result<Targets, (Strin
                     "the only key it takes is enabled",
                 ));
             }
-            targets.worktrunk_trash = enabled;
+            *switch = enabled;
             continue;
         }
         let (path_keys, command_keys) = (table.path_keys(), table.command_keys());
@@ -669,6 +680,7 @@ mod tests {
             targets_of(""),
             Targets {
                 worktrunk_trash: true,
+                containers: true,
                 paths: vec![
                     path_target("codex-tmp", &["/Users/someone/.codex/.tmp/git-*"], 14),
                     PathTarget {
@@ -691,6 +703,21 @@ mod tests {
     #[test]
     fn enabled_false_turns_the_worktrunk_trash_target_off() {
         assert!(!targets_of("[targets.worktrunk-trash]\nenabled = false\n").worktrunk_trash);
+    }
+
+    #[test]
+    fn enabled_false_turns_the_container_target_off() {
+        assert!(!targets_of("[targets.containers]\nenabled = false\n").containers);
+    }
+
+    #[test]
+    fn the_container_target_takes_no_command_keys() {
+        let shown = invalid_target("[targets.containers]\ncommand = [\"docker\"]\n");
+
+        assert!(
+            shown.contains("[targets.containers] has command, which it doesn't take"),
+            "{shown}"
+        );
     }
 
     #[test]

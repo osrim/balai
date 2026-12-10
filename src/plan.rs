@@ -171,7 +171,7 @@ pub enum Step {
     Worktree(Identity),
     /// A file or folder a target removes outside the worktree rules, such as a trash entry.
     Path(PathBuf),
-    /// A command target's command or dry run, by the target's name.
+    /// A command balai runs, by its command target's name or its container runtime's name.
     Command(String),
 }
 
