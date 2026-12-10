@@ -42,7 +42,7 @@ use cli::{CleanArgs, Command};
 use config::Config;
 use console::{Key, Term};
 use error::{Hinted, Report};
-use plan::DryRunFooter;
+use plan::{DryRunFooter, Plan};
 use progress::{Phase, Progress};
 use prompt::{Choice, Interrupted, Prompt};
 use question::{Field, List, Pressed, YesNo};
@@ -248,7 +248,7 @@ impl<'a> Planner<'a> {
         let discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
         let repositories = discovery.repositories.clone();
         let mut planned: Vec<Box<dyn Target + 'a>> = Vec::new();
-        if self.runs(targets.worktrees.unattended) {
+        let unreported_discovery = if self.runs(targets.worktrees.unattended) {
             planned.push(Box::new(target::worktrees::Worktrees::new(
                 self.config,
                 self.config_path,
@@ -256,10 +256,18 @@ impl<'a> Planner<'a> {
                 discovery,
                 self.unattended,
             )));
-        }
+            Plan::default()
+        } else {
+            discovery.found
+        };
         let worktrunk_trash = &targets.worktrunk_trash;
         if worktrunk_trash.enabled && self.runs(worktrunk_trash.unattended) {
-            planned.push(Box::new(WorktrunkTrash::new(repositories, self.home)));
+            planned.push(Box::new(WorktrunkTrash::new(
+                repositories,
+                unreported_discovery,
+                self.home,
+                self.config_path,
+            )));
         }
         for path_target in &targets.paths {
             if self.runs(path_target.unattended) {
