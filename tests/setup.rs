@@ -233,7 +233,7 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
 }
 
 #[test]
-fn with_no_folder_to_suggest_setup_asks_for_one_and_escape_goes_on_with_none() {
+fn with_no_folder_to_suggest_setup_asks_for_one_and_escape_leaves_with_nothing_saved() {
     let fixture = first_run();
     let pty = Pty::open();
     let command = setup_on(&fixture, &pty);
@@ -241,6 +241,23 @@ fn with_no_folder_to_suggest_setup_asks_for_one_and_escape_goes_on_with_none() {
 
     session.wait_for_question(FOLDER_FIELD);
     session.send(ESCAPE);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(screen.ends_with("Nothing saved."), "{screen}");
+    assert!(!config_path(&fixture).exists());
+}
+
+#[test]
+fn with_no_folder_to_suggest_an_empty_folder_goes_on_with_none() {
+    let fixture = first_run();
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDER_FIELD);
+    session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);
@@ -326,7 +343,7 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
     session.wait_for_question(FOLDER_FIELD);
     let edited = "scan_folders = []\n\n[targets.worktrees]\nidle_days = 14\n";
     fixture.write_config(edited);
-    session.send(ESCAPE);
+    session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);

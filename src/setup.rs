@@ -134,8 +134,9 @@ fn ask_scan_folders(
     loop {
         if rows.is_empty() {
             match ask_folder(terminal, home)? {
-                Some(typed) => rows.push(typed),
-                None => break,
+                Folder::Typed(typed) => rows.push(typed),
+                Folder::Empty => break,
+                Folder::Closed => return Err(Left.into()),
             }
         }
         let checklist = Checklist::new(folder_lines(&rows, home)).with_action(ANOTHER_FOLDER);
@@ -146,7 +147,7 @@ fn ask_scan_folders(
         if checked.action.is_none() {
             break;
         }
-        if let Some(typed) = ask_folder(terminal, home)? {
+        if let Folder::Typed(typed) = ask_folder(terminal, home)? {
             match rows
                 .iter_mut()
                 .find(|row| same_folder(&row.path, &typed.path))
@@ -194,19 +195,26 @@ fn ask_fetch(terminal: &mut Terminal, config: &Config) -> Result<bool> {
     terminal.ask(FETCH_QUESTION, Leaving(fetch))
 }
 
-/// A folder the person types, asked again until it follows the rules for scan folders, or
-/// `None` when they close the field or leave it empty.
-fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Option<Row>> {
+enum Folder {
+    Typed(Row),
+    /// The person pressed Enter on an empty field.
+    Empty,
+    /// The person pressed Esc.
+    Closed,
+}
+
+/// A folder the person types, asked again until it follows the rules for scan folders.
+fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Folder> {
     loop {
         let Some(typed) = terminal.ask(FOLDER_FIELD, Typed::default())? else {
-            return Ok(None);
+            return Ok(Folder::Closed);
         };
         let typed = typed.trim();
         if typed.is_empty() {
-            return Ok(None);
+            return Ok(Folder::Empty);
         }
         if let Some(path) = config::scan_folder(Path::new(typed), home) {
-            return Ok(Some(Row {
+            return Ok(Folder::Typed(Row {
                 path,
                 written: typed.to_owned(),
                 repositories: None,
