@@ -123,11 +123,25 @@ attached, so an unattended run never waits for input.
   never checks that the app is installed. It honors the tools' environment
   variables, such as `T3CODE_HOME`, `CODEX_HOME`, and `GHQ_ROOT`.
 - To find a folder, balai asks the tool's own CLI when it prints the folder,
-  such as `ghq root --all`. Otherwise it reads the tool's config with programs
+  such as `ghq root --all`. Otherwise, or when the CLI exits with an error or
+  doesn't answer within 2 seconds, it reads the tool's config with programs
   macOS ships: `plutil -extract` for JSON, with or without comments, `sqlite3`
   with `immutable=1` for SQLite, and `git config` for git config. It reads
   TOML with the `toml` crate. A folder the config names replaces the default,
   and a tool's previous worktrees folders count while they exist.
+- A missing config file or key gives the tool's default folder. A read fails
+  when the config can't be read or parsed, or when its value has the wrong
+  type, such as a number. balai then suggests the default folder, and the
+  plan reports the failure as a skipped check that names the tool and the
+  file, such as "Couldn't read T3 Code's settings
+  (`~/.t3/userdata/settings.json`): `worktreesDirectory` isn't a path." Setup
+  shows the same line beside its suggestions. A failed read doesn't change the
+  exit code, and the weekly check still counts as done.
+- A value relative to each repository, such as Orca's `workspaceDir =
+  ".orca/worktrees"`, places worktrees the way that doesn't qualify, so balai
+  suggests nothing for that folder and says nothing. Any other value that
+  doesn't start with `/` or `~/` is a failed read. A folder that doesn't exist
+  gives no suggestion and no message.
 - balai never suggests the home folder itself as a tool's folder, such as
   VS Code's `git.defaultCloneDirectory = "~"`. The scan of the home folder
   covers it.
