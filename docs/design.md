@@ -25,6 +25,10 @@ balai leaves these out:
 - Claude Code's sessions, including those of deleted folders. Claude Code
   deletes them after `cleanupPeriodDays`, 30 days by default, and
   `claude --resume` still opens a session whose folder is gone.
+- Codex's sessions. Codex keeps them until `codex delete` removes one, and
+  deleting a session's file directly leaves its rows in Codex's databases.
+  Codex tracks a retention setting in
+  [openai/codex#6015](https://github.com/openai/codex/issues/6015).
 - Editors' storage of deleted folders, such as VS Code's `workspaceStorage`.
   It holds each folder's chat history, and telling a gone folder from one on
   an unmounted disk needs a rule balai has nowhere else. VS Code tracks its
