@@ -1,0 +1,837 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway: OSR-766 "Setup's screens in the new interface". Three setups, switchable with ?variant=A|B|C. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup screens prototype</title>
+<style>
+:root {
+  --bg: #f3f3f0; --fg: #1d1d1b; --muted: #66665f; --panel: #ffffff; --border: #d8d8d2;
+  --accent: #0b6bcb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #101010; --fg: #e8e8e5; --muted: #9b9b94; --panel: #1a1a1a; --border: #2f2f2f; --accent: #5aa9ff;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #101010; --fg: #e8e8e5; --muted: #9b9b94; --panel: #1a1a1a; --border: #2f2f2f; --accent: #5aa9ff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+.top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.top .muted { color: var(--muted); }
+.controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+select, button { font: inherit; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--fg); cursor: pointer; }
+.wrap { display: grid; grid-template-columns: auto minmax(300px, 1fr); gap: 20px; padding: 16px 16px 96px; align-items: start; }
+@media (max-width: 1150px) { .wrap { grid-template-columns: minmax(0, 1fr); } }
+.termbox { max-width: 100%; overflow-x: auto; }
+.badge { display: inline-block; font: 12px ui-monospace, Menlo, monospace; padding: 2px 8px; border-radius: 10px; margin-bottom: 6px; background: #2a2a2a; color: #ddd; }
+.badge.alt { background: #6b3fa0; color: #fff; }
+.term {
+  --lh: 18px;
+  background: #151515; color: #d6d6d6; font: 13px ui-monospace, Menlo, monospace; line-height: var(--lh);
+  padding: 8px 10px; border-radius: 8px; width: calc(80ch + 20px); height: calc(24 * var(--lh) + 16px);
+  overflow-y: auto; white-space: pre; outline: 2px solid transparent; box-shadow: 0 2px 10px rgba(0,0,0,.25);
+}
+.term:focus { outline-color: var(--accent); }
+.term.alt { background: #10101a; }
+.ln { height: var(--lh); }
+.ln.over { background: rgba(255, 0, 0, .25); }
+.dim { color: #8a8a8a; }
+.bold { font-weight: 700; color: #f2f2f2; }
+.cyan { color: #4fd1e8; }
+.sel { color: #4fd1e8; font-weight: 700; }
+.green { color: #6fd08c; }
+.red { color: #ff6b6b; }
+.yellow { color: #e8c35a; }
+.cursor { background: #d6d6d6; color: #151515; }
+.small { font-size: 12px; color: var(--muted); }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; min-width: 0; }
+.panel h2 { font-size: 15px; margin: 0 0 6px; }
+.panel h3 { font-size: 13px; margin: 14px 0 4px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.panel pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font: 12px/1.4 ui-monospace, Menlo, monospace; overflow-x: auto; margin: 0; }
+.panel ul { margin: 4px 0; padding-left: 18px; }
+.kv { font: 12px/1.5 ui-monospace, Menlo, monospace; }
+.switcher { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; background: #111; color: #fff; padding: 6px 8px; border-radius: 999px; box-shadow: 0 6px 24px rgba(0,0,0,.35); z-index: 10; }
+.switcher button { background: #2b2b2b; color: #fff; border: 0; border-radius: 999px; padding: 4px 12px; }
+.switcher .label { min-width: 170px; text-align: center; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div><strong>Setup's screens</strong> <span class="muted">· throwaway prototype for OSR-766 · nothing is written anywhere</span></div>
+  <div class="controls">
+    <label>Scenario
+      <select id="scenario">
+        <option value="first">First run: no config</option>
+        <option value="rerun">Setup again: config, schedule on</option>
+      </select>
+    </label>
+    <button id="restart" type="button">Restart</button>
+  </div>
+</div>
+<div class="wrap">
+  <section>
+    <div id="badge" class="badge">normal screen</div>
+    <div class="termbox"><div id="term" class="term" tabindex="0" aria-label="Simulated 80x24 terminal"></div></div>
+    <p class="small">Click the terminal, then use the keys its hint line names. Ctrl-C works. A red line would mean it passed 80 columns. Scroll the terminal to see the scrollback after setup ends.</p>
+  </section>
+  <aside id="panel" class="panel"></aside>
+</div>
+<nav class="switcher" aria-label="Variant switcher">
+  <button id="prev" type="button" aria-label="Previous variant">‹</button>
+  <span id="vlabel" class="label"></span>
+  <button id="next" type="button" aria-label="Next variant">›</button>
+</nav>
+
+<script>
+"use strict";
+const W = 80, H = 24;
+
+// ---------- lines ----------
+const seg = (text, cls = "") => ({ text, cls });
+function L(...parts) { return parts.map(p => typeof p === "string" ? seg(p) : Array.isArray(p) ? seg(p[0], p[1] || "") : p); }
+const lineLen = line => line.reduce((n, s) => n + [...s.text].length, 0);
+const pad = (s, n) => { s = String(s); return s.length >= n ? s + " " : s + " ".repeat(n - s.length); };
+function spread(left, right) { return [...left, seg(" ".repeat(Math.max(1, W - lineLen(left) - lineLen(right)))), ...right]; }
+function rule(label) { return label ? L(["─".repeat(W - [...label].length - 1) + " ", "dim"], [label, "dim"]) : L(["─".repeat(W), "dim"]); }
+function group(chars) { const line = []; for (const [ch, cls] of chars) { const last = line[line.length - 1]; if (last && last.cls === cls) last.text += ch; else line.push(seg(ch, cls)); } return line; }
+function wrapLine(line, indent = 2) {
+  const chars = []; line.forEach(s => { for (const ch of s.text) chars.push([ch, s.cls]); });
+  if (chars.length <= W) return [line];
+  const out = []; let start = 0, first = true;
+  while (start < chars.length) {
+    const width = first ? W : W - indent;
+    let end = start + width;
+    if (end >= chars.length) end = chars.length;
+    else { let sp = end; while (sp > start && chars[sp][0] !== " ") sp--; if (sp > start) end = sp; }
+    const piece = chars.slice(start, end);
+    out.push(group(first ? piece : [...Array(indent)].map(() => [" ", ""]).concat(piece)));
+    start = end; while (start < chars.length && chars[start][0] === " ") start++;
+    first = false;
+  }
+  return out;
+}
+const repos = n => n == null ? "" : n === 1 ? "1 repo" : `${n} repos`;
+function listJoin(items, max = 2) {
+  if (!items.length) return "none";
+  if (items.length <= max + 1) return items.length === 1 ? items[0] : items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
+  return items.slice(0, max).join(", ") + ` and ${items.length - max} more`;
+}
+const cursor = () => seg(" ", "cursor");
+
+// ---------- scenario ----------
+const TARGETS = [
+  { name: "worktrees", about: "Landed worktrees. Reviews always wait for you.", def: true },
+  { name: "worktrunk-trash", about: "Worktrunk's staged removals, after 24 hours", def: true },
+  { name: "git-tmp", about: "git's temporary files, after 14 days", def: true },
+  { name: "codex-tmp", about: "Codex's temporary checkouts, after 14 days", def: true },
+  { name: "t3-logs", about: "T3 Code's log files, after 14 days", def: true },
+  { name: "tmp", about: "Entries in /private/tmp, after 1 day", def: false },
+  { name: "brew-autoremove", about: "Runs brew autoremove", def: true },
+  { name: "mise-prune", about: "Runs mise prune --yes", def: true },
+  { name: "containers", about: "Stopped containers and their data, unused images", def: false },
+];
+const EXISTING_FOLDERS = ["~/src", "~/work", "~/Developer", "~/projects", "~/code", "~/worktrees", "~/ghq", "~/scratch"];
+const CONFIG_PATH = "~/.config/balai/config.toml";
+
+function scenarioData(kind) {
+  const targets = TARGETS.map(t => ({ ...t }));
+  if (kind === "first") {
+    return {
+      firstRun: true, targets,
+      roots: [
+        { path: "~/.t3/worktrees", change: "add", sources: "T3 Code", repos: 14, depth: 2, picked: false },
+        { path: "~/ghq", change: "add", sources: "ghq", repos: 23, depth: 3, picked: false },
+        { path: "~/conductor/workspaces", change: "add", sources: "Conductor", repos: 1, depth: 2, picked: false },
+        { path: "~/code", change: "add", sources: "home scan", repos: 9, depth: 1, picked: false },
+        { path: "~/Documents/GitHub", change: "add", sources: "GitHub Desktop", repos: 2, depth: 1, picked: false },
+        { path: "~/scratch", change: "add", sources: "home scan", repos: 1, depth: 1, picked: false },
+      ],
+      schedule: { on: false, days: "weekdays", time: "12:00" },
+      unattended: Object.fromEntries(targets.map(t => [t.name, t.def])),
+      fetch: false,
+    };
+  }
+  targets.push({ name: "xcode-derived", about: "Your path target: Xcode's DerivedData, 30 days", def: false, user: true });
+  const unattended = Object.fromEntries(targets.map(t => [t.name, t.def]));
+  unattended.containers = true;
+  return {
+    firstRun: false, targets,
+    roots: [
+      { path: "~/code", change: "current", sources: "config", repos: 9, depth: 1, picked: true, existing: true },
+      { path: "~/worktrees", change: "depth 1 → 2", sources: "T3 Code", repos: 2, depth: 2, oldDepth: 1, picked: true, existing: true },
+      { path: "~/conductor/workspaces", change: "add", sources: "Conductor", repos: 1, depth: 2, picked: false },
+      { path: "~/Documents/GitHub", change: "add", sources: "GitHub Desktop", repos: 2, depth: 1, picked: false },
+    ],
+    schedule: { on: true, days: "weekdays", time: "12:30" },
+    unattended, fetch: false,
+  };
+}
+
+function checkFolder(M, raw) {
+  const s = raw.trim().replace(/(.)\/+$/, "$1");
+  if (!s) return { error: "folder: empty", hint: "type a folder, such as ~/src" };
+  if (!(s === "~" || s.startsWith("/") || s.startsWith("~/"))) return { error: `root not valid: ${s}`, hint: "start it with / or ~/" };
+  if (M.roots.some(r => r.path === s)) return { error: `already listed: ${s}`, hint: "check it in the list" };
+  if (!EXISTING_FOLDERS.includes(s)) return { error: `folder not found: ${s}`, hint: "type a folder that exists" };
+  return { ok: s };
+}
+function checkTime(raw) {
+  const m = raw.trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (!m) return { error: `time not valid: ${raw.trim() || "empty"}`, hint: "type it as HH:MM, such as 12:00" };
+  return { ok: m[1].padStart(2, "0") + ":" + m[2] };
+}
+function typedRoot(path) { return { path, change: "add", sources: "typed", repos: null, depth: 1, picked: true, typed: true }; }
+
+// ---------- what setup would write ----------
+function effectiveRoots(M) {
+  const out = [];
+  for (const r of M.roots) { if (r.picked) out.push({ path: r.path, depth: r.depth }); else if (r.oldDepth) out.push({ path: r.path, depth: r.oldDepth }); }
+  return out;
+}
+const effUnattended = (M, O) => M.schedule.on ? M.unattended : O.unattended;
+const effFetch = (M, O) => M.schedule.on ? M.fetch : O.fetch;
+const schedText = S => S.on ? `${S.days === "weekdays" ? "weekdays" : "every day"} at ${S.time}` : "off";
+const sameSchedule = (a, b) => a.on === b.on && (!a.on || (a.days === b.days && a.time === b.time));
+
+function configToml(M, O) {
+  const out = [];
+  if (!M.firstRun) out.push("# Written by hand. Setup keeps comments and order.", "");
+  const roots = effectiveRoots(M);
+  if (!roots.length) out.push("roots = []");
+  else { out.push("roots = ["); roots.forEach(r => out.push(r.depth > 1 ? `  { path = "${r.path}", depth = ${r.depth} },` : `  "${r.path}",`)); out.push("]"); }
+  const U = effUnattended(M, O), F = effFetch(M, O);
+  for (const t of M.targets) {
+    const keys = [];
+    if (t.user) keys.push('paths = ["~/Library/Developer/Xcode/DerivedData/*"]', 'older_than = "30d"');
+    if (U[t.name] !== t.def) keys.push(`unattended = ${U[t.name]}`);
+    if (t.name === "worktrees" && F) keys.push("unattended_fetch = true");
+    if (keys.length) out.push("", `[targets.${t.name}]`, ...keys);
+  }
+  return out.join("\n");
+}
+function changes(M, O) {
+  const out = [], before = effectiveRoots(O), after = effectiveRoots(M);
+  for (const a of after) {
+    const b = before.find(x => x.path === a.path);
+    if (!b) out.push(L(["  + ", "green"], a.path + (a.depth > 1 ? `  depth ${a.depth}` : "")));
+    else if (b.depth !== a.depth) out.push(L("  " + a.path + `  depth ${b.depth} → ${a.depth}`));
+  }
+  for (const b of before) if (!after.some(a => a.path === b.path)) out.push(L(["  - ", "red"], b.path));
+  if (!sameSchedule(M.schedule, O.schedule)) out.push(L(`  schedule  ${schedText(M.schedule)}`));
+  if (M.schedule.on) {
+    for (const t of M.targets) if (M.unattended[t.name] !== O.unattended[t.name]) out.push(L(`  ${t.name}  ${M.unattended[t.name] ? "runs unattended" : "waits for an interactive run"}`));
+    if (M.fetch !== O.fetch) out.push(L(`  unattended fetch  ${M.fetch ? "on" : "off"}`));
+  }
+  return out;
+}
+function savedLines(M, O) {
+  const out = [L("Saved " + CONFIG_PATH)];
+  if (M.schedule.on && !sameSchedule(M.schedule, O.schedule)) out.push(L(`Scheduled balai clean --unattended for ${schedText(M.schedule)}.`));
+  if (!M.schedule.on && O.schedule.on) out.push(L("Removed the schedule."));
+  out.push(L(["Try it: ", "dim"], M.schedule.on ? "balai clean --unattended --dry-run" : "balai clean --dry-run"));
+  return out;
+}
+const INTRO = () => [
+  L("No config yet. Answers go to " + CONFIG_PATH + "."),
+  L("Setup removes nothing. Each run asks before it removes."),
+];
+const FETCH_LINES = () => [
+  L("Without a fetch, some landed worktrees wait for a later run."),
+  L(["An SSH agent that asks for approval may prompt with nobody present.", "yellow"]),
+  L(["Your shell's SSH agent isn't launchd's, so unattended fetches won't use it.", "yellow"]),
+  L(["Set IdentityAgent in ~/.ssh/config to use it.", "yellow"]),
+];
+const indent = (n, line) => [seg(" ".repeat(n)), ...line];
+
+// ---------- body scrolling (alternate screen) ----------
+function viewport(lines, height, st, focus) {
+  const max = Math.max(0, lines.length - height);
+  if (focus != null && focus !== st.lastFocus) {
+    if (focus < st.scroll) st.scroll = focus;
+    else if (focus >= st.scroll + height) st.scroll = focus - height + 1;
+    st.lastFocus = focus;
+  }
+  st.scroll = Math.min(Math.max(0, st.scroll), max);
+  const vis = lines.slice(st.scroll, st.scroll + height);
+  while (vis.length < height) vis.push([]);
+  return { vis, above: st.scroll, below: Math.max(0, lines.length - st.scroll - height) };
+}
+function pageKey(k, st, height) {
+  if (k.name === "left" || k.name === "pgup") st.scroll -= height;
+  else if (k.name === "right" || k.name === "pgdn") st.scroll += height;
+  else if (k.name === "home") st.scroll = 0;
+  else if (k.name === "end") st.scroll = 1e9;
+  else return false;
+  return true;
+}
+function rootRow(r, focused, box = true) {
+  return L([focused ? "> " : "  ", "sel"], [box ? (r.picked ? "[x] " : "[ ] ") : "", focused ? "sel" : ""],
+    [pad(r.path, 24), focused ? "sel" : ""], [pad(r.change, 13), "dim"], [pad(r.sources, 16), "dim"], [repos(r.repos), "dim"]);
+}
+function choiceRows(choices, cur) {
+  return choices.map((c, i) => i === cur ? L(["> " + c.key + "  " + c.label, "sel"]) : L("  " + c.key + "  " + c.label));
+}
+
+// ======================================================================
+// Variant A: today's prompt, on the normal screen
+// ======================================================================
+class PromptVariant {
+  constructor(app) { this.app = app; this.M = app.M; this.idx = 0; this.done = []; this.enter(); }
+  steps() {
+    const s = ["roots", "schedule"];
+    if (this.M.schedule.on) { s.push("days", "time"); this.M.targets.forEach(t => s.push("u:" + t.name)); s.push("fetch"); }
+    return s;
+  }
+  get step() { return this.steps()[this.idx]; }
+  enter() {
+    const st = this.step, M = this.M;
+    this.ui = { cur: 0, typing: null, letter: null };
+    if (st === "schedule") this.ui.letter = M.schedule.on ? "y" : "n";
+    if (st === "days") this.ui.cur = M.schedule.days === "weekdays" ? 0 : 1;
+    if (st === "time") this.ui.typing = { value: M.schedule.time, err: null };
+    if (st.startsWith("u:")) this.ui.letter = M.unattended[st.slice(2)] ? "y" : "n";
+    if (st === "fetch") this.ui.letter = M.fetch ? "y" : "n";
+  }
+  question(st) {
+    if (st === "roots") return "Look for repositories in these folders?";
+    if (st === "schedule") return "Run balai clean --unattended on a schedule?";
+    if (st === "days") return "On which days?";
+    if (st === "time") return "At what time?";
+    if (st === "fetch") return "Fetch before each unattended run?";
+    return `Run ${st.slice(2)} unattended?`;
+  }
+  answer(st) {
+    const M = this.M;
+    if (st === "roots") return listJoin(M.roots.filter(r => r.picked).map(r => r.path));
+    if (st === "schedule") return M.schedule.on ? "yes" : "no";
+    if (st === "days") return M.schedule.days === "weekdays" ? "Weekdays" : "Every day";
+    if (st === "time") return M.schedule.time;
+    if (st === "fetch") return M.fetch ? "yes" : "no";
+    return M.unattended[st.slice(2)] ? "yes" : "no";
+  }
+  folded(st) { return wrapLine(L(["? ", "cyan"], this.question(st) + " ", [this.answer(st), "bold"])); }
+  next() {
+    this.done.push(...this.folded(this.step));
+    if (this.idx + 1 >= this.steps().length) return this.app.finish();
+    this.idx++; this.enter(); this.app.draw();
+  }
+  key(k) {
+    const st = this.step, ui = this.ui, M = this.M;
+    if (k.name === "ctrlc") return this.app.quit(130);
+    if (ui.typing) return this.typeKey(k);
+    if (k.name === "esc" || k.ch === "q") return this.app.quit(0);
+    if (st === "roots") {
+      const n = M.roots.length;
+      if (k.name === "up") ui.cur = Math.max(0, ui.cur - 1);
+      else if (k.name === "down") ui.cur = Math.min(n, ui.cur + 1);
+      else if (k.name === "space") { if (ui.cur < n) M.roots[ui.cur].picked = !M.roots[ui.cur].picked; else ui.typing = { value: "~/", err: null }; }
+      else if (k.name === "enter") { if (ui.cur === n) ui.typing = { value: "~/", err: null }; else return this.next(); }
+      return this.app.draw();
+    }
+    if (st === "days") {
+      if (k.name === "up") ui.cur = 0; else if (k.name === "down") ui.cur = 1;
+      else if (k.ch === "w") ui.cur = 0; else if (k.ch === "e") ui.cur = 1;
+      else if (k.name === "enter") { M.schedule.days = ui.cur === 0 ? "weekdays" : "every day"; return this.next(); }
+      return this.app.draw();
+    }
+    // a yes/no field, as today's prompt draws it: the letter fills the field, Backspace clears it
+    if (k.ch && /^[yYnN]$/.test(k.ch)) ui.letter = k.ch.toLowerCase();
+    else if (k.name === "backspace") ui.letter = null;
+    else if (k.name === "enter") {
+      const yes = ui.letter === "y";
+      if (st === "schedule") M.schedule.on = yes;
+      else if (st === "fetch") M.fetch = yes;
+      else M.unattended[st.slice(2)] = yes;
+      return this.next();
+    }
+    this.app.draw();
+  }
+  typeKey(k) {
+    const ui = this.ui, M = this.M, st = this.step;
+    if (k.name === "esc") { if (st === "roots") ui.typing = null; else return this.app.quit(0); }
+    else if (k.name === "enter") {
+      if (st === "roots") {
+        const r = checkFolder(M, ui.typing.value);
+        if (r.error) ui.typing.err = r; else { M.roots.push(typedRoot(r.ok)); ui.cur = M.roots.length - 1; ui.typing = null; }
+      } else {
+        const r = checkTime(ui.typing.value);
+        if (r.error) ui.typing.err = r; else { M.schedule.time = r.ok; return this.next(); }
+      }
+    } else if (k.name === "backspace") { ui.typing.value = ui.typing.value.slice(0, -1); ui.typing.err = null; }
+    else if (k.name === "space") { ui.typing.value += " "; ui.typing.err = null; }
+    else if (k.ch) { ui.typing.value += k.ch; ui.typing.err = null; }
+    this.app.draw();
+  }
+  errLines(err) { return err ? [L(["  " + err.error, "red"]), L(["  hint: " + err.hint, "dim"])] : []; }
+  active() {
+    const st = this.step, ui = this.ui, M = this.M, q = this.question(st);
+    const ask = (...rest) => wrapLine(L(["? ", "cyan"], q + " ", ...rest));
+    if (st === "roots") {
+      const out = [...ask(), L([`  ${M.roots.filter(r => r.picked).length} of ${M.roots.length} checked. Space checks a folder.`, "dim"])];
+      M.roots.forEach((r, i) => out.push(rootRow(r, !ui.typing && i === ui.cur)));
+      if (ui.typing) {
+        out.push(L(["> ", "sel"], "+   Folder: ", ui.typing.value, cursor()));
+        out.push(...this.errLines(ui.typing.err));
+        out.push(L(["type a folder, enter to add it, esc to go back to the list", "dim"]));
+      } else {
+        out.push(ui.cur === M.roots.length ? L(["> +   Type another folder...", "sel"]) : L("  +   Type another folder..."));
+        out.push(L(["up/down to move, space to check, enter to go on, esc or q to quit", "dim"]));
+      }
+      return out;
+    }
+    if (st === "days") {
+      return [...ask(), ...choiceRows([{ key: "w", label: "Weekdays" }, { key: "e", label: "Every day" }], ui.cur),
+        L(["up/down or a letter to move, enter to choose, esc or q to quit", "dim"])];
+    }
+    if (st === "time") {
+      return [...ask(ui.typing.value, cursor()), L(["  24-hour clock, such as 12:00 or 17:30.", "dim"]), ...this.errLines(ui.typing.err)];
+    }
+    const ctx = [];
+    if (st === "schedule") ctx.push(L(["  It runs with nobody at the Mac, and keeps every review.", "dim"]));
+    if (st === "fetch") FETCH_LINES().forEach(l => ctx.push(indent(2, l)));
+    if (st.startsWith("u:")) {
+      const t = M.targets.find(x => x.name === st.slice(2)), n = M.targets.indexOf(t) + 1;
+      ctx.push(L(["  " + t.about + ` · ${n} of ${M.targets.length}`, "dim"]));
+    }
+    return [...ask("(y/n) ", [ui.letter || "", "bold"], cursor()), ...ctx];
+  }
+  lines() { return [...this.done, ...this.active()]; }
+  finishLines() { return [...this.done]; }
+  quitLines() { return [...this.done]; }
+  status() { return `question ${this.idx + 1} of ${this.steps().length}`; }
+}
+
+// ======================================================================
+// Variant B: steps in a view on the alternate screen, like the plan view
+// ======================================================================
+const TITLES = { roots: "Roots", schedule: "Schedule", unattended: "Unattended targets", fetch: "Fetch" };
+class StepsVariant {
+  constructor(app) { this.app = app; this.M = app.M; this.idx = 0; this.sc = { scroll: 0, lastFocus: null }; this.bodyH = 10; this.enter(); }
+  steps() { return this.M.schedule.on ? ["roots", "schedule", "unattended", "fetch"] : ["roots", "schedule"]; }
+  get step() { return this.steps()[this.idx]; }
+  enter() {
+    const M = this.M, st = this.step;
+    this.ui = { cur: 0, typing: null };
+    if (st === "schedule") this.ui.cur = M.schedule.on ? (M.schedule.days === "weekdays" ? 1 : 2) : 0;
+    if (st === "fetch") this.ui.cur = M.fetch ? 0 : 1;
+  }
+  schedChoices() {
+    const t = this.M.schedule.time;
+    return [{ key: "o", label: "Off" }, { key: "w", label: `Weekdays at ${t}` }, { key: "e", label: `Every day at ${t}` }, { key: "t", label: "Change the time..." }];
+  }
+  summary(st) {
+    const M = this.M;
+    if (st === "roots") { const p = M.roots.filter(r => r.picked).map(r => r.path); return `${p.length} ${p.length === 1 ? "folder" : "folders"}: ${listJoin(p, 1)}`; }
+    if (st === "schedule") return schedText(M.schedule);
+    if (st === "unattended") { const n = M.targets.filter(t => M.unattended[t.name]).length; return `${n} of ${M.targets.length} targets`; }
+    return M.fetch ? "on" : "off";
+  }
+  next() {
+    if (this.idx + 1 >= this.steps().length) return this.app.finish();
+    this.idx++; this.enter(); this.app.draw();
+  }
+  back() { if (this.idx > 0) { this.idx--; this.enter(); } this.app.draw(); }
+  key(k) {
+    const st = this.step, ui = this.ui, M = this.M;
+    if (k.name === "ctrlc") return this.app.quit(130);
+    if (ui.typing) return this.typeKey(k);
+    if (k.name === "esc" || k.ch === "q") return this.app.quit(0);
+    if (k.name === "backspace") return this.back();
+    if (pageKey(k, this.sc, this.bodyH)) return this.app.draw();
+    if (st === "roots" || st === "unattended") {
+      const n = st === "roots" ? M.roots.length + 1 : M.targets.length;
+      if (k.name === "up") ui.cur = Math.max(0, ui.cur - 1);
+      else if (k.name === "down") ui.cur = Math.min(n - 1, ui.cur + 1);
+      else if (k.name === "space" || (k.name === "enter" && st === "roots" && ui.cur === M.roots.length)) {
+        if (st === "roots") { if (ui.cur < M.roots.length) M.roots[ui.cur].picked = !M.roots[ui.cur].picked; else ui.typing = { what: "folder", value: "~/", err: null }; }
+        else { const t = M.targets[ui.cur].name; M.unattended[t] = !M.unattended[t]; }
+      } else if (k.name === "enter") return this.next();
+      return this.app.draw();
+    }
+    const choices = st === "schedule" ? this.schedChoices() : [{ key: "y", label: "Yes" }, { key: "n", label: "No" }];
+    if (k.name === "up") ui.cur = Math.max(0, ui.cur - 1);
+    else if (k.name === "down") ui.cur = Math.min(choices.length - 1, ui.cur + 1);
+    else if (k.ch) { const i = choices.findIndex(c => c.key === k.ch.toLowerCase()); if (i >= 0) ui.cur = i; }
+    else if (k.name === "enter") {
+      if (st === "fetch") { M.fetch = ui.cur === 0; return this.next(); }
+      if (ui.cur === 3) { ui.typing = { what: "time", value: M.schedule.time, err: null }; return this.app.draw(); }
+      M.schedule.on = ui.cur !== 0;
+      if (M.schedule.on) M.schedule.days = ui.cur === 1 ? "weekdays" : "every day";
+      return this.next();
+    }
+    this.app.draw();
+  }
+  typeKey(k) {
+    const ui = this.ui, M = this.M;
+    if (k.name === "esc") ui.typing = null;
+    else if (k.name === "enter") {
+      if (ui.typing.what === "folder") {
+        const r = checkFolder(M, ui.typing.value);
+        if (r.error) ui.typing.err = r; else { M.roots.push(typedRoot(r.ok)); ui.cur = M.roots.length - 1; ui.typing = null; }
+      } else {
+        const r = checkTime(ui.typing.value);
+        if (r.error) ui.typing.err = r; else { M.schedule.time = r.ok; ui.typing = null; ui.cur = M.schedule.on && M.schedule.days === "every day" ? 2 : 1; }
+      }
+    } else if (k.name === "backspace") { ui.typing.value = ui.typing.value.slice(0, -1); ui.typing.err = null; }
+    else if (k.name === "space") { ui.typing.value += " "; ui.typing.err = null; }
+    else if (k.ch) { ui.typing.value += k.ch; ui.typing.err = null; }
+    this.app.draw();
+  }
+  stepBody(st) {
+    const M = this.M, ui = this.ui, lines = []; let focus = null;
+    if (st === "roots") {
+      M.roots.forEach((r, i) => { if (i === ui.cur) focus = lines.length; lines.push(indent(2, rootRow(r, i === ui.cur && !ui.typing))); });
+      if (ui.cur === M.roots.length) focus = lines.length;
+      lines.push(ui.cur === M.roots.length ? L(["  > +   Type another folder...", "sel"]) : L("    +   Type another folder..."));
+    } else if (st === "schedule") {
+      lines.push(L(["    A LaunchAgent runs balai clean --unattended. It never asks: it removes", "dim"]),
+        L(["    what has landed, and keeps every review for an interactive run.", "dim"]));
+    } else if (st === "unattended") {
+      lines.push(L(["    A target left unchecked waits for an interactive run.", "dim"]));
+      M.targets.forEach((t, i) => {
+        const f = i === ui.cur; if (f) focus = lines.length;
+        lines.push(L(["  " + (f ? "> " : "  "), "sel"], [(M.unattended[t.name] ? "[x] " : "[ ] ") + pad(t.name, 17), f ? "sel" : ""], [t.about, "dim"]));
+      });
+    } else {
+      FETCH_LINES().forEach(l => lines.push(indent(4, l)));
+    }
+    return { lines, focus };
+  }
+  footer() {
+    const st = this.step, ui = this.ui, hint = [], out = [];
+    const back = this.idx > 0 ? "  |  ⌫ Back" : "";
+    if (ui.typing) {
+      out.push(L(["? ", "cyan"], ui.typing.what === "folder" ? "Folder to look in: " : "Time: ", ui.typing.value, cursor()));
+      if (ui.typing.err) out.push(L(["  " + ui.typing.err.error, "red"]), L(["  hint: " + ui.typing.err.hint, "dim"]));
+      out.push(L(["Enter " + (ui.typing.what === "folder" ? "Add" : "Set") + "  |  Esc Cancel", "dim"]));
+      return out;
+    }
+    if (st === "roots") { out.push(L(["? ", "cyan"], "Look for repositories in the checked folders?")); hint.push("↑↓  |  Space Check  |  Enter Next" + back + "  |  Q Quit"); }
+    if (st === "unattended") { out.push(L(["? ", "cyan"], "Run the checked targets unattended?")); hint.push("↑↓  |  Space Check  |  Enter Next" + back + "  |  Q Quit"); }
+    if (st === "schedule") { out.push(L(["? ", "cyan"], "Run balai clean --unattended on a schedule?"), ...choiceRows(this.schedChoices(), ui.cur)); hint.push("↑↓  |  Enter" + back + "  |  Q Quit"); }
+    if (st === "fetch") { out.push(L(["? ", "cyan"], "Fetch before each unattended run?"), ...choiceRows([{ key: "y", label: "Yes" }, { key: "n", label: "No" }], ui.cur)); hint.push("↑↓  |  Enter" + back + "  |  Q Quit"); }
+    out.push(L([hint[0], "dim"]));
+    return out;
+  }
+  frame() {
+    const M = this.M, steps = this.steps();
+    const header = spread(L(["Setup", "bold"], M.firstRun ? "  first run" : ""), L([`${this.idx + 1} / ${steps.length}`, "dim"]));
+    const body = []; let focus = null;
+    if (M.firstRun) body.push(...INTRO(), []);
+    steps.forEach((st, i) => {
+      if (i < this.idx) body.push(L(["✓ " + TITLES[st], "green"], ["  " + this.summary(st), "dim"]));
+      else if (i === this.idx) {
+        focus = body.length;
+        body.push(L(["➤ ", "sel"], [TITLES[st], "bold"]));
+        const b = this.stepBody(st);
+        if (b.focus != null) focus = body.length + b.focus;
+        body.push(...b.lines);
+      } else body.push(L(["· " + TITLES[st], "dim"]));
+    });
+    if (steps.length === 2) body.push(L(["· Unattended targets and Fetch, once the schedule is on", "dim"]));
+    const footer = this.footer();
+    this.bodyH = H - 3 - footer.length;
+    const v = viewport(body, this.bodyH, this.sc, focus);
+    return [header, rule(v.above ? `↑ ${v.above} more` : ""), ...v.vis, rule(v.below ? `↓ ${v.below} more` : ""), ...footer];
+  }
+  finishLines() {
+    const M = this.M, O = this.app.O;
+    const out = [L(["Setup", "bold"], M.firstRun ? "  first run" : "")];
+    out.push(L("  Roots       " + listJoin(effectiveRoots(M).map(r => r.path))));
+    out.push(L("  Schedule    " + schedText(M.schedule)));
+    if (M.schedule.on) {
+      const n = M.targets.filter(t => M.unattended[t.name]).length;
+      out.push(L(`  Unattended  ${n} of ${M.targets.length} targets`), L("  Fetch       " + (M.fetch ? "on" : "off")));
+    }
+    return out.flatMap(l => wrapLine(l, 14));
+  }
+  quitLines() { return []; }
+  status() { return `step ${this.idx + 1} of ${this.steps().length}`; }
+}
+
+// ======================================================================
+// Variant C: one sheet with every setting, on the alternate screen
+// ======================================================================
+class SheetVariant {
+  constructor(app) { this.app = app; this.M = app.M; this.cur = 0; this.edit = null; this.sc = { scroll: 0, lastFocus: null }; this.bodyH = 16; }
+  items() {
+    const M = this.M, it = [], text = line => it.push({ line });
+    if (M.firstRun) { INTRO().forEach(text); text([]); }
+    text(L(["Roots", "bold"], [`  ${M.roots.filter(r => r.picked).length} of ${M.roots.length} checked`, "dim"]));
+    M.roots.forEach((r, i) => it.push({ kind: "root", i }));
+    it.push({ kind: "typeRoot" });
+    text([]);
+    text(L(["Schedule", "bold"]));
+    it.push({ kind: "sched" });
+    if (M.schedule.on) it.push({ kind: "time" });
+    text([]);
+    text(L(["Unattended runs", "bold"], ["  what a scheduled run cleans", "dim"]));
+    if (M.schedule.on) { M.targets.forEach((t, i) => it.push({ kind: "unatt", i })); it.push({ kind: "fetch" }); }
+    else text(L(["    Turn the schedule on to choose what it cleans.", "dim"]));
+    text([]);
+    it.push({ kind: "save" });
+    return it;
+  }
+  focusables(items) { return items.map((x, i) => x.kind ? i : -1).filter(i => i >= 0); }
+  rowLine(item, f) {
+    const M = this.M, mark = L([f ? "> " : "  ", "sel"]), fc = f ? "sel" : "";
+    switch (item.kind) {
+      case "root": return indent(0, rootRow(M.roots[item.i], f));
+      case "typeRoot":
+        if (this.edit && this.edit.what === "folder") return L(["> ", "sel"], "+   Folder: ", this.edit.value, cursor());
+        return L([f ? "> " : "  ", "sel"], ["+   Type another folder...", fc]);
+      case "sched": return [...mark, seg(pad("Runs", 10), fc), seg(schedText({ ...M.schedule, on: M.schedule.on }).replace(/ at .*/, ""), "cyan")];
+      case "time":
+        if (this.edit && this.edit.what === "time") return [...mark, seg(pad("Time", 10)), seg(this.edit.value), cursor()];
+        return [...mark, seg(pad("Time", 10), fc), seg(M.schedule.time, "cyan")];
+      case "unatt": { const t = M.targets[item.i]; return [...mark, seg((M.unattended[t.name] ? "[x] " : "[ ] ") + pad(t.name, 17), fc), seg(t.about, "dim")]; }
+      case "fetch": return [...mark, seg((M.fetch ? "[x] " : "[ ] ") + pad("fetch first", 17), fc), seg("Fetch before each unattended run", "dim")];
+      case "save": return L([f ? "> " : "  ", "sel"], ["[ Save ]", f ? "sel" : "bold"]);
+    }
+  }
+  context(item) {
+    const M = this.M;
+    if (this.edit && this.edit.err) return [L(["  " + this.edit.err.error, "red"]), L(["  hint: " + this.edit.err.hint, "dim"])];
+    switch (item.kind) {
+      case "root": {
+        const r = M.roots[item.i], out = [L(`${r.path}: ${r.sources}${r.repos != null ? ", " + repos(r.repos) : ""}, looks ${r.depth} ${r.depth === 1 ? "level" : "levels"} down.`)];
+        if (r.oldDepth) out.push(L(["Unchecked, it stays a root at depth " + r.oldDepth + ".", "dim"]));
+        else if (r.existing) out.push(L(["Unchecked, setup removes it from the roots.", "dim"]));
+        return out;
+      }
+      case "typeRoot": return this.edit ? [L(["Type a folder that starts with / or ~/.", "dim"])] : [L("Add a folder that no tool and no scan found.")];
+      case "sched": return [L("Space changes it: off, weekdays, every day."), L(["A LaunchAgent runs balai clean --unattended. It keeps every review.", "dim"])];
+      case "time": return [L("24-hour clock, such as 12:00 or 17:30.")];
+      case "unatt": { const t = M.targets[item.i]; return [L(t.about + "."), L(["Unchecked, it waits for an interactive run.", "dim"])]; }
+      case "fetch": return FETCH_LINES();
+      case "save": return [L("Writes " + CONFIG_PATH + (M.schedule.on || this.app.O.schedule.on ? " and the LaunchAgent." : "."))];
+    }
+    return [];
+  }
+  key(k) {
+    const M = this.M;
+    if (k.name === "ctrlc") return this.app.quit(130);
+    if (this.edit) return this.editKey(k);
+    if (k.name === "esc" || k.ch === "q") return this.app.quit(0);
+    if (k.ch === "s") return this.app.finish();
+    if (pageKey(k, this.sc, this.bodyH)) return this.app.draw();
+    const items = this.items(), fs = this.focusables(items);
+    let pos = Math.max(0, fs.indexOf(this.curIndex(items)));
+    if (k.name === "up") pos = Math.max(0, pos - 1);
+    else if (k.name === "down") pos = Math.min(fs.length - 1, pos + 1);
+    else if (k.name === "space" || k.name === "enter") {
+      const item = items[fs[pos]];
+      switch (item.kind) {
+        case "root": M.roots[item.i].picked = !M.roots[item.i].picked; break;
+        case "typeRoot": this.edit = { what: "folder", value: "~/", err: null }; break;
+        case "sched": {
+          if (!M.schedule.on) { M.schedule.on = true; M.schedule.days = "weekdays"; }
+          else if (M.schedule.days === "weekdays") M.schedule.days = "every day";
+          else M.schedule.on = false;
+          break;
+        }
+        case "time": this.edit = { what: "time", value: M.schedule.time, err: null }; break;
+        case "unatt": { const t = M.targets[item.i].name; M.unattended[t] = !M.unattended[t]; break; }
+        case "fetch": M.fetch = !M.fetch; break;
+        case "save": return this.app.finish();
+      }
+    }
+    this.curKey = this.keyOf(items[fs[pos]]);
+    this.app.draw();
+  }
+  keyOf(item) { return item.kind + ":" + (item.i ?? ""); }
+  curIndex(items) {
+    if (!this.curKey) return this.focusables(items)[0];
+    const i = items.findIndex(x => x.kind && this.keyOf(x) === this.curKey);
+    return i >= 0 ? i : this.focusables(items)[0];
+  }
+  editKey(k) {
+    const M = this.M, e = this.edit;
+    if (k.name === "esc") this.edit = null;
+    else if (k.name === "enter") {
+      if (e.what === "folder") {
+        const r = checkFolder(M, e.value);
+        if (r.error) e.err = r; else { M.roots.push(typedRoot(r.ok)); this.edit = null; this.curKey = "root:" + (M.roots.length - 1); }
+      } else {
+        const r = checkTime(e.value);
+        if (r.error) e.err = r; else { M.schedule.time = r.ok; this.edit = null; }
+      }
+    } else if (k.name === "backspace") { e.value = e.value.slice(0, -1); e.err = null; }
+    else if (k.name === "space") { e.value += " "; e.err = null; }
+    else if (k.ch) { e.value += k.ch; e.err = null; }
+    this.app.draw();
+  }
+  frame() {
+    const M = this.M, items = this.items(), ci = this.curIndex(items);
+    this.curKey = this.keyOf(items[ci]);
+    const n = changes(M, this.app.O).length;
+    const header = spread(L(["Setup", "bold"], M.firstRun ? "  first run" : ""), L([n ? `${n} ${n === 1 ? "change" : "changes"}, not saved` : "no changes", "dim"]));
+    const body = items.map((x, i) => x.kind ? this.rowLine(x, i === ci) : x.line);
+    const ctx = this.context(items[ci]).slice(0, 4);
+    while (ctx.length < 4) ctx.push([]);
+    const hint = this.edit ? "Enter Set  |  Esc Cancel" : "↑↓  |  Space Change  |  ←→ Scroll  |  S Save  |  Q Quit";
+    const footer = [...ctx, L([hint, "dim"])];
+    this.bodyH = H - 3 - footer.length;
+    const v = viewport(body, this.bodyH, this.sc, ci);
+    return [header, rule(v.above ? `↑ ${v.above} more` : ""), ...v.vis, rule(v.below ? `↓ ${v.below} more` : ""), ...footer];
+  }
+  finishLines() { return []; }
+  savedExtra() { const c = changes(this.M, this.app.O); return c.length ? c : [L(["  no changes", "dim"])]; }
+  quitLines() { return []; }
+  status() { return "editing the sheet"; }
+}
+
+const VARIANTS = {
+  A: { name: "Prompt", cls: PromptVariant, about: [
+    "The Scheduled runs prompt, kept as it is: the normal screen, one question at a time, with today's (y/N) field.",
+    "Each answer folds to one line that stays in the scrollback, like the weekly check.",
+    "The schedule is three questions: on, days, time. Each target is its own yes/no question.",
+    "No going back: Backspace clears the (y/N) field, as it does today. To change an answer, quit and run setup again (nothing is written before the end).",
+  ] },
+  B: { name: "Steps", cls: StepsVariant, about: [
+    "A view on the alternate screen, built like the plan view: header with the step count, body, question and choices in the footer.",
+    "Answered steps fold to one green line; Backspace goes back a step with its answers kept.",
+    "The schedule is one question: Off, Weekdays at 12:00, Every day at 12:00, Change the time...",
+    "Targets are one checklist. When setup ends, the view closes and a recap of the answers prints on the normal screen.",
+  ] },
+  C: { name: "Sheet", cls: SheetVariant, about: [
+    "Every setting on one sheet on the alternate screen, like a settings page: roots, schedule, then what a scheduled run cleans.",
+    "Move anywhere with ↑↓, Space changes the row, S or the Save row saves. No steps, so no going back.",
+    "The unattended rows appear only once the schedule is on. The footer explains the row in focus.",
+    "When setup ends, the view closes and the list of changes prints under Saved on the normal screen.",
+  ] },
+};
+
+// ---------- terminal and app ----------
+const T = { normal: [], live: [], alt: null };
+const PROMPT = () => L(["~ $ ", "green"], cursor());
+const app = {
+  variant: "A", scenario: "first", M: null, O: null, v: null, state: "starting", exit: null, gen: 0,
+  async start() {
+    const gen = ++this.gen;
+    T.normal = [L(["~ $ ", "green"], "cd ~/code/balai"), L(["~/code/balai $ ", "green"], "cd ~")];
+    T.live = []; T.alt = null; this.v = null; this.exit = null; this.state = "starting";
+    this.M = scenarioData(this.scenario); this.O = structuredClone(this.M);
+    T.normal.push(L(["~ $ ", "green"], this.M.firstRun ? "balai" : "balai setup"));
+    if (this.variant === "A") {
+      T.normal.push(L(["Setup", "bold"], this.M.firstRun ? "  first run" : "  " + CONFIG_PATH));
+      if (this.M.firstRun) T.normal.push(...INTRO());
+      T.normal.push([]);
+    }
+    this.draw();
+    const frames = [["⠋", "Reading tool configs, 5 of 14: VS Code"], ["⠙", "Reading tool configs, 11 of 14: Herdr"], ["⠹", "Scanning home folder: ~/code"], ["⠸", "Scanning home folder: ~/Documents"]];
+    for (const [g, text] of frames) {
+      T.live = [L([g + " ", "cyan"], text)]; this.draw();
+      await new Promise(r => setTimeout(r, FAST ? 0 : 380));
+      if (gen !== this.gen) return;
+    }
+    T.live = [];
+    if (this.variant !== "A") T.alt = [];
+    this.state = "asking";
+    this.v = new VARIANTS[this.variant].cls(this);
+    this.draw();
+  },
+  draw() {
+    if (this.v && this.state === "asking") { if (T.alt) T.alt = this.v.frame(); else T.live = this.v.lines(); }
+    render();
+  },
+  finish() {
+    T.alt = null; T.live = [];
+    const [saved, ...rest] = savedLines(this.M, this.O);
+    T.normal.push(...this.v.finishLines(), saved, ...(this.v.savedExtra ? this.v.savedExtra() : []), ...rest, PROMPT());
+    this.state = "saved"; this.exit = 0; render();
+  },
+  quit(code) {
+    T.alt = null; T.live = [];
+    T.normal.push(...this.v.quitLines());
+    if (code === 130) T.normal.push(L(["^C", "dim"]));
+    T.normal.push(L("Nothing saved."), PROMPT());
+    this.state = "quit"; this.exit = code; render();
+  },
+};
+let FAST = false;
+
+// ---------- DOM ----------
+const HAS_DOM = typeof document !== "undefined";
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function lineHTML(line) {
+  const inner = line.map(s => s.cls ? `<span class="${s.cls}">${esc(s.text)}</span>` : esc(s.text)).join("");
+  return `<div class="ln${lineLen(line) > W ? " over" : ""}">${inner || " "}</div>`;
+}
+function screenLines() {
+  if (T.alt) { const a = T.alt.slice(0, H); while (a.length < H) a.push([]); return a; }
+  return T.normal.concat(T.live);
+}
+function render() {
+  if (!HAS_DOM) return;
+  const el = document.getElementById("term");
+  el.classList.toggle("alt", !!T.alt);
+  el.innerHTML = screenLines().map(lineHTML).join("");
+  el.scrollTop = T.alt ? 0 : el.scrollHeight;
+  const badge = document.getElementById("badge");
+  badge.textContent = T.alt ? "alternate screen" : "normal screen";
+  badge.classList.toggle("alt", !!T.alt);
+  document.getElementById("vlabel").textContent = `${app.variant} · ${VARIANTS[app.variant].name}`;
+  renderPanel();
+}
+function renderPanel() {
+  const M = app.M, O = app.O, V = VARIANTS[app.variant];
+  if (!M) return;
+  const st = app.state === "asking" ? `asking, ${app.v.status()}` : app.state === "saved" ? "saved, exit 0" : app.state === "quit" ? `quit, nothing written, exit ${app.exit}` : "reading and scanning";
+  const written = app.state === "saved";
+  const la = (written ? M : O).schedule;
+  const unatt = M.targets.map(t => `${t.name}=${M.unattended[t.name]}`).join(", ");
+  document.getElementById("panel").innerHTML = `
+    <h2>${app.variant} · ${esc(V.name)}</h2>
+    <ul>${V.about.map(a => `<li>${esc(a)}</li>`).join("")}</ul>
+    <h3>State</h3>
+    <div class="kv">status: ${esc(st)}<br>
+      roots: ${esc(M.roots.filter(r => r.picked).map(r => r.path + (r.depth > 1 ? ` (depth ${r.depth})` : "")).join(", ") || "none")}<br>
+      schedule: ${esc(schedText(M.schedule))}<br>
+      unattended: ${M.schedule.on ? esc(unatt) : "not asked, schedule off"}<br>
+      fetch: ${M.schedule.on ? M.fetch : "not asked, schedule off"}</div>
+    <h3>${written ? "Wrote" : "Would write at the end"}: ${esc(CONFIG_PATH)}</h3>
+    <pre>${esc(app.state === "quit" ? (M.firstRun ? "(no file)" : "(unchanged)") : configToml(M, O))}</pre>
+    <h3>LaunchAgent</h3>
+    <div class="kv">${la.on ? "io.github.osrim.balai.plist: " + esc(schedText(la)) : "none"}${written ? "" : " (as it is now)"}</div>
+    <h3>Typed folders that exist in this demo</h3>
+    <div class="kv">${esc(EXISTING_FOLDERS.join("  "))}</div>`;
+}
+function keyOf(e) {
+  if (e.ctrlKey && (e.key === "c" || e.key === "C")) return { name: "ctrlc" };
+  if (e.metaKey || e.altKey || e.ctrlKey) return null;
+  const names = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "enter", Backspace: "backspace", Escape: "esc", " ": "space", PageUp: "pgup", PageDown: "pgdn", Home: "home", End: "end" };
+  if (names[e.key]) return { name: names[e.key] };
+  if (e.key.length === 1) return { name: "char", ch: e.key };
+  return null;
+}
+function setParams() {
+  if (!HAS_DOM) return;
+  const u = new URL(location.href); u.searchParams.set("variant", app.variant); u.searchParams.set("scenario", app.scenario);
+  history.replaceState(null, "", u);
+}
+function cycle(d) { const ks = Object.keys(VARIANTS); app.variant = ks[(ks.indexOf(app.variant) + d + ks.length) % ks.length]; setParams(); app.start(); }
+if (HAS_DOM) {
+  const p = new URLSearchParams(location.search);
+  if (VARIANTS[p.get("variant")]) app.variant = p.get("variant");
+  if (["first", "rerun"].includes(p.get("scenario"))) app.scenario = p.get("scenario");
+  const term = document.getElementById("term"), sel = document.getElementById("scenario");
+  sel.value = app.scenario;
+  sel.addEventListener("change", () => { app.scenario = sel.value; setParams(); app.start(); term.focus(); });
+  document.getElementById("restart").addEventListener("click", () => { app.start(); term.focus(); });
+  document.getElementById("prev").addEventListener("click", () => { cycle(-1); term.focus(); });
+  document.getElementById("next").addEventListener("click", () => { cycle(1); term.focus(); });
+  term.addEventListener("keydown", e => {
+    const k = keyOf(e); if (!k) return;
+    e.preventDefault();
+    if (app.state === "asking") app.v.key(k);
+  });
+  app.start().then(() => term.focus());
+}
+</script>
+</body>
+</html>
