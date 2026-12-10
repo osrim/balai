@@ -100,8 +100,9 @@ attached, so an unattended run never waits for input.
   repository even when the main checkout is outside every root. balai then
   checks the repository's linked worktrees outside every root by the usual
   rules, and makes each one it would remove a review with the reason
-  `outside your roots`. For such a repository, balai reports unresolvable
-  paths and in-root stale records under Skipped, and skips pruning.
+  `outside every root` (tag `outside roots`). For such a repository, balai
+  reports unresolvable paths and in-root stale records under Skipped, and
+  skips pruning.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
   `[targets.worktrunk-trash]`. The Worktrunk trash and container tables take
@@ -143,11 +144,17 @@ attached, so an unattended run never waits for input.
 - A missing config file or key gives the tool's default folder. A read fails
   when the config can't be read or parsed, or when its value has the wrong
   type, such as a number. balai then suggests the default folder, and the
-  plan reports the failure as a skipped check that names the tool and the
-  file, such as "Couldn't read T3 Code's settings
-  (`~/.t3/userdata/settings.json`): `worktreesDirectory` isn't a path." Setup
-  shows the same line beside its suggestions. A failed read doesn't change the
-  exit code, and the weekly check still counts as done.
+  plan reports the failure under Skipped checks, in the form of the other
+  skipped checks:
+
+  ```
+  tool config unreadable: T3 Code
+    ~/.t3/userdata/settings.json: worktreesDirectory isn't a path
+    default used: ~/.t3/worktrees
+  ```
+
+  Setup shows the same lines beside its suggestions. A failed read doesn't
+  change the exit code, and the weekly check still counts as done.
 - A value relative to each repository, such as Orca's `workspaceDir =
   ".orca/worktrees"`, places worktrees the way that doesn't qualify, so balai
   suggests nothing for that folder and says nothing. Any other value that
@@ -254,9 +261,8 @@ inferred and needs a source before it's built.
 - A folder is a suggested root unless `never_suggest` leaves it out or it
   holds only repositories that balai already finds through the roots. So a
   root too shallow for a tool's folder comes back, for its depth. For each
-  suggested root, tool folders first, the run asks, such as "T3 Code keeps
-  worktrees in `~/wt`. Add it to your roots?", or "T3 Code keeps worktrees 2
-  levels down in `~/worktrees`. Look 2 levels deep in this root?" Yes adds the
+  suggested root, tool folders first, the run asks "Add `~/wt`?", or "Set
+  depth 2 for `~/worktrees`?" for a root too shallow. Yes adds the
   root, or raises its depth, and plans it in this run. No asks again at the
   next weekly check. Never ask again adds the folder to `never_suggest`.
   balai writes each answer to the config right away, keeping its comments and
@@ -264,31 +270,50 @@ inferred and needs a source before it's built.
   again, so it doesn't ask about a folder whose repositories the new root
   finds.
 - balai suggests a folder once, however many sources name it. Two paths name
-  the same folder once balai expands `~` and resolves symlinks. The question
-  names every known tool that names the folder, such as "T3 Code and `gwq`
-  keep worktrees in `~/worktrees`.", and leaves out the scan of the home
-  folder when a tool names the folder. The root gets the largest depth a
+  the same folder once balai expands `~` and resolves symlinks. The suggestion
+  names every known tool that names the folder, such as "T3 Code, gwq", and
+  leaves out the scan of the home folder when a tool names the folder. The
+  root gets the largest depth a
   source gives, and the path the first source in the list of known tools
   gives, with the home folder written as `~/`.
 - The weekly check runs on the normal screen. While it reads and scans, the
   live line names the tool or the folder it's at. Then it lists the suggested
-  roots once, one line each: the folder, the change (add it, or look deeper),
-  the known tools that name it or the home folder, and the number of
-  repositories balai misses there. The list doesn't change as you answer. Then
-  the run asks with the prompt setup uses, before the live line of planning
-  starts. Under each question, a line names the repositories balai misses
-  there, such as "Misses infra, payments". The choices are Yes (`y`), No
-  (`n`) and Never ask again (`x`), with No highlighted, and Esc answers No.
-  Each answer stays in the scrollback as one line with its question, and
-  there is no going back to a question. A last line says how many answers
-  balai saved to the config. Ctrl-C at a question stops the run with exit
-  code 130 and keeps the answers already saved. With no suggested root, the
-  run asks nothing and goes on to plan.
+  roots once under a heading, one line each: the folder, the change (`add`,
+  or `depth 1 → 2`), the known tools that name it or `home scan`, and the
+  number of repositories balai misses there. The list doesn't change as you
+  answer. Then the run asks with the prompt setup uses, before the live line
+  of planning starts. Under each question, a line names the sources and the
+  repositories balai misses there. When the scan of the home folder stops at
+  10 seconds, the heading says so: `Weekly check  3 new folders · home scan
+  stopped at 10 s`. The choices are Yes (`y`), No (`n`) and
+  Never ask again (`x`), with No highlighted, and Esc answers No. Each answer
+  stays in the scrollback as one line with its question, and there is no
+  going back to a question. A last line says how many answers balai saved and
+  where. Ctrl-C at a question stops the run with exit code 130 and keeps the
+  answers already saved. With no suggested root, the run asks nothing and goes
+  on to plan.
+
+  ```
+  Weekly check  3 new folders
+    ~/worktrees             depth 1 → 2  T3 Code    2 repos
+    ~/conductor/workspaces  add          Conductor  1 repo
+    ~/code                  add          home scan  3 repos
+
+  ? Set depth 2 for ~/worktrees? Yes
+  ? Add ~/conductor/workspaces?
+    Conductor · misses webapp-legacy
+    y  Yes
+  > n  No
+    x  Never ask again
+
+  Saved 2 answers to ~/.config/balai/config.toml
+  ```
 - Setup lists the same suggested roots, and you pick any number of them. It
   lists a folder inside another suggested root too, because a repository two
   roots find counts once. A root too shallow for a tool's folder shows the new
-  depth and the tool, such as "`~/worktrees`: look 2 levels deep (T3 Code)",
-  and starts picked. Keeping it picked writes the depth. Setup never lowers a
+  depth and the tool in the weekly check's columns, such as
+  `~/worktrees  depth 1 → 2  T3 Code`, and starts picked. Keeping it picked
+  writes the depth. Setup never lowers a
   depth.
 - An interactive run lists the landed worktrees and asks once to remove all of
   them. Then it asks about each review.
@@ -368,6 +393,57 @@ inferred and needs a source before it's built.
   files or submodules. It keeps the worktree when its uncommitted files, their
   contents, its submodules, or its commits in no branch changed after the
   question.
+
+### Copy
+
+People read balai's output at a glance, as they read Mole's: `mo clean` prints
+lines such as `Homebrew cleanup · would free <size>`. These rules cover
+everything balai prints: the plan, questions, progress, summaries, errors,
+hints and the one-line descriptions in `--help`. The paragraphs of `--help`
+are documentation and follow the docs' style.
+
+- **Words:** name the object and the action. Leave out "balai" as the
+  subject, "you", "please", "successfully" and exclamation marks. A question
+  reads "Add `~/wt`?", never "Do you want balai to add `~/wt` to your roots?"
+- **States:** one word per state, everywhere: `removed`, `deleted`, `kept`,
+  `skipped`, `failed`, `pruned`, `stopped`.
+- **Headings:** a verb or noun, the count and the noun, then extras after two
+  spaces, such as `Remove 4 landed worktrees  44.9 MB` or
+  `Weekly check  3 new folders`. Sentence case, no period.
+- **Extras:** on one line, joined with ` · `, such as
+  `44.9 MB · deletes 4 branches`.
+- **Questions:** one clause that names the object exactly and ends with `?`,
+  such as `? Remove 4 landed worktrees (44.9 MB) and delete 4 branches?`.
+  Context goes on a line under the question.
+- **Choices:** a verb phrase, such as `Keep it` or `Open the folder`. `...`
+  ends only a choice that asks a follow-up question, such as
+  `Delete the worktree...`.
+- **Rows:** aligned columns, two spaces apart. A status tag is lowercase and
+  one to three words, such as `uncommitted`, `PR open` or `add`.
+- **Labels:** `<subject>: <state>`, lowercase, no period, such as
+  `root not found: ~/code`.
+- **Errors:** an `error:` line names the one cause, and a `hint:` line gives
+  the one thing to do next, starting with a verb, such as
+  `hint: start it with / or ~/`.
+- **Progress:** `<Verb>ing <noun>, N of M: <item>`, with the elapsed time
+  after 2 quiet seconds, such as
+  `Fetching repositories, 3 of 12: infra (24 s)`. The spinner shows that
+  work goes on, so progress has no `...`.
+- **Outcomes:** past tense, verb first, one sentence each, ending with a
+  period, such as `Removed 3 landed worktrees. Freed 44.6 MB.` A line that
+  ends with a path or a command has no period, so it copies cleanly.
+- **Lists in a line:** joined with `, ` and ` and `, with no serial comma. A
+  list too long for the line ends with `and N more`.
+- **Numbers:** digits, with the singular for 1: `1 repo`, `2 repos`.
+  Durations read `24 s`, and sizes `44.9 MB`.
+- **Short forms:** `PR` and `repo` appear only in tags and columns. Headings,
+  questions and sentences spell out `pull request` and `repository`.
+- **Paths:** start with `~/` for the home folder, never in quotes.
+- **Terms:** the ones [`GLOSSARY.md`](../GLOSSARY.md) defines, never the
+  synonyms it avoids. Tools keep their own names, such as `T3 Code` and `gwq`.
+- **Width:** every line fits 80 columns, and a longer line wraps with a
+  hanging indent. Each glyph, such as `→`, `·`, `✓` or `✗`, has an ASCII
+  fallback.
 
 ### Implementation
 
