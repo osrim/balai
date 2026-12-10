@@ -29,6 +29,8 @@ pub enum Command {
     /// Remove git worktrees whose work has landed.
     #[command(after_long_help = clean_explanation())]
     Clean(CleanArgs),
+    /// Choose the scan folders and the targets that run unattended.
+    Setup,
     /// Print the completion script for a shell.
     Completion { shell: Shell },
 }

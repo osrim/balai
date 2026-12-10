@@ -59,6 +59,10 @@ pub enum Choice {
 #[derive(Debug)]
 pub struct Interrupted;
 
+/// The person pressed `q` or Esc to leave setup.
+#[derive(Debug)]
+pub struct Left;
+
 pub struct System;
 
 impl Launch for System {
@@ -113,6 +117,14 @@ impl fmt::Display for Interrupted {
 }
 
 impl std::error::Error for Interrupted {}
+
+impl fmt::Display for Left {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("left")
+    }
+}
+
+impl std::error::Error for Left {}
 
 #[cfg(test)]
 mod tests {

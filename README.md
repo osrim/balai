@@ -136,7 +136,9 @@ After you update balai, save the zsh or fish script again.
 
 ## Usage
 
-Before the first run, [create the config](#config).
+Before the first run, run `balai setup`. It suggests scan folders from the
+repositories under your home folder, asks which targets run unattended and
+whether unattended runs fetch, and writes the [config](#config).
 
 1. See the plan. A dry run (`--dry-run`, or `-n`) removes nothing and asks
    nothing:
@@ -202,8 +204,9 @@ For the rules and the exit codes, run `balai clean --help`.
 ## Config
 
 balai reads `~/.config/balai/config.toml`, or
-`$XDG_CONFIG_HOME/balai/config.toml` when you set `XDG_CONFIG_HOME`. balai
-doesn't create the file. A minimal config:
+`$XDG_CONFIG_HOME/balai/config.toml` when you set `XDG_CONFIG_HOME`.
+`balai setup` writes the file. Run it again to change your answers: it changes
+only the keys it asks about, and keeps your comments. A minimal config:
 
 ```toml
 scan_folders = ["~/projects"]

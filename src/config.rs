@@ -12,12 +12,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use crate::display;
 use crate::error::Hinted;
 
-const CREATE_HINT: &str = r#"create it with the folders that hold your projects, for example:
-
-    scan_folders = ["~/projects"]
-
-    [targets.worktrees]
-    idle_days = 3"#;
+const CREATE_HINT: &str = "run balai setup to choose the folders that hold your projects";
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
@@ -165,9 +160,9 @@ dry_run = ["mise", "ls", "--prunable"]
 unattended = true
 "#;
 
-const WORKTREES: &str = "worktrees";
-const WORKTRUNK_TRASH: &str = "worktrunk-trash";
-const CONTAINERS: &str = "containers";
+pub const WORKTREES: &str = "worktrees";
+pub const WORKTRUNK_TRASH: &str = "worktrunk-trash";
+pub const CONTAINERS: &str = "containers";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One `[targets.<name>]` table, with every key any kind of target takes. `path_target` and
@@ -262,17 +257,16 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     };
     let scan_folders = scan_folders
         .into_iter()
-        .map(|scan_folder| {
-            let expanded = expand_tilde(&scan_folder, home);
-            if !expanded.is_absolute() {
+        .map(|written| {
+            let Some(expanded) = scan_folder(&written, home) else {
                 bail!(Hinted::new(
                     format!(
                         "a scan folder in {shown} is not absolute: {}",
-                        scan_folder.display()
+                        written.display()
                     ),
                     "start it with / or ~/",
                 ));
-            }
+            };
             Ok(expanded)
         })
         .collect::<Result<_>>()?;
@@ -283,6 +277,20 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
         scan_folders,
         targets,
     })
+}
+
+/// The scan folder as written in the config, with `~` expanded, or `None` when it doesn't start
+/// with `/` or `~/` and isn't `~` alone.
+pub fn scan_folder(written: &Path, home: &Path) -> Option<PathBuf> {
+    Some(expand_tilde(written, home)).filter(|expanded| expanded.is_absolute())
+}
+
+/// The config of a file that sets nothing: no scan folders, and every target as built in.
+pub fn defaults(home: &Path) -> Config {
+    Config {
+        scan_folders: Vec::new(),
+        targets: targets(TargetTables::default(), home).expect("the built-in targets are valid"),
+    }
 }
 
 /// The built-in targets with the user's tables over them, or the problem and its hint.

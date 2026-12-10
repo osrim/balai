@@ -7,6 +7,7 @@ mod fetch;
 mod gh;
 mod git;
 mod glob;
+mod home_scan;
 mod identity;
 mod landed;
 mod lock;
@@ -21,6 +22,7 @@ mod run_log;
 mod safety;
 mod scope;
 mod screen;
+mod setup;
 mod size;
 mod style;
 mod target;
@@ -44,7 +46,7 @@ use console::{Key, Term};
 use error::{Hinted, Report};
 use plan::{DryRunFooter, Plan};
 use progress::{Phase, Progress};
-use prompt::{Choice, Interrupted, Prompt};
+use prompt::{Choice, Interrupted, Left, Prompt};
 use question::{Field, List, Pressed, YesNo};
 use run_log::RunLog;
 use rustix::termios::{self, QueueSelector};
@@ -71,6 +73,7 @@ fn main() -> ExitCode {
     let (stdout, stderr) = screen.decisions();
     let ran = match cli::parse(stdout, stderr).command {
         Command::Clean(args) => clean(&args, &env, &mut screen),
+        Command::Setup => setup::run(&env, &mut screen),
         Command::Completion { shell } => print_completion(shell),
     };
     let exit_code = ran.unwrap_or_else(|error| {
@@ -153,7 +156,11 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         return Ok(exit_code(!run.has_failed_steps()));
     }
     if !args.unattended {
-        require_terminal(io::stdin().is_terminal() && io::stderr().is_terminal(), env)?;
+        require_terminal(
+            io::stdin().is_terminal() && io::stderr().is_terminal(),
+            env,
+            &CLEAN,
+        )?;
     }
     let mut run = match planner.plan(env, screen) {
         Ok(run) => run,
@@ -186,15 +193,38 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     Ok(exit_code(!run.has_failed_steps()))
 }
 
-const DRY_RUN_HINT: &str = "run balai clean --dry-run to see the plan";
-const NO_TERMINAL_HINT: &str =
-    "run balai clean --dry-run to see the plan; no flag removes without asking";
+/// A command that asks questions, and what it says when it has no terminal to ask in.
+struct Interactive {
+    command: &'static str,
+    why: &'static str,
+    no_terminal_hint: &'static str,
+    dumb_terminal_hint: &'static str,
+}
 
-fn require_terminal(has_terminal: bool, env: &term::Env) -> anyhow::Result<()> {
+const CLEAN: Interactive = Interactive {
+    command: "balai clean",
+    why: "asks before it removes anything",
+    no_terminal_hint: "run balai clean --dry-run to see the plan; no flag removes without asking",
+    dumb_terminal_hint: "run balai clean --dry-run to see the plan",
+};
+
+const SETUP: Interactive = Interactive {
+    command: "balai setup",
+    why: "asks about each setting",
+    no_terminal_hint: "run balai setup in a terminal",
+    dumb_terminal_hint: "run balai setup in a terminal that sets TERM",
+};
+
+fn require_terminal(
+    has_terminal: bool,
+    env: &term::Env,
+    interactive: &Interactive,
+) -> anyhow::Result<()> {
+    let command = interactive.command;
     if !has_terminal {
         bail!(Hinted::new(
-            "balai clean asks before it removes anything, so it needs a terminal",
-            NO_TERMINAL_HINT,
+            format!("{command} {}, so it needs a terminal", interactive.why),
+            interactive.no_terminal_hint,
         ));
     }
     if !env.can_move_cursor() {
@@ -204,8 +234,8 @@ fn require_terminal(has_terminal: bool, env: &term::Env) -> anyhow::Result<()> {
             "TERM is unset"
         };
         bail!(Hinted::new(
-            format!("balai clean needs a terminal that can move the cursor ({term})"),
-            DRY_RUN_HINT,
+            format!("{command} needs a terminal that can move the cursor ({term})"),
+            interactive.dumb_terminal_hint,
         ));
     }
     Ok(())
@@ -387,20 +417,23 @@ impl Terminal<'_> {
             self.draw(&field.lines(question, self.width(), decision))?;
             match field.press(&read_key()?) {
                 Pressed::Waiting => {}
-                Pressed::Answered(answer) => break Some(answer),
-                Pressed::Stopped => break None,
+                Pressed::Answered(answer) => break Ok(answer),
+                Pressed::Stopped => break Err(anyhow::Error::new(Interrupted)),
+                Pressed::Left => break Err(anyhow::Error::new(Left)),
             }
         };
-        let label = answer
-            .as_ref()
-            .map_or_else(|| "stopped".to_owned(), F::label);
+        let label = match &answer {
+            Ok(answer) => F::label(answer),
+            Err(error) if error.is::<Left>() => "left".to_owned(),
+            Err(_) => "stopped".to_owned(),
+        };
         let lines = question::answered(question, &label, self.width(), decision);
         let err = self.screen.err()?;
         write!(err, "{RESTORE_CURSOR}{ERASE_BELOW}")?;
         for line in lines {
             writeln!(err, "{line}")?;
         }
-        answer.ok_or_else(|| Interrupted.into())
+        answer
     }
 
     // Reserve room below the prompt so a redraw can grow without moving the saved cursor.
@@ -471,19 +504,19 @@ mod tests {
 
     #[test]
     fn a_terminal_that_can_move_the_cursor_can_run_clean() {
-        assert!(require_terminal(true, &env(&[XTERM])).is_ok());
+        assert!(require_terminal(true, &env(&[XTERM]), &CLEAN).is_ok());
     }
 
     #[test]
     fn no_terminal_renders_as_screen_30() {
-        let error = require_terminal(false, &env(&[XTERM])).unwrap_err();
+        let error = require_terminal(false, &env(&[XTERM]), &CLEAN).unwrap_err();
 
         assert_error_screen("error-30-no-terminal.txt", &error);
     }
 
     #[test]
     fn a_dumb_terminal_renders_as_screen_30() {
-        let error = require_terminal(true, &env(&[("TERM", "dumb")])).unwrap_err();
+        let error = require_terminal(true, &env(&[("TERM", "dumb")]), &CLEAN).unwrap_err();
 
         assert_error_screen("error-30-term-dumb.txt", &error);
     }
@@ -491,7 +524,7 @@ mod tests {
     #[test]
     fn an_unset_or_empty_term_is_named_as_unset() {
         for vars in [&[][..], &[("TERM", "")]] {
-            let error = require_terminal(true, &env(vars)).unwrap_err();
+            let error = require_terminal(true, &env(vars), &CLEAN).unwrap_err();
 
             assert_eq!(
                 error.to_string(),

@@ -1,0 +1,217 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// How many levels below the home folder the scan looks for repositories.
+const LEVELS: usize = 3;
+/// The home folder's subfolders that hold no projects and can take long to read.
+const LEFT_OUT: [&str; 4] = ["Library", "Pictures", "Music", "Movies"];
+
+/// A folder that directly holds main checkouts or bare repositories.
+#[derive(Debug, PartialEq)]
+pub struct Found {
+    pub folder: PathBuf,
+    pub repositories: usize,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Scan {
+    /// In the order of their paths.
+    pub found: Vec<Found>,
+    /// The deadline passed before the scan read every folder.
+    pub stopped_early: bool,
+}
+
+/// Finds the folders under `home` that hold repositories, until `deadline`.
+// shortcut: the deadline is checked between folders, so one folder that never answers a read,
+// such as a hung network mount, holds the scan past it.
+pub fn scan(home: &Path, deadline: Instant) -> Scan {
+    let mut found = Vec::new();
+    let mut folders = VecDeque::from([(home.to_path_buf(), 0)]);
+    let mut stopped_early = false;
+    while let Some((folder, level)) = folders.pop_front() {
+        if Instant::now() >= deadline {
+            stopped_early = true;
+            break;
+        }
+        let mut repositories = 0;
+        for subfolder in subfolders(&folder, level == 0) {
+            match Kind::of(&subfolder) {
+                Kind::Repository => repositories += 1,
+                Kind::LinkedWorktree => {}
+                Kind::Folder if level + 1 < LEVELS => folders.push_back((subfolder, level + 1)),
+                Kind::Folder => {}
+            }
+        }
+        if repositories > 0 {
+            found.push(Found {
+                folder,
+                repositories,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.folder.cmp(&b.folder));
+    Scan {
+        found,
+        stopped_early,
+    }
+}
+
+enum Kind {
+    /// A main checkout or a bare repository.
+    Repository,
+    /// A folder whose `.git` is a file, such as a linked worktree.
+    LinkedWorktree,
+    Folder,
+}
+
+impl Kind {
+    fn of(folder: &Path) -> Self {
+        match fs::symlink_metadata(folder.join(".git")) {
+            Ok(git) if git.is_dir() => Self::Repository,
+            Ok(_) => Self::LinkedWorktree,
+            Err(_) if is_bare_repository(folder) => Self::Repository,
+            Err(_) => Self::Folder,
+        }
+    }
+}
+
+/// What git itself checks for a git folder: `HEAD`, `objects` and `refs`.
+fn is_bare_repository(folder: &Path) -> bool {
+    folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
+}
+
+/// The folders in `folder`, without hidden ones or symlinks.
+fn subfolders(folder: &Path, in_home: bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && !(in_home && LEFT_OUT.contains(&name.as_ref()))
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{commit, git};
+    use std::time::Duration;
+
+    struct Home(tempfile::TempDir);
+
+    impl Home {
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap())
+        }
+
+        fn path(&self, relative: &str) -> PathBuf {
+            let path = self.0.path().canonicalize().unwrap();
+            if relative.is_empty() {
+                path
+            } else {
+                path.join(relative)
+            }
+        }
+
+        fn repo(&self, relative: &str) -> PathBuf {
+            let repo = self.path(relative);
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            repo
+        }
+
+        fn bare_repo(&self, relative: &str) {
+            let repo = self.path(relative);
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "--bare"]);
+        }
+
+        fn scan(&self) -> Scan {
+            scan(&self.path(""), Instant::now() + Duration::from_secs(10))
+        }
+
+        fn found(&self, folders: &[(&str, usize)]) -> Vec<Found> {
+            folders
+                .iter()
+                .map(|(folder, repositories)| Found {
+                    folder: self.path(folder),
+                    repositories: *repositories,
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_folder_that_holds_main_checkouts_or_bare_repositories_is_found_with_their_count() {
+        let home = Home::new();
+        let app = home.repo("code/app");
+        commit(&app, "app.txt", "app");
+        home.repo("code/lib");
+        home.bare_repo("code/api.git");
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                home.path("wt/feature").to_str().unwrap(),
+            ],
+        );
+
+        let scan = home.scan();
+
+        assert_eq!(scan.found, home.found(&[("code", 3)]));
+        assert!(!scan.stopped_early);
+    }
+
+    #[test]
+    fn the_scan_finds_repositories_up_to_three_levels_below_the_home_folder() {
+        let home = Home::new();
+        home.repo("top");
+        home.repo("a/b/three");
+        home.repo("a/b/c/four");
+
+        let scan = home.scan();
+
+        assert_eq!(scan.found, home.found(&[("", 1), ("a/b", 1)]));
+    }
+
+    #[test]
+    fn the_scan_skips_hidden_and_media_folders_and_never_looks_inside_a_repository() {
+        let home = Home::new();
+        for hidden in [
+            ".hidden/app",
+            "Library/app",
+            "Pictures/app",
+            "Music/app",
+            "Movies/app",
+        ] {
+            home.repo(hidden);
+        }
+        home.repo("code/app");
+        home.repo("code/app/vendor/lib");
+
+        let scan = home.scan();
+
+        assert_eq!(scan.found, home.found(&[("code", 1)]));
+    }
+
+    #[test]
+    fn a_passed_deadline_stops_the_scan_early() {
+        let home = Home::new();
+        home.repo("code/app");
+
+        let scan = scan(&home.path(""), Instant::now());
+
+        assert_eq!(scan.found, []);
+        assert!(scan.stopped_early);
+    }
+}

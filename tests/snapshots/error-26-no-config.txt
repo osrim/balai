@@ -1,7 +1,2 @@
 error: balai has no config at ~/.config/balai/config.toml
-hint: create it with the folders that hold your projects, for example:
-
-    scan_folders = ["~/projects"]
-
-    [targets.worktrees]
-    idle_days = 3
+hint: run balai setup to choose the folders that hold your projects
