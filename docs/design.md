@@ -25,6 +25,11 @@ balai leaves these out:
 - Claude Code's sessions, including those of deleted folders. Claude Code
   deletes them after `cleanupPeriodDays`, 30 days by default, and
   `claude --resume` still opens a session whose folder is gone.
+- Editors' storage of deleted folders, such as VS Code's `workspaceStorage`.
+  It holds each folder's chat history, and telling a gone folder from one on
+  an unmounted disk needs a rule balai has nowhere else. VS Code tracks its
+  own cleanup in
+  [microsoft/vscode#32461](https://github.com/microsoft/vscode/issues/32461).
 - Toolchain versions of version managers other than mise, such as rustup or
   uv. The `mise-prune` target removes mise's. When such a tool ships its own
   prune command, add it as a command target.
