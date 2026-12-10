@@ -71,6 +71,34 @@ cargo install --locked --path .
 Cargo puts `balai` in `~/.cargo/bin`. balai will later ship as a single
 binary through the Homebrew tap `osrim/tap`.
 
+### Shell completions
+
+`balai completion <shell>` prints the completion script for zsh, bash, or
+fish. To load it in each new shell, set it up for yours:
+
+- zsh: save the script to a folder in `fpath`:
+
+  ```sh
+  mkdir -p ~/.zfunc
+  balai completion zsh > ~/.zfunc/_balai
+  ```
+
+  Then add `fpath=(~/.zfunc $fpath)` to `~/.zshrc`, before `compinit` runs.
+
+- bash: add this line to `~/.bashrc`:
+
+  ```sh
+  eval "$(balai completion bash)"
+  ```
+
+- fish: save the script to the completions folder:
+
+  ```sh
+  balai completion fish > ~/.config/fish/completions/balai.fish
+  ```
+
+After you update balai, save the zsh or fish script again.
+
 ## Usage
 
 Before the first run, [create the config](#config).

@@ -67,11 +67,17 @@ fn main() -> ExitCode {
     let (stdout, stderr) = screen.decisions();
     let ran = match cli::parse(stdout, stderr).command {
         Command::Clean(args) => clean(&args, &env, &mut screen),
+        Command::Completion { shell } => print_completion(shell),
     };
     ran.unwrap_or_else(|error| {
         let _ = screen.show_fatal(&Report(&error));
         ExitCode::FAILURE
     })
+}
+
+fn print_completion(shell: cli::Shell) -> anyhow::Result<ExitCode> {
+    io::stdout().write_all(&cli::completion(shell))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<ExitCode> {

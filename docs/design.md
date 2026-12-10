@@ -107,6 +107,9 @@ record, the Homebrew tap, and every other target.
   It then writes a new config with `scan_folders`, which may be empty, and
   only the `unattended` and `unattended_fetch` answers that differ from the
   defaults.
+- `balai completion <shell>` prints the completion script for `zsh`, `bash`
+  or `fish`, and needs no terminal. The Homebrew formula installs the scripts
+  from it. Any other shell is a usage error.
 
 A flag that removes more or skips a question never gets a short form, so a
 mistyped letter can't widen a run. Examples, hints and docs spell flags in full.
@@ -827,8 +830,9 @@ are documentation and follow the docs' style.
 
 - balai runs the `git` and `gh` CLIs instead of using libraries. See
   [ADR 0001](adr/0001-run-git-and-gh-clis.md).
-- The crates are `clap`, `serde`, `toml`, `console` to read keys and measure
-  text width on the screens and at the questions balai draws, `anyhow`,
+- The crates are `clap`, `clap_complete` for the shell completion scripts,
+  `serde`, `toml`, `console` to read keys and measure text width on the
+  screens and at the questions balai draws, `anyhow`,
   `anstyle` for styled output, `rustix` for terminal and process control,
   with its `event` feature for the screens' `select()`, and `signal-hook` to
   end the `git` and `gh` calls on Ctrl-C, SIGTERM and SIGHUP, to wake the

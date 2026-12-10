@@ -29,6 +29,27 @@ pub enum Command {
     /// Remove git worktrees whose work has landed.
     #[command(after_long_help = clean_explanation())]
     Clean(CleanArgs),
+    /// Print the completion script for a shell.
+    Completion { shell: Shell },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum Shell {
+    Bash,
+    Fish,
+    Zsh,
+}
+
+/// The completion script for `shell`.
+pub fn completion(shell: Shell) -> Vec<u8> {
+    let shell = match shell {
+        Shell::Bash => clap_complete::Shell::Bash,
+        Shell::Fish => clap_complete::Shell::Fish,
+        Shell::Zsh => clap_complete::Shell::Zsh,
+    };
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "balai", &mut script);
+    script
 }
 
 fn clean_explanation() -> String {
@@ -205,33 +226,37 @@ mod tests {
         Cli::command().debug_assert();
     }
 
+    fn clean_args(args: &[&str]) -> CleanArgs {
+        match Cli::try_parse_from(args).expect("parses").command {
+            Command::Clean(args) => args,
+            command => panic!("{command:?}"),
+        }
+    }
+
     #[test]
     fn dry_run_defaults_to_off() {
-        let Command::Clean(args) = Cli::parse_from(["balai", "clean"]).command;
+        let args = clean_args(&["balai", "clean"]);
 
         assert!(!args.dry_run);
     }
 
     #[test]
     fn dry_run_flag_sets_dry_run() {
-        let Command::Clean(args) = Cli::parse_from(["balai", "clean", "--dry-run"]).command;
+        let args = clean_args(&["balai", "clean", "--dry-run"]);
 
         assert!(args.dry_run);
     }
 
     #[test]
     fn short_dry_run_flag_sets_dry_run() {
-        let Command::Clean(args) = Cli::try_parse_from(["balai", "clean", "-n"])
-            .expect("-n parses")
-            .command;
+        let args = clean_args(&["balai", "clean", "-n"]);
 
         assert!(args.dry_run);
     }
 
     #[test]
     fn repo_is_repeatable_and_long_only() {
-        let Command::Clean(args) =
-            Cli::parse_from(["balai", "clean", "--repo", "webapp", "--repo", "infra"]).command;
+        let args = clean_args(&["balai", "clean", "--repo", "webapp", "--repo", "infra"]);
 
         assert_eq!(args.repos, ["webapp", "infra"]);
         let command = Cli::command();
