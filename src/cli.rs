@@ -45,6 +45,8 @@ balai prints the plan, then asks once before it removes the landed worktrees
 without changes or submodules, deletes each of their branches that points at
 the landed commit, and prunes stale records. It skips locked worktrees, then
 asks about each other idle worktree one by one, until you keep the rest.
+Last, it asks once before it removes the Worktrunk trash (.git/wt/trash)
+older than 24 hours.
 
 --repo limits one run to the repositories you name: the folder name of a
 main checkout, as the plan prints it, or a path to it. Repeat the flag to

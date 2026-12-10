@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use fixture::{Fixture, age_worktree, commit, git, idle_worktree_at, init_repo, run};
+use fixture::{Fixture, age_worktree, commit, git, idle_worktree_at, init_repo, run, trash_entry};
 use pty::{Ended, Pty};
 use rustix::termios::LocalModes;
 
@@ -1080,4 +1080,138 @@ fn removing_a_linked_worktree_that_sorts_before_its_main_checkout_keeps_the_rest
     );
     assert!(!main.join(".git/worktrees/gone").exists(), "{screen}");
     assert!(screen.contains("Pruned 1 stale record."), "{screen}");
+}
+
+const TRASH_QUESTION: &str = "? Remove 1 Worktrunk trash entry (";
+const A_DAY_AND_AN_HOUR: Duration = Duration::from_secs(25 * 60 * 60);
+
+/// A repository under `~/code` with a landed worktree and an old Worktrunk trash entry.
+fn landed_and_trash() -> (Worktrees, PathBuf) {
+    let fixture = Fixture::new();
+    let code = fixture.code_root();
+    let main = code.join("app");
+    init_repo(&main);
+    let landed = idle_worktree_at(&main, &code.join("landed"), "landed");
+    let trash = trash_entry(&main, "gone-1733000000", A_DAY_AND_AN_HOUR);
+    let worktrees = Worktrees {
+        fixture,
+        landed: Some(landed),
+        review: None,
+    };
+    (worktrees, trash)
+}
+
+#[test]
+fn asks_once_about_the_trash_after_the_landed_question_and_removes_it_on_yes() {
+    let (worktrees, trash) = landed_and_trash();
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("y\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("y\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        line_starting(&ended, TRASH_QUESTION).ends_with(")? yes"),
+        "{screen}"
+    );
+    let summary = lines_after(&ended, TRASH_QUESTION);
+    assert!(
+        summary
+            .iter()
+            .any(|line| line.starts_with("Removed 1 landed worktree. Freed ")),
+        "{screen}"
+    );
+    assert!(
+        summary
+            .last()
+            .is_some_and(|line| line.starts_with("Removed 1 Worktrunk trash entry. Freed ")),
+        "{screen}"
+    );
+    assert!(!worktrees.landed().exists(), "{screen}");
+    assert!(!trash.exists(), "{screen}");
+}
+
+#[test]
+fn no_at_the_trash_question_keeps_the_trash_and_leaves_the_worktrees_removed() {
+    let (worktrees, trash) = landed_and_trash();
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("y\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("n\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert_eq!(
+        lines_after(&ended, TRASH_QUESTION)
+            .last()
+            .map(String::as_str),
+        Some("Kept 1 Worktrunk trash entry."),
+        "{screen}"
+    );
+    assert!(!worktrees.landed().exists(), "{screen}");
+    assert!(trash.exists(), "{screen}");
+}
+
+#[test]
+fn ctrl_c_at_the_trash_question_stops_with_the_summary_so_far() {
+    let (worktrees, trash) = landed_and_trash();
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("y\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send(CTRL_C);
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(130), "{screen}");
+    let summary = lines_after(&ended, TRASH_QUESTION);
+    assert_eq!(
+        summary[summary.len() - 2..],
+        ["Kept 1 Worktrunk trash entry.", "Stopped."],
+        "{screen}"
+    );
+    assert!(trash.exists(), "{screen}");
+}
+
+#[test]
+fn trash_outside_the_home_folder_is_kept_as_a_failed_step_and_exits_1() {
+    let fixture = Fixture::new();
+    let app = fixture.repo("app");
+    let trash = trash_entry(&app, "gone-1733000000", A_DAY_AND_AN_HOUR);
+    let worktrees = Worktrees {
+        fixture,
+        landed: None,
+        review: None,
+    };
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("y\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        ended
+            .output
+            .contains("refused to remove a path outside your home folder"),
+        "{screen}"
+    );
+    assert!(trash.exists(), "{screen}");
 }

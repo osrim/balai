@@ -30,21 +30,25 @@ mod worktrees;
 mod test_support;
 
 use std::env;
+use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use cli::{CleanArgs, Command};
+use config::Config;
 use console::{Key, Term};
 use error::{Hinted, Report};
+use plan::DryRunFooter;
 use progress::{Phase, Progress};
 use prompt::{Choice, Interrupted, Prompt};
 use question::{Field, List, Pressed, YesNo};
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
-use target::{Target, View};
+use target::worktrunk_trash::WorktrunkTrash;
+use target::{LeftOut, Target, View};
 use term::Decision;
 
 const WRONG_ARGUMENTS: u8 = 2;
@@ -78,37 +82,59 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         dry_run: args.dry_run,
         verbose: args.verbose,
     };
-    let target: &mut dyn Target =
-        &mut target::worktrees::Worktrees::new(&config, &config_path, &args.repos, &home);
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
         let width = env.width(stderr_columns());
         screen.show_fatal(&Report(&no_match.error(&config.roots, &home, width)))?;
         anyhow::Ok(ExitCode::from(WRONG_ARGUMENTS))
     };
+    let planner = Planner {
+        config: &config,
+        config_path: &config_path,
+        repos: &args.repos,
+        home: &home,
+    };
     if args.dry_run {
-        if let Err(no_match) = plan(target, &config.roots, &home, env, screen) {
-            return wrong_repos(no_match, screen);
-        }
-        screen.print(&*target.listing(view))?;
-        screen.show(&*target.dry_run_note(view))?;
-        return Ok(exit_code(!target.has_failed_steps()));
+        let run = match planner.plan(env, screen) {
+            Ok(run) => run,
+            Err(no_match) => return wrong_repos(no_match, screen),
+        };
+        run.print_plan(view, screen)?;
+        let work: Vec<String> = run
+            .targets
+            .iter()
+            .flat_map(|target| target.dry_run_work())
+            .collect();
+        screen.show(&DryRunFooter {
+            work: &work,
+            repos: &args.repos,
+            verbose: view.verbose,
+            width: view.width,
+        })?;
+        return Ok(exit_code(!run.has_failed_steps()));
     }
     require_terminal(io::stdin().is_terminal() && io::stderr().is_terminal(), env)?;
     let _lock = lock::acquire(&home)?;
-    if let Err(no_match) = plan(target, &config.roots, &home, env, screen) {
-        return wrong_repos(no_match, screen);
-    }
-    screen.print(&*target.listing(view))?;
-    let applied = target.apply(&mut Terminal { screen, env }, &mut prompt::System);
-    let stopped = matches!(&applied, Err(error) if error.is::<Interrupted>());
-    if !stopped {
+    let mut run = match planner.plan(env, screen) {
+        Ok(run) => run,
+        Err(no_match) => return wrong_repos(no_match, screen),
+    };
+    run.print_plan(view, screen)?;
+    let mut stopped = false;
+    for target in &mut run.targets {
+        let applied = target.apply(&mut Terminal { screen, env }, &mut prompt::System);
+        if matches!(&applied, Err(error) if error.is::<Interrupted>()) {
+            stopped = true;
+            break;
+        }
         applied?;
     }
-    screen.print(&*target.outcome(view))?;
+    for target in &run.targets {
+        screen.print(&*target.outcome(view))?;
+    }
     if stopped {
         return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
     }
-    Ok(exit_code(!target.has_failed_steps()))
+    Ok(exit_code(!run.has_failed_steps()))
 }
 
 const DRY_RUN_HINT: &str = "run balai clean --dry-run to see the plan";
@@ -136,20 +162,63 @@ fn require_terminal(has_terminal: bool, env: &term::Env) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Plans with the live line on screen, which the first write after it clears.
-fn plan(
-    target: &mut dyn Target,
-    roots: &[PathBuf],
-    home: &Path,
-    env: &term::Env,
-    screen: &mut Screen,
-) -> Result<(), NoMatch> {
-    let roots = roots
-        .iter()
-        .map(|root| display::folder(root, home))
-        .collect();
-    screen.start_progress(env, Phase::Discovery { roots });
-    target.plan(screen.progress())
+/// What a run cleans with: the config, and the `--repo` values that limit it.
+struct Planner<'a> {
+    config: &'a Config,
+    config_path: &'a Path,
+    repos: &'a [OsString],
+    home: &'a Path,
+}
+
+/// The targets one run plans, in the order it asks about them.
+struct Run<'a> {
+    targets: Vec<Box<dyn Target + 'a>>,
+    /// The targets `--repo` left out.
+    left_out: Vec<&'static str>,
+}
+
+impl<'a> Planner<'a> {
+    /// Plans every target the config turns on, with the live line on screen, which the first
+    /// write after it clears.
+    fn plan(&self, env: &term::Env, screen: &mut Screen) -> Result<Run<'a>, NoMatch> {
+        let roots = self
+            .config
+            .roots
+            .iter()
+            .map(|root| display::folder(root, self.home))
+            .collect();
+        screen.start_progress(env, Phase::Discovery { roots });
+        let discovery = worktrees::discover(&self.config.roots, self.repos)?;
+        let repositories = discovery.repositories.clone();
+        let mut targets: Vec<Box<dyn Target + 'a>> = vec![Box::new(
+            target::worktrees::Worktrees::new(self.config, self.config_path, self.home, discovery),
+        )];
+        if self.config.targets.worktrunk_trash.enabled {
+            targets.push(Box::new(WorktrunkTrash::new(repositories, self.home)));
+        }
+        let (mut targets, left_out) =
+            target::limit_to_repositories(targets, !self.repos.is_empty());
+        for target in &mut targets {
+            target.plan(screen.progress());
+        }
+        Ok(Run { targets, left_out })
+    }
+}
+
+impl Run<'_> {
+    fn print_plan(&self, view: View, screen: &mut Screen) -> io::Result<()> {
+        for target in &self.targets {
+            screen.print(&*target.listing(view))?;
+        }
+        screen.print(&LeftOut {
+            names: &self.left_out,
+            width: view.width,
+        })
+    }
+
+    fn has_failed_steps(&self) -> bool {
+        self.targets.iter().any(|target| target.has_failed_steps())
+    }
 }
 
 fn stderr_columns() -> Option<u16> {
