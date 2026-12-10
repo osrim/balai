@@ -200,6 +200,12 @@ inferred and needs a source before it's built.
   the log files in T3 Code's logs folder, `~/.t3/userdata/logs/*`, and in its
   subfolders, `~/.t3/userdata/logs/*/*`, with `type = "file"`, so the
   subfolders stay, each after 14 days. A run plans path targets in the order of their names.
+- The built-in path targets use these fixed paths and don't read `CODEX_HOME`
+  or `T3CODE_HOME`, so an unattended run plans the same paths as an
+  interactive one. When a tool's home folder is elsewhere, set `paths` in the
+  target's table, such as `paths = ["~/work/codex/.tmp/git-*"]` in
+  `[targets.codex-tmp]`. A built-in target whose tool isn't present matches
+  nothing and plans nothing, with no skipped check.
 - A command target's `command` and optional `dry_run` are argument lists that
   balai runs without a shell, and `requires` names the program that must be
   on `PATH`. When that program isn't installed, balai skips the target and
