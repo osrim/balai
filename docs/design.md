@@ -382,11 +382,10 @@ inferred and needs a source before it's built.
   open pull request, no commits, then a closed pull request. The review
   questions follow the same order.
 - The plan and the final summary show the size of each candidate they list
-  and each target's total. When two or more targets list candidates, the plan
-  ends with `Total` and their sum. When two or more targets remove or run
-  something, the summary ends with the space they freed, such as
-  `Freed 1.2 GB in total.` When balai can't measure a candidate, a total is a
-  lower bound, and a total with nothing measured in it doesn't show.
+  and each target's total. The plan ends with `Total` and the sum across
+  targets. When a target removed or ran something, the summary ends with the
+  space freed across targets, such as `Freed 1.2 GB in total.` When balai
+  can't measure a candidate, a total is a lower bound.
   A command target's size is unknown: the plan says so, and the summary shows
   the command's output. The container target's size is unknown too, and the
   summary shows the space Docker reports as freed. A command that exits with

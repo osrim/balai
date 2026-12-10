@@ -223,7 +223,11 @@ fn lists_an_idle_worktree_with_its_size_and_the_total_in_the_heading() {
         heading.starts_with("+ Remove 1 landed worktree  ") && heading.contains(" kB"),
         "{listing}"
     );
-    assert!(!listing.contains("Total"), "{listing}");
+    let size = first_heading_size(&listing);
+    assert!(
+        listing.ends_with(&format!("\n\nTotal  {size}\n")),
+        "{listing}"
+    );
 }
 
 #[test]
@@ -2708,7 +2712,7 @@ fn a_built_in_command_target_shows_its_dry_run_in_its_own_section() {
         stdout.ends_with(
             "\n+ Run brew-autoremove  size unknown\n  \
              ==> Would autoremove 1 unneeded formula:\n  \
-             brew autoremove --dry-run\n"
+             brew autoremove --dry-run\n\nTotal  at least 0 B\n"
         ),
         "{stdout}"
     );
@@ -2761,7 +2765,8 @@ fn the_container_target_lists_what_each_runtime_would_prune() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\n+ Prune Docker  size unknown\n  container  old-web-1\n  image      redis:7.0\n"
+            "\n+ Prune Docker  size unknown\n  container  old-web-1\n  image      redis:7.0\n\n\
+             Total  at least 0 B\n"
         ),
         "{stdout}"
     );
@@ -2833,7 +2838,9 @@ fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert!(
-        stdout.ends_with("\n+ Run tool-clean  size unknown\n  tool clean --all\n"),
+        stdout.ends_with(
+            "\n+ Run tool-clean  size unknown\n  tool clean --all\n\nTotal  at least 0 B\n"
+        ),
         "{stdout}"
     );
     assert!(!fixture.root.join("home/ran").exists());

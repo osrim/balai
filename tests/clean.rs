@@ -317,7 +317,11 @@ fn one_blank_line_separates_the_plan_from_the_landed_question_with_colour_and_wi
             .position(|line| line.starts_with(LANDED_QUESTION))
             .unwrap_or_else(|| panic!("no landed question:\n{screen}"));
         assert_eq!(lines[question - 1], "", "NO_COLOR {no_color}:\n{screen}");
-        let row = &lines[question - 2];
+        assert!(
+            lines[question - 2].starts_with("Total  ") && lines[question - 3].is_empty(),
+            "NO_COLOR {no_color}:\n{screen}"
+        );
+        let row = &lines[question - 4];
         assert!(
             row.starts_with("  app  landed  ") && row.ends_with(" kB"),
             "NO_COLOR {no_color}:\n{screen}"
@@ -454,13 +458,17 @@ fn y_confirms_a_wrapped_landed_question() {
         "{screen}"
     );
     assert!(below[0].contains("removed  app  landed  "), "{screen}");
-    assert!(
-        below[1].starts_with("Removed 1 landed worktree. Freed "),
-        "{screen}"
-    );
+    let freed = below[1]
+        .strip_prefix("Removed 1 landed worktree. Freed ")
+        .and_then(|rest| rest.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
         below[2..],
-        ["Deleted 1 branch: app landed", "Pruned 1 stale record."],
+        [
+            "Deleted 1 branch: app landed",
+            "Pruned 1 stale record.",
+            &format!("Freed {freed} in total."),
+        ],
         "{screen}"
     );
     assert!(!screen.contains("(y/N)"), "{screen}");
@@ -1158,11 +1166,18 @@ fn no_at_the_trash_question_keeps_the_trash_and_leaves_the_worktrees_removed() {
 
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let summary = lines_after(&ended, TRASH_QUESTION);
+    let freed = summary
+        .iter()
+        .find_map(|line| line.strip_prefix("Removed 1 landed worktree. Freed "))
+        .and_then(|rest| rest.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
-        lines_after(&ended, TRASH_QUESTION)
-            .last()
-            .map(String::as_str),
-        Some("Kept 1 Worktrunk trash entry."),
+        summary[summary.len() - 2..],
+        [
+            "Kept 1 Worktrunk trash entry.".to_owned(),
+            format!("Freed {freed} in total.")
+        ],
         "{screen}"
     );
     assert!(!worktrees.landed().exists(), "{screen}");
@@ -1316,8 +1331,8 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
         "{screen}"
     );
     assert_eq!(
-        summary.last().map(String::as_str),
-        Some("Didn't run mise-prune."),
+        summary[summary.len() - 2..],
+        ["Didn't run mise-prune.", "Freed at least 0 B in total."],
         "{screen}"
     );
 }

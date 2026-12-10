@@ -72,17 +72,9 @@ pub fn limit_to_repositories<'a>(
     (kept, names)
 }
 
-/// The sum of the sizes the targets give, when more than one target gives one and balai measured
-/// some of it; a single target's own size already shows its total.
+/// The sum of the sizes the targets give, `None` when none gives one.
 pub fn run_total(sizes: impl IntoIterator<Item = Option<Size>>) -> Option<Size> {
-    let sizes: Vec<Size> = sizes.into_iter().flatten().collect();
-    if sizes.len() < 2 {
-        return None;
-    }
-    sizes
-        .into_iter()
-        .reduce(Add::add)
-        .filter(|total| *total != Size::UNKNOWN)
+    sizes.into_iter().flatten().reduce(Add::add)
 }
 
 /// The line that ends the plan: the size of what every target lists; empty when it lists nothing.
@@ -280,17 +272,28 @@ mod tests {
     #[test]
     fn with_no_target_listing_or_freeing_anything_there_is_no_total() {
         assert_eq!(run_total([None, None]), None);
+        assert_eq!(render(&PlanTotal(None)), "");
+        assert_eq!(render(&FreedTotal(None)), "");
+    }
+
+    #[test]
+    fn a_single_target_gives_the_run_total() {
         assert_eq!(
-            run_total([None, Some(Size::UNKNOWN), Some(Size::UNKNOWN)]),
-            None
+            run_total([Some(exact(44_900_000)), None]),
+            Some(exact(44_900_000))
         );
     }
 
     #[test]
-    fn a_single_target_has_no_run_total() {
-        assert_eq!(run_total([Some(exact(44_900_000)), None]), None);
-        assert_eq!(render(&PlanTotal(None)), "");
-        assert_eq!(render(&FreedTotal(None)), "");
+    fn targets_without_a_size_alone_give_a_lower_bound() {
+        let total = run_total([Some(Size::UNKNOWN), None, Some(Size::UNKNOWN)]);
+
+        assert_eq!(total, Some(Size::UNKNOWN));
+        assert_eq!(render(&PlanTotal(total)), "\nTotal  at least 0 B\n");
+        assert_eq!(
+            render(&FreedTotal(total)),
+            "\nFreed at least 0 B in total.\n"
+        );
     }
 
     #[test]
