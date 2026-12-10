@@ -397,10 +397,9 @@ inferred and needs a source before it's built.
 
 ### Copy
 
-People read balai's output at a glance, as they read Mole's: `mo clean` prints
-lines such as `Homebrew cleanup · would free <size>`. These rules cover
-everything balai prints: the plan, questions, progress, summaries, errors,
-hints and the one-line descriptions in `--help`. The paragraphs of `--help`
+People read balai's output at a glance. These rules cover everything balai
+prints: the plan, questions, progress, summaries, errors, hints and the
+one-line descriptions in `--help`. The paragraphs of `--help`
 are documentation and follow the docs' style.
 
 - **Words:** name the object and the action. Leave out "balai" as the
