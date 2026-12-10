@@ -2866,7 +2866,7 @@ fn a_command_target_runs_from_the_home_folder_whatever_folder_balai_starts_in() 
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(&format!(
-            "\n+ Run tool-clean  size unknown\n  {}\n",
+            "\n+ Run tool-clean  size unknown\n  {}\n\nTotal  at least 0 B\n",
             fixture.root.join("home").display()
         )),
         "{stdout}"
