@@ -144,7 +144,9 @@ log with `gh run view <run-id> --log-failed`. What to do depends on the cause:
 
 - **A runner or network failure:** run the failed jobs again with
   `gh run rerun <run-id> --failed`. To start a new run for the tag, run
-  `gh workflow run release.yml -f tag=vX.Y.Z`. While the release is a draft,
+  `gh workflow run release.yml -f tag=vX.Y.Z`. Build archives expire after a
+  day, so a later `--failed` re-run stops at the checksums for want of the
+  other archive: start a new run instead. While the release is a draft,
   a new run replaces its assets. Once the release is published, a new run
   leaves it unchanged and goes on with the steps after it.
 - **A check failed:** the version check, `mise run ci`, or a smoke test. The

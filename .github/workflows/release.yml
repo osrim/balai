@@ -83,9 +83,12 @@ jobs:
           pattern: balai-*
           path: dist
           merge-multiple: true
+      # Names each matrix target, so a run with an expired archive stops before publishing.
       - name: Write checksums
         working-directory: dist
-        run: shasum -a 256 balai-*.tar.gz > checksums.txt && cat checksums.txt
+        run: |
+          shasum -a 256 balai-aarch64-apple-darwin.tar.gz balai-x86_64-apple-darwin.tar.gz > checksums.txt
+          cat checksums.txt
       # Assets change only while the release is a draft: once published, it is immutable.
       - name: Publish the GitHub release
         run: |
