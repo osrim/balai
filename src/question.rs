@@ -15,6 +15,7 @@ pub enum Pressed<T> {
     Waiting,
     Answered(T),
     Stopped,
+    Left,
 }
 
 /// What a question shows while it waits, and how it takes each key.
@@ -29,6 +30,17 @@ pub trait Field {
 #[derive(Default)]
 pub struct YesNo {
     typed: Option<bool>,
+    default: bool,
+}
+
+impl YesNo {
+    /// A question that Enter on an empty field answers yes.
+    pub fn yes_by_default() -> Self {
+        Self {
+            typed: None,
+            default: true,
+        }
+    }
 }
 
 impl Field for YesNo {
@@ -39,7 +51,7 @@ impl Field for YesNo {
             Key::Char('y' | 'Y') => self.typed = Some(true),
             Key::Char('n' | 'N') => self.typed = Some(false),
             Key::Backspace => self.typed = None,
-            Key::Enter => return Pressed::Answered(self.typed.unwrap_or(false)),
+            Key::Enter => return Pressed::Answered(self.typed.unwrap_or(self.default)),
             Key::Escape => return Pressed::Answered(false),
             Key::CtrlC => return Pressed::Stopped,
             _ => {}
@@ -49,7 +61,8 @@ impl Field for YesNo {
 
     fn lines(&self, question: &str, width: usize, _: Decision) -> Vec<String> {
         // Laid out with a letter in the field, so typing one never moves the line break.
-        let mut lines = display::wrap_units(asked(question).chain(["(y/N) y"]), width, 2);
+        let default = if self.default { "(Y/n) y" } else { "(y/N) y" };
+        let mut lines = display::wrap_units(asked(question).chain([default]), width, 2);
         if let Some(last) = lines.last_mut() {
             last.pop();
             last.push_str(match self.typed {
@@ -63,6 +76,164 @@ impl Field for YesNo {
 
     fn label(yes: &bool) -> String {
         if *yes { "yes" } else { "no" }.to_owned()
+    }
+}
+
+/// A setup question, which `q` and Esc leave.
+pub struct Leaving<F>(pub F);
+
+impl<F: Field> Field for Leaving<F> {
+    type Answer = F::Answer;
+
+    fn press(&mut self, key: &Key) -> Pressed<F::Answer> {
+        match key {
+            Key::Char('q') | Key::Escape => Pressed::Left,
+            _ => self.0.press(key),
+        }
+    }
+
+    fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String> {
+        self.0.lines(question, width, decision)
+    }
+
+    fn label(answer: &F::Answer) -> String {
+        F::label(answer)
+    }
+}
+
+pub const CHECKLIST_KEYS: &str =
+    "up/down to move, space to check, enter to go on, q to leave, ctrl-c to stop";
+
+/// Rows with a box each, which Space checks or unchecks, and an optional last row of an action.
+pub struct Checklist {
+    rows: Vec<String>,
+    checked: Vec<bool>,
+    action: Option<&'static str>,
+    highlight: usize,
+}
+
+/// The boxes of a checklist, and whether Enter chose its action.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub boxes: Vec<bool>,
+    pub action: Option<&'static str>,
+}
+
+impl Checklist {
+    /// `rows` as (text, checked).
+    pub fn new(rows: Vec<(String, bool)>) -> Self {
+        let (rows, checked) = rows.into_iter().unzip();
+        Self {
+            rows,
+            checked,
+            action: None,
+            highlight: 0,
+        }
+    }
+
+    /// Adds a last row that Enter answers with `action` instead of going on.
+    pub fn with_action(self, action: &'static str) -> Self {
+        Self {
+            action: Some(action),
+            ..self
+        }
+    }
+
+    fn row_count(&self) -> usize {
+        self.rows.len() + usize::from(self.action.is_some())
+    }
+}
+
+impl Field for Checklist {
+    type Answer = Checked;
+
+    fn press(&mut self, key: &Key) -> Pressed<Checked> {
+        match key {
+            Key::ArrowUp => self.highlight = self.highlight.saturating_sub(1),
+            Key::ArrowDown => {
+                self.highlight = (self.highlight + 1).min(self.row_count().saturating_sub(1));
+            }
+            Key::Char(' ') => {
+                if let Some(checked) = self.checked.get_mut(self.highlight) {
+                    *checked = !*checked;
+                }
+            }
+            Key::Enter => {
+                return Pressed::Answered(Checked {
+                    boxes: self.checked.clone(),
+                    action: self.action.filter(|_| self.highlight == self.rows.len()),
+                });
+            }
+            Key::CtrlC => return Pressed::Stopped,
+            _ => {}
+        }
+        Pressed::Waiting
+    }
+
+    fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String> {
+        let strong = decision.style(style::STRONG);
+        let muted = decision.style(style::MUTED);
+        let boxes = self
+            .rows
+            .iter()
+            .zip(&self.checked)
+            .map(|(row, checked)| format!("[{}] {row}", if *checked { 'x' } else { ' ' }));
+        let action = self.action.map(|action| format!("+   {action}"));
+        let rows = boxes.chain(action).enumerate().map(|(at, row)| {
+            if at == self.highlight {
+                format!("{strong}> {row}{strong:#}")
+            } else {
+                format!("  {row}")
+            }
+        });
+        let keys = display::wrap(CHECKLIST_KEYS, width)
+            .into_iter()
+            .map(|line| format!("{muted}{line}{muted:#}"));
+        display::wrap_units(asked(question), width, 2)
+            .into_iter()
+            .chain(rows)
+            .chain(keys)
+            .collect()
+    }
+
+    fn label(checked: &Checked) -> String {
+        if let Some(action) = checked.action {
+            return action.to_owned();
+        }
+        let count = checked.boxes.iter().filter(|checked| **checked).count();
+        format!("{count} of {}", checked.boxes.len())
+    }
+}
+
+/// A line of text that Enter submits and Esc closes with no answer.
+#[derive(Default)]
+pub struct Typed {
+    text: String,
+}
+
+impl Field for Typed {
+    type Answer = Option<String>;
+
+    fn press(&mut self, key: &Key) -> Pressed<Option<String>> {
+        match key {
+            Key::Char(typed) if !typed.is_control() => self.text.push(*typed),
+            Key::Backspace => {
+                self.text.pop();
+            }
+            Key::Enter => return Pressed::Answered(Some(self.text.clone())),
+            Key::Escape => return Pressed::Answered(None),
+            Key::CtrlC => return Pressed::Stopped,
+            _ => {}
+        }
+        Pressed::Waiting
+    }
+
+    fn lines(&self, question: &str, width: usize, _: Decision) -> Vec<String> {
+        display::wrap_units(asked(question).chain([self.text.as_str()]), width, 2)
+    }
+
+    fn label(typed: &Option<String>) -> String {
+        typed.clone().unwrap_or_default()
     }
 }
 
@@ -438,5 +609,141 @@ mod tests {
         assert_eq!(YesNo::label(&true), "yes");
         assert_eq!(YesNo::label(&false), "no");
         assert_eq!(List::label(&Choice::Delete), "Delete the worktree...");
+    }
+
+    fn checklist() -> Checklist {
+        Checklist::new(vec![
+            ("~/code  2 repos".to_owned(), true),
+            ("~/work  1 repo".to_owned(), false),
+        ])
+    }
+
+    #[test]
+    fn space_flips_the_highlighted_box_and_enter_answers_with_every_box() {
+        let mut list = after(
+            checklist(),
+            &[Key::Char(' '), Key::ArrowDown, Key::Char(' ')],
+        );
+
+        assert_eq!(
+            list.press(&Key::Enter),
+            Pressed::Answered(Checked {
+                boxes: vec![false, true],
+                action: None
+            })
+        );
+    }
+
+    #[test]
+    fn enter_on_the_action_row_answers_with_the_action_and_space_there_checks_nothing() {
+        let mut list = after(
+            checklist().with_action("Type another folder..."),
+            &[
+                Key::ArrowDown,
+                Key::ArrowDown,
+                Key::ArrowDown,
+                Key::Char(' '),
+            ],
+        );
+
+        assert_eq!(
+            list.press(&Key::Enter),
+            Pressed::Answered(Checked {
+                boxes: vec![true, false],
+                action: Some("Type another folder...")
+            })
+        );
+    }
+
+    #[test]
+    fn a_checklist_shows_a_box_on_each_row_the_action_last_and_its_keys() {
+        let list = after(
+            checklist().with_action("Type another folder..."),
+            &[Key::ArrowDown],
+        );
+
+        assert_eq!(
+            list.lines("Which folders?", 80, Decision::PLAIN),
+            [
+                "? Which folders?",
+                "  [x] ~/code  2 repos",
+                "> [ ] ~/work  1 repo",
+                "  +   Type another folder...",
+                CHECKLIST_KEYS,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_checklist_answer_reads_how_many_boxes_are_checked_or_the_action() {
+        let checked = |action| Checked {
+            boxes: vec![true, false, true],
+            action,
+        };
+
+        assert_eq!(Checklist::label(&checked(None)), "2 of 3");
+        assert_eq!(
+            Checklist::label(&checked(Some("Type another folder..."))),
+            "Type another folder..."
+        );
+    }
+
+    #[test]
+    fn q_and_escape_leave_a_setup_question_and_other_keys_reach_it() {
+        for key in [Key::Char('q'), Key::Escape] {
+            assert_eq!(Leaving(checklist()).press(&key), Pressed::Left, "{key:?}");
+        }
+        assert_eq!(
+            Leaving(YesNo::default()).press(&Key::CtrlC),
+            Pressed::Stopped
+        );
+        assert_eq!(
+            Leaving(YesNo::default()).press(&Key::Enter),
+            Pressed::Answered(false)
+        );
+    }
+
+    #[test]
+    fn a_yes_by_default_question_shows_it_and_enter_answers_yes() {
+        let mut field = YesNo::yes_by_default();
+
+        assert_eq!(
+            field.lines("Fetch?", 80, Decision::PLAIN),
+            ["? Fetch? (Y/n) "]
+        );
+        assert_eq!(field.press(&Key::Enter), Pressed::Answered(true));
+        let mut typed = after(YesNo::yes_by_default(), &[Key::Char('n')]);
+        assert_eq!(typed.press(&Key::Enter), Pressed::Answered(false));
+    }
+
+    #[test]
+    fn a_typed_field_takes_every_letter_and_backspace_and_enter_submits_it() {
+        let mut field = after(
+            Typed::default(),
+            &[
+                Key::Char('~'),
+                Key::Char('/'),
+                Key::Char('q'),
+                Key::Char('x'),
+                Key::Backspace,
+            ],
+        );
+
+        assert_eq!(
+            field.lines("Folder to look in:", 80, Decision::PLAIN),
+            ["? Folder to look in: ~/q"]
+        );
+        assert_eq!(
+            field.press(&Key::Enter),
+            Pressed::Answered(Some("~/q".to_owned()))
+        );
+    }
+
+    #[test]
+    fn escape_closes_a_typed_field_with_no_answer_and_ctrl_c_stops() {
+        let mut escaped = after(Typed::default(), &[Key::Char('x')]);
+
+        assert_eq!(escaped.press(&Key::Escape), Pressed::Answered(None));
+        assert_eq!(Typed::default().press(&Key::CtrlC), Pressed::Stopped);
     }
 }

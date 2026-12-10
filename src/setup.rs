@@ -1,0 +1,477 @@
+use std::env;
+use std::fs;
+use std::io::{self, IsTerminal};
+use std::iter;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use console::measure_text_width;
+use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
+
+use crate::config::{self, Config};
+use crate::display;
+use crate::home_scan;
+use crate::prompt::{Interrupted, Left, Prompt};
+use crate::question::{Checklist, Leaving, Typed, YesNo};
+use crate::screen::Screen;
+use crate::{STOPPED_BY_CTRL_C, Terminal, term};
+
+/// How long the scan of the home folder looks for repositories.
+const SCAN_TIME: Duration = Duration::from_secs(10);
+const FOLDERS_QUESTION: &str = "Which folders should balai look in for repositories?";
+const TARGETS_QUESTION: &str = "Which targets should run unattended?";
+const FETCH_QUESTION: &str = "Fetch before each unattended run?";
+const FETCH_EXPLANATION: &str = "Unattended runs don't fetch, so they compare with the default \
+    branch as last fetched, and a worktree that landed since waits for a later run. Turn fetching \
+    on to compare with the default branch as it is now. An SSH agent that asks for approval, such \
+    as 1Password or Secretive, may then prompt with nobody at the Mac.";
+const SHELL_AGENT_WARNING: &str = "Your shell's SSH_AUTH_SOCK isn't launchd's, so unattended \
+    fetches won't use your shell's SSH agent. To use it, set IdentityAgent in ~/.ssh/config.";
+const ANOTHER_FOLDER: &str = "Type another folder...";
+const FOLDER_FIELD: &str = "Folder to look in:";
+
+/// Asks about the settings, then writes the config, or nothing when the person leaves early.
+pub fn run(env: &term::Env, screen: &mut Screen) -> Result<ExitCode> {
+    crate::require_terminal(
+        io::stdin().is_terminal() && io::stderr().is_terminal(),
+        env,
+        &crate::SETUP,
+    )?;
+    let home = env::home_dir().context("can't find your home folder")?;
+    let path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
+    let shown = display::folder(&path, &home);
+    let (config, text) = if path.exists() {
+        let config = config::read(&path, &home)?;
+        (config, fs::read_to_string(&path)?)
+    } else {
+        screen.show(&format!(
+            "Setup  first run\n\
+             No config yet. Answers go to {shown}.\n\
+             Setup removes nothing. Each run asks before it removes.\n\n"
+        ))?;
+        (config::defaults(&home), String::new())
+    };
+    let mut document: DocumentMut = text.parse().context("can't edit the config")?;
+    let mut terminal = Terminal {
+        screen,
+        env,
+        unattended: false,
+    };
+    let answers = match ask(&mut terminal, &config, &document, &home) {
+        Ok(answers) => answers,
+        Err(error) if error.is::<Left>() || error.is::<Interrupted>() => {
+            terminal.screen.show(&"Nothing saved.\n".to_owned())?;
+            return Ok(if error.is::<Left>() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(STOPPED_BY_CTRL_C)
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    answers.write_to(&mut document, &config);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
+    }
+    fs::write(&path, document.to_string()).with_context(|| format!("can't write {shown}"))?;
+    terminal.screen.show(&format!(
+        "\nSaved {shown}\n\
+         Run balai clean --unattended --dry-run to see what an unattended run would do.\n"
+    ))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+struct Answers {
+    /// As the config writes them.
+    scan_folders: Vec<String>,
+    /// Each target's name and whether it runs unattended.
+    unattended: Vec<(String, bool)>,
+    unattended_fetch: bool,
+}
+
+/// A scan folder setup offers: one in the config, or one it found.
+struct Row {
+    path: PathBuf,
+    written: String,
+    repositories: Option<usize>,
+    checked: bool,
+}
+
+fn ask(
+    terminal: &mut Terminal,
+    config: &Config,
+    document: &DocumentMut,
+    home: &Path,
+) -> Result<Answers> {
+    let rows = scan_folder_rows(terminal, config, document, home)?;
+    Ok(Answers {
+        scan_folders: ask_scan_folders(terminal, rows, home)?,
+        unattended: ask_unattended(terminal, config)?,
+        unattended_fetch: ask_fetch(terminal, config)?,
+    })
+}
+
+/// The checked scan folders, as the config writes them.
+fn ask_scan_folders(
+    terminal: &mut Terminal,
+    mut rows: Vec<Row>,
+    home: &Path,
+) -> Result<Vec<String>> {
+    loop {
+        if rows.is_empty() {
+            match ask_folder(terminal, home)? {
+                Some(typed) => rows.push(typed),
+                None => break,
+            }
+        }
+        let checklist = Checklist::new(folder_lines(&rows, home)).with_action(ANOTHER_FOLDER);
+        let checked = terminal.ask(FOLDERS_QUESTION, Leaving(checklist))?;
+        for (row, checked) in rows.iter_mut().zip(checked.boxes) {
+            row.checked = checked;
+        }
+        if checked.action.is_none() {
+            break;
+        }
+        if let Some(typed) = ask_folder(terminal, home)? {
+            match rows
+                .iter_mut()
+                .find(|row| same_folder(&row.path, &typed.path))
+            {
+                Some(row) => row.checked = true,
+                None => rows.push(typed),
+            }
+        }
+    }
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.checked.then_some(row.written))
+        .collect())
+}
+
+fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(String, bool)>> {
+    let targets = unattended_targets(config);
+    let lines = targets
+        .iter()
+        .map(|(name, unattended)| ((*name).to_owned(), *unattended))
+        .collect();
+    let checked = terminal.ask(TARGETS_QUESTION, Leaving(Checklist::new(lines)))?;
+    Ok(targets
+        .iter()
+        .zip(checked.boxes)
+        .map(|((name, _), checked)| ((*name).to_owned(), checked))
+        .collect())
+}
+
+fn ask_fetch(terminal: &mut Terminal, config: &Config) -> Result<bool> {
+    let mut explanation = vec![FETCH_EXPLANATION];
+    if env::var_os("SSH_AUTH_SOCK").is_some_and(|socket| !is_launchds(Path::new(&socket))) {
+        explanation.push(SHELL_AGENT_WARNING);
+    }
+    let width = terminal.width();
+    for paragraph in explanation {
+        let lines = display::wrap(paragraph, width).join("\n");
+        terminal.screen.show(&format!("\n{lines}\n"))?;
+    }
+    let fetch = if config.targets.worktrees.unattended_fetch {
+        YesNo::yes_by_default()
+    } else {
+        YesNo::default()
+    };
+    terminal.ask(FETCH_QUESTION, Leaving(fetch))
+}
+
+/// A folder the person types, asked again until it follows the rules for scan folders, or
+/// `None` when they close the field or leave it empty.
+fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Option<Row>> {
+    loop {
+        let Some(typed) = terminal.ask(FOLDER_FIELD, Typed::default())? else {
+            return Ok(None);
+        };
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return Ok(None);
+        }
+        if let Some(path) = config::scan_folder(Path::new(typed), home) {
+            return Ok(Some(Row {
+                path,
+                written: typed.to_owned(),
+                repositories: None,
+                checked: true,
+            }));
+        }
+        terminal.screen.show(&format!(
+            "{} isn't a scan folder: start it with / or ~/\n",
+            display::escaped(typed)
+        ))?;
+    }
+}
+
+/// Whether the socket is one launchd made, which a LaunchAgent gets too: macOS's
+/// `com.openssh.ssh-agent` puts it in `/private/tmp/com.apple.launchd.*/Listeners`.
+fn is_launchds(socket: &Path) -> bool {
+    let tmp = socket
+        .strip_prefix("/private/tmp")
+        .or(socket.strip_prefix("/tmp"));
+    let mut parts = tmp.iter().flat_map(|inside| inside.components());
+    let folder = parts
+        .next()
+        .map(|folder| folder.as_os_str().to_string_lossy());
+    folder.is_some_and(|folder| folder.starts_with("com.apple.launchd."))
+        && parts
+            .next()
+            .is_some_and(|name| name.as_os_str() == "Listeners")
+        && parts.next().is_none()
+}
+
+/// The scan folders in the config, checked, then the folders the scan of the home folder found.
+fn scan_folder_rows(
+    terminal: &mut Terminal,
+    config: &Config,
+    document: &DocumentMut,
+    home: &Path,
+) -> Result<Vec<Row>> {
+    let written = written_scan_folders(document);
+    let mut rows: Vec<Row> = config
+        .scan_folders
+        .iter()
+        .zip(written)
+        .map(|(path, written)| Row {
+            path: path.clone(),
+            written,
+            repositories: None,
+            checked: true,
+        })
+        .collect();
+    let scan = home_scan::scan(home, Instant::now() + SCAN_TIME);
+    if scan.stopped_early {
+        terminal.screen.show(&format!(
+            "The scan of the home folder stopped after {} s, so it may have missed some \
+             folders.\n",
+            SCAN_TIME.as_secs()
+        ))?;
+    }
+    for found in scan.found {
+        let same = |row: &&mut Row| same_folder(&row.path, &found.folder);
+        match rows.iter_mut().find(same) {
+            Some(row) => row.repositories = Some(found.repositories),
+            None => rows.push(Row {
+                written: tilde(&found.folder, home),
+                path: found.folder,
+                repositories: Some(found.repositories),
+                checked: false,
+            }),
+        }
+    }
+    Ok(rows)
+}
+
+fn folder_lines(rows: &[Row], home: &Path) -> Vec<(String, bool)> {
+    let folders: Vec<String> = rows
+        .iter()
+        .map(|row| display::folder(&row.path, home))
+        .collect();
+    let column = folders
+        .iter()
+        .map(|folder| measure_text_width(folder))
+        .max()
+        .unwrap_or_default();
+    rows.iter()
+        .zip(folders)
+        .map(|(row, folder)| {
+            let line = match row.repositories {
+                Some(repositories) => {
+                    let pad = " ".repeat(column - measure_text_width(&folder));
+                    format!("{folder}{pad}  {}", display::count(repositories, "repo"))
+                }
+                None => folder,
+            };
+            (line, row.checked)
+        })
+        .collect()
+}
+
+/// The `scan_folders` entries as the file writes them.
+fn written_scan_folders(document: &DocumentMut) -> Vec<String> {
+    document
+        .get("scan_folders")
+        .and_then(Item::as_value)
+        .map(written_scan_folders_in)
+        .unwrap_or_default()
+}
+
+fn written_scan_folders_in(scan_folders: &Value) -> Vec<String> {
+    scan_folders
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    a == b || resolved(a) == resolved(b)
+}
+
+/// The path from `~/` inside the home folder, as a scan folder in the config.
+// shortcut: a TOML string holds only UTF-8, so a path that isn't UTF-8 is written lossily.
+fn tilde(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
+        Ok(inside) => format!("~/{}", inside.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// Every target the config turns on, in the order a run plans them, with whether it runs
+/// unattended.
+fn unattended_targets(config: &Config) -> Vec<(&str, bool)> {
+    let targets = &config.targets;
+    let switch =
+        |name, switch: &config::Switch| switch.enabled.then_some((name, switch.unattended));
+    iter::once((config::WORKTREES, targets.worktrees.unattended))
+        .chain(switch(config::WORKTRUNK_TRASH, &targets.worktrunk_trash))
+        .chain(
+            targets
+                .paths
+                .iter()
+                .map(|target| (target.name.as_str(), target.unattended)),
+        )
+        .chain(
+            targets
+                .commands
+                .iter()
+                .map(|target| (target.name.as_str(), target.unattended)),
+        )
+        .chain(switch(config::CONTAINERS, &targets.containers))
+        .collect()
+}
+
+impl Answers {
+    /// Sets each key whose answer differs from the config, and leaves every other line as it is.
+    fn write_to(&self, document: &mut DocumentMut, config: &Config) {
+        let folders = Value::Array(Array::from_iter(&self.scan_folders));
+        match document
+            .get_mut("scan_folders")
+            .and_then(Item::as_value_mut)
+        {
+            None => document["scan_folders"] = Item::Value(folders),
+            Some(old) if written_scan_folders_in(old) != self.scan_folders => {
+                let decor = old.decor().clone();
+                *old = folders;
+                *old.decor_mut() = decor;
+            }
+            Some(_) => {}
+        }
+        for ((name, unattended), (_, was)) in self.unattended.iter().zip(unattended_targets(config))
+        {
+            if *unattended != was {
+                target_table(document, name).insert("unattended", value(*unattended));
+            }
+        }
+        if self.unattended_fetch != config.targets.worktrees.unattended_fetch {
+            target_table(document, config::WORKTREES)
+                .insert("unattended_fetch", value(self.unattended_fetch));
+        }
+    }
+}
+
+/// The `[targets.<name>]` table, added when the file lacks it.
+fn target_table<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut dyn toml_edit::TableLike {
+    let targets = document.entry("targets").or_insert_with(|| {
+        let mut targets = Table::new();
+        targets.set_implicit(true);
+        Item::Table(targets)
+    });
+    targets
+        .as_table_like_mut()
+        .expect("config::read accepts only a table of targets")
+        .entry(name)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .expect("config::read accepts only a table for each target")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOME: &str = "/Users/someone";
+
+    /// `text` after setup writes `answers` to it, with the targets in the order setup asks.
+    fn written(text: &str, scan_folders: &[&str], unattended: &[bool], fetch: bool) -> String {
+        let home = Path::new(HOME);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, text).unwrap();
+        let config = config::read(&path, home).unwrap();
+        let mut document: DocumentMut = text.parse().unwrap();
+        let answers = Answers {
+            scan_folders: scan_folders
+                .iter()
+                .map(|&folder| folder.to_owned())
+                .collect(),
+            unattended: unattended_targets(&config)
+                .into_iter()
+                .zip(unattended)
+                .map(|((name, _), unattended)| (name.to_owned(), *unattended))
+                .collect(),
+            unattended_fetch: fetch,
+        };
+        answers.write_to(&mut document, &config);
+        document.to_string()
+    }
+
+    const ALL_ON: [bool; 7] = [true, true, true, true, true, true, false];
+
+    #[test]
+    fn unchanged_answers_leave_the_file_as_it_was() {
+        let text = "scan_folders = [\n  \"~/code\", # mine\n  \"/srv/work\",\n]\n\n\
+                    [targets.containers]\nunattended = false # on purpose\n";
+
+        assert_eq!(
+            written(text, &["~/code", "/srv/work"], &ALL_ON, false),
+            text
+        );
+    }
+
+    #[test]
+    fn an_unchecked_scan_folder_leaves_the_list_and_a_new_one_joins_it() {
+        let text = "scan_folders = [\"~/code\", \"/srv/work\"] # folders\n";
+
+        assert_eq!(
+            written(text, &["/srv/work", "~/new"], &ALL_ON, false),
+            "scan_folders = [\"/srv/work\", \"~/new\"] # folders\n"
+        );
+    }
+
+    #[test]
+    fn an_answer_back_to_the_default_sets_the_key_the_file_has() {
+        let text = "scan_folders = []\n\n[targets.containers]\nunattended = true\n";
+
+        assert_eq!(
+            written(text, &[], &ALL_ON, false),
+            "scan_folders = []\n\n[targets.containers]\nunattended = false\n"
+        );
+    }
+
+    #[test]
+    fn launchds_socket_is_one_in_a_launchd_folder_of_tmp() {
+        for socket in [
+            "/private/tmp/com.apple.launchd.AbC123/Listeners",
+            "/tmp/com.apple.launchd.AbC123/Listeners",
+        ] {
+            assert!(is_launchds(Path::new(socket)), "{socket}");
+        }
+        for socket in [
+            "/Users/someone/.1password/agent.sock",
+            "/private/tmp/com.apple.launchd.AbC123/other",
+            "/private/tmp/ssh-XXXX/agent.123",
+            "/private/tmp/com.apple.launchd.AbC123/Listeners/more",
+        ] {
+            assert!(!is_launchds(Path::new(socket)), "{socket}");
+        }
+    }
+}
