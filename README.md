@@ -57,6 +57,8 @@ balai has no release yet, so you build it from source. You need:
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`) 2.57 or newer,
   logged in. Without it, balai can't see merged pull requests, and reports
   that check as skipped.
+- Optional: [mise](https://mise.jdx.dev) 2025.1.5 or newer, for the
+  `mise-prune` target. With an older mise, its dry run fails.
 
 Clone the repository and install the binary:
 
@@ -144,8 +146,9 @@ paths = ["~/.codex/.tmp/git-*"]
 older_than = "14d"
 
 [targets.t3-logs]
-paths = ["~/.t3/userdata/logs/*.*", "~/.t3/userdata/logs/*/*.*"]
+paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
 older_than = "14d"
+type = "file"
 
 [targets.brew-autoremove]
 command = ["brew", "autoremove"]
@@ -155,7 +158,7 @@ dry_run = ["brew", "autoremove", "--dry-run"]
 [targets.mise-prune]
 command = ["mise", "prune", "--yes"]
 requires = "mise"
-dry_run = ["mise", "prune", "--dry-run"]
+dry_run = ["mise", "ls", "--prunable"]
 ```
 
 - `roots` (required): the folders that hold your projects. balai looks for
@@ -178,6 +181,9 @@ in it changed for `older_than`:
   `*` matches any part of a name and `?` matches one character. Neither
   matches the `.` that starts a hidden name, so write `.*` to match one.
 - `older_than`: an age in days, such as `"14d"`.
+- `type` (optional): set it to `"file"` to remove only regular files, so a
+  folder or a symlink that matches stays. Without it, a match of any type
+  goes.
 
 To add a path target, give it a table of its own:
 

@@ -1291,7 +1291,7 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert_eq!(
         fs::read_to_string(&calls).expect("calls"),
-        "brew autoremove --dry-run\nmise prune --dry-run\nbrew autoremove\n",
+        "brew autoremove --dry-run\nmise ls --prunable\nbrew autoremove\n",
         "{screen}"
     );
     let summary = lines_after(&ended, "? Run mise prune --yes?");

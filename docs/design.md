@@ -82,7 +82,7 @@ attached, so an unattended run never waits for input.
   the target off. A built-in target's table uses the target's name, such as
   `[targets.worktrunk-trash]`. The Worktrunk trash and container tables take
   only `enabled`. A user's table for a built-in target overrides
-  only the keys it sets. Path targets add `paths` and `older_than`, and
+  only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
   command targets add `command`, `requires` and `dry_run`. A table with any
   other name adds a target. balai stops with a config error that names the
   target and the key when a table has an unknown key, lacks `paths` or
@@ -103,11 +103,14 @@ attached, so an unattended run never waits for input.
   and neither matches the `.` that starts a hidden name. `older_than` is a
   number of days, such as `"14d"`. A match is old when nothing in it, down
   to the last file of a folder, changed within that age. balai lists a match
-  inside another old match once, as part of it.
+  inside another old match once, as part of it. `type = "file"` limits the
+  target to regular files: the plan leaves out a match of another type, such
+  as a folder or a symlink. Without `type`, a match of any type goes.
 - Two path targets are built in and on by default: `codex-tmp` removes
   Codex's temporary checkouts, `~/.codex/.tmp/git-*`, and `t3-logs` removes
-  the log files in T3 Code's logs folder, `~/.t3/userdata/logs`, and in its
-  subfolders, which stay, each after 14 days. A run plans path targets in the order of their names.
+  the log files in T3 Code's logs folder, `~/.t3/userdata/logs/*`, and in its
+  subfolders, `~/.t3/userdata/logs/*/*`, with `type = "file"`, so the
+  subfolders stay, each after 14 days. A run plans path targets in the order of their names.
 - A command target's `command` and optional `dry_run` are argument lists that
   balai runs without a shell, and `requires` names the program that must be
   on `PATH`. When that program isn't installed, balai skips the target and
@@ -117,8 +120,10 @@ attached, so an unattended run never waits for input.
   has 30 seconds and a command 5 minutes.
 - Two command targets are built in and on by default: `brew-autoremove` runs
   `brew autoremove`, with `brew autoremove --dry-run` as its dry run, and
-  `mise-prune` runs `mise prune --yes`, with `mise prune --dry-run`. A run
-  plans command targets after path targets, in the order of their names.
+  `mise-prune` runs `mise prune --yes`, with `mise ls --prunable`, which
+  needs mise 2025.1.5 or newer and lists the versions `mise prune` would
+  delete even when `MISE_QUIET` hides the output of `mise prune --dry-run`. A
+  run plans command targets after path targets, in the order of their names.
 - The container target, `containers`, is built in and on by default. It
   prunes Docker when a daemon answers `docker info` (Docker Desktop, OrbStack
   or Colima) and Podman when `podman info` answers, which on macOS needs a
@@ -211,11 +216,11 @@ attached, so an unattended run never waits for input.
   exit code 0. Right before each removal, including a review's Delete, it
   checks again and keeps a worktree that fails the rule as a failed step.
   A path target checks each match the same way: the plan lists a match that
-  fails the rule as skipped, whatever its age, including a symlink that
-  points outside `$HOME`. A match that is a symlink inside `$HOME` goes as the
-  link itself, never what it points at. Right before each removal, balai
-  checks the match against the rule and its age again, and keeps a match
-  that changed since the plan.
+  fails the rule as skipped, whatever its age or type, including a symlink
+  that points outside `$HOME`. In a target without `type`, a match that is a
+  symlink inside `$HOME` goes as the link itself, never what it points at.
+  Right before each removal, balai checks the match against the rule, its
+  type and its age again, and keeps a match that changed since the plan.
 - balai deletes permanently. It doesn't move files to the Trash.
 - balai never forces the removal of a landed worktree. A landed worktree that
   has submodules becomes a review with the reason `has submodules`, because
