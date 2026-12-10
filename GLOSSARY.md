@@ -96,6 +96,11 @@ _Avoid_: state, status, history
 What `balai` with no command opens: it starts Clean, Dry run or Setup.
 _Avoid_: menu, dashboard, launcher
 
+**First run**:
+Running `balai` with no command when balai has no config: it opens setup in
+place of the home screen.
+_Avoid_: onboarding, first launch
+
 **Plan view**:
 The screen of an interactive run that shows the plan and asks every question
 before anything is removed.
