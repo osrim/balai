@@ -13,7 +13,8 @@ use crate::config::{self, Config};
 use crate::display;
 use crate::home_scan;
 use crate::prompt::{Interrupted, Left, Prompt};
-use crate::question::{Checklist, Leaving, Typed, YesNo};
+use crate::question::{Checklist, Leaving, Lettered, List, Typed, YesNo};
+use crate::schedule::{self, Days, Schedule, Time};
 use crate::screen::Screen;
 use crate::{STOPPED_BY_CTRL_C, SUCCEEDED, Terminal, term};
 
@@ -30,8 +31,13 @@ const SHELL_AGENT_WARNING: &str = "Your shell's SSH_AUTH_SOCK isn't launchd's, s
     fetches won't use your shell's SSH agent. To use it, set IdentityAgent in ~/.ssh/config.";
 const ANOTHER_FOLDER: &str = "Type another folder...";
 const FOLDER_FIELD: &str = "Folder to look in:";
+const SCHEDULE_QUESTION: &str = "Run balai clean --unattended on a schedule?";
+const SCHEDULE_KEYS: &str =
+    "up/down or a letter to move, enter to choose, q to leave, ctrl-c to stop";
+const TIME_FIELD: &str = "Time:";
 
-/// Asks about the settings, then writes the config, or nothing when the person leaves early.
+/// Asks about the settings, then writes the config and the LaunchAgent, or nothing when the
+/// person leaves early.
 pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     crate::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
@@ -53,12 +59,13 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         (config::defaults(&home), String::new())
     };
     let mut document: DocumentMut = text.parse().context("can't edit the config")?;
+    let current_schedule = schedule::read(&home)?;
     let mut terminal = Terminal {
         screen,
         env,
         unattended: false,
     };
-    let answers = match ask(&mut terminal, &config, &document, &home) {
+    let answers = match ask(&mut terminal, &config, &document, &home, current_schedule) {
         Ok(answers) => answers,
         Err(error) if error.is::<Left>() || error.is::<Interrupted>() => {
             terminal.screen.show(&"Nothing saved.\n".to_owned())?;
@@ -75,19 +82,69 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
     }
     fs::write(&path, document.to_string()).with_context(|| format!("can't write {shown}"))?;
-    terminal.screen.show(&format!(
-        "\nSaved {shown}\n\
-         Run balai clean --unattended --dry-run to see what an unattended run would do.\n"
-    ))?;
+    terminal.screen.show(&format!("\nSaved {shown}\n"))?;
+    match (answers.schedule, current_schedule) {
+        (Some(schedule), _) => schedule::turn_on(&home, schedule)?,
+        (None, Some(_)) => schedule::turn_off(&home)?,
+        (None, None) => {}
+    }
+    let dry_run = if answers.schedule.is_some() {
+        "Run balai clean --unattended --dry-run to see what an unattended run would do."
+    } else {
+        "Run balai clean --dry-run to see what a run would do."
+    };
+    terminal.screen.show(&format!("{dry_run}\n"))?;
     Ok(SUCCEEDED)
 }
 
 struct Answers {
     /// As the config writes them.
     scan_folders: Vec<String>,
+    /// `None` while the schedule is off.
+    schedule: Option<Schedule>,
+    /// Asked only while the schedule is on; `None` leaves the keys as they are.
+    unattended: Option<Unattended>,
+}
+
+struct Unattended {
     /// Each target's name and whether it runs unattended.
-    unattended: Vec<(String, bool)>,
-    unattended_fetch: bool,
+    targets: Vec<(String, bool)>,
+    fetch: bool,
+}
+
+/// A row of the schedule question.
+#[derive(Clone, Copy)]
+enum ScheduleChoice {
+    Off,
+    On(Schedule),
+    ChangeTime,
+}
+
+impl Lettered for ScheduleChoice {
+    fn letter(&self) -> char {
+        match self {
+            Self::Off => 'o',
+            Self::On(Schedule {
+                days: Days::Weekdays,
+                ..
+            }) => 'w',
+            Self::On(Schedule {
+                days: Days::EveryDay,
+                ..
+            }) => 'e',
+            Self::ChangeTime => 't',
+        }
+    }
+}
+
+impl std::fmt::Display for ScheduleChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str("Off"),
+            Self::On(schedule) => write!(f, "{schedule}"),
+            Self::ChangeTime => f.write_str("Change the time..."),
+        }
+    }
 }
 
 /// A scan folder setup offers: one in the config, or one it found.
@@ -103,13 +160,75 @@ fn ask(
     config: &Config,
     document: &DocumentMut,
     home: &Path,
+    current_schedule: Option<Schedule>,
 ) -> Result<Answers> {
     let rows = scan_folder_rows(terminal, config, document, home)?;
+    let scan_folders = ask_scan_folders(terminal, rows, home)?;
+    let schedule = ask_schedule(terminal, current_schedule)?;
+    let unattended = match schedule {
+        Some(_) => Some(Unattended {
+            targets: ask_unattended(terminal, config)?,
+            fetch: ask_fetch(terminal, config)?,
+        }),
+        None => None,
+    };
     Ok(Answers {
-        scan_folders: ask_scan_folders(terminal, rows, home)?,
-        unattended: ask_unattended(terminal, config)?,
-        unattended_fetch: ask_fetch(terminal, config)?,
+        scan_folders,
+        schedule,
+        unattended,
     })
+}
+
+/// The schedule, starting on the current one, or `None` for off.
+fn ask_schedule(terminal: &mut Terminal, current: Option<Schedule>) -> Result<Option<Schedule>> {
+    let mut time = current.map_or(Time::NOON, |schedule| schedule.time);
+    let mut days = current.map(|schedule| schedule.days);
+    loop {
+        let on = |days| ScheduleChoice::On(Schedule { days, time });
+        let choices = [
+            ScheduleChoice::Off,
+            on(Days::Weekdays),
+            on(Days::EveryDay),
+            ScheduleChoice::ChangeTime,
+        ];
+        let start = match days {
+            None => 0,
+            Some(Days::Weekdays) => 1,
+            Some(Days::EveryDay) => 2,
+        };
+        let list = List::starting_on(&choices, start, SCHEDULE_KEYS);
+        match terminal.ask(SCHEDULE_QUESTION, Leaving(list))? {
+            ScheduleChoice::Off => return Ok(None),
+            ScheduleChoice::On(schedule) => return Ok(Some(schedule)),
+            ScheduleChoice::ChangeTime => {
+                if let Some(typed) = ask_time(terminal)? {
+                    time = typed;
+                    days.get_or_insert(Days::Weekdays);
+                }
+            }
+        }
+    }
+}
+
+/// A time the person types, asked again until it reads as `HH:MM`, or `None` when they close
+/// the field or leave it empty.
+fn ask_time(terminal: &mut Terminal) -> Result<Option<Time>> {
+    loop {
+        let Some(typed) = terminal.ask(TIME_FIELD, Typed::default())? else {
+            return Ok(None);
+        };
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return Ok(None);
+        }
+        if let Some(time) = Time::parse(typed) {
+            return Ok(Some(time));
+        }
+        terminal.screen.show(&format!(
+            "{} isn't a time: type it as HH:MM, such as 09:30\n",
+            display::escaped(typed)
+        ))?;
+    }
 }
 
 /// The checked scan folders, as the config writes them.
@@ -364,15 +483,17 @@ impl Answers {
             }
             Some(_) => {}
         }
-        for ((name, unattended), (_, was)) in self.unattended.iter().zip(unattended_targets(config))
-        {
-            if *unattended != was {
-                target_table(document, name).insert("unattended", value(*unattended));
+        let Some(unattended) = &self.unattended else {
+            return;
+        };
+        for ((name, runs), (_, was)) in unattended.targets.iter().zip(unattended_targets(config)) {
+            if *runs != was {
+                target_table(document, name).insert("unattended", value(*runs));
             }
         }
-        if self.unattended_fetch != config.targets.worktrees.unattended_fetch {
+        if unattended.fetch != config.targets.worktrees.unattended_fetch {
             target_table(document, config::WORKTREES)
-                .insert("unattended_fetch", value(self.unattended_fetch));
+                .insert("unattended_fetch", value(unattended.fetch));
         }
     }
 }
@@ -412,12 +533,18 @@ mod tests {
                 .iter()
                 .map(|&folder| folder.to_owned())
                 .collect(),
-            unattended: unattended_targets(&config)
-                .into_iter()
-                .zip(unattended)
-                .map(|((name, _), unattended)| (name.to_owned(), *unattended))
-                .collect(),
-            unattended_fetch: fetch,
+            schedule: Some(Schedule {
+                days: Days::Weekdays,
+                time: Time::NOON,
+            }),
+            unattended: Some(Unattended {
+                targets: unattended_targets(&config)
+                    .into_iter()
+                    .zip(unattended)
+                    .map(|((name, _), unattended)| (name.to_owned(), *unattended))
+                    .collect(),
+                fetch,
+            }),
         };
         answers.write_to(&mut document, &config);
         document.to_string()

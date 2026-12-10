@@ -20,6 +20,7 @@ mod removal;
 mod review;
 mod run_log;
 mod safety;
+mod schedule;
 mod scope;
 mod screen;
 mod setup;

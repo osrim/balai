@@ -137,8 +137,10 @@ After you update balai, save the zsh or fish script again.
 ## Usage
 
 Before the first run, run `balai setup`. It suggests scan folders from the
-repositories under your home folder, asks which targets run unattended and
-whether unattended runs fetch, and writes the [config](#config).
+repositories under your home folder, and asks whether to turn on the
+[schedule](#schedule). While the schedule is on, it also asks which targets
+run unattended and whether unattended runs fetch. It writes the
+[config](#config), and the LaunchAgent when the schedule is on.
 
 1. See the plan. A dry run (`--dry-run`, or `-n`) removes nothing and asks
    nothing:
@@ -200,6 +202,25 @@ balai clean --unattended --dry-run
 ```
 
 For the rules and the exit codes, run `balai clean --help`.
+
+### Schedule
+
+The schedule is off until you turn it on in `balai setup`. Setup suggests
+weekdays at 12:00. You can change the time, and choose weekdays or every day.
+
+Turning the schedule on writes and loads the LaunchAgent
+`~/Library/LaunchAgents/io.github.osrim.balai.plist`, which runs
+`balai clean --unattended` from the path you started setup with. The
+LaunchAgent gets your current `PATH`, and `XDG_CONFIG_HOME` when you set it,
+and sends its errors to `~/Library/Logs/balai/balai.log`. Run setup again
+after you change your `PATH`, so the LaunchAgent gets the new one.
+
+The LaunchAgent is the only record of the schedule: setup reads the days and
+the time from it, and starts on them. Turning the schedule off unloads the
+LaunchAgent and removes it.
+
+launchd starts a run that the Mac slept through once it wakes. A run missed
+while the Mac was shut down doesn't happen, and balai doesn't catch up.
 
 ## Config
 
@@ -340,11 +361,8 @@ path target lacks `paths` or `older_than`, when a command target lacks
 
 ## Planned
 
-These targets and commands are designed and not built yet. The
-[design](docs/design.md) describes them.
-
-- A schedule for unattended runs, and a setup command that writes the config
-  and the schedule.
+The [design](docs/design.md) describes the targets and commands that are
+designed and not built yet.
 
 ## balai and Mole
 
