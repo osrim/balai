@@ -621,12 +621,14 @@ fn a_launch_agent_setup_did_not_write_stops_setup_before_it_asks() {
 
     let ended = pty.spawn(command).finish();
 
-    let screen = screen(&ended);
+    let uid = rustix::process::getuid().as_raw().to_string();
+    let screen = screen(&ended).replace(&uid, "<uid>");
     assert_eq!(ended.status.code(), Some(1), "{screen}");
     assert!(
         screen.contains(
             "error: can't read the schedule in ~/Library/LaunchAgents/io.github.osrim.balai.plist\n\
-             hint: remove the file, then run balai setup again"
+             hint: run launchctl bootout gui/<uid>/io.github.osrim.balai, remove the file, \
+             then run balai setup again"
         ),
         "{screen}"
     );

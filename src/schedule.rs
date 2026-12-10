@@ -87,7 +87,10 @@ pub fn read(home: &Path) -> Result<Option<Schedule>> {
         Some(schedule) => Ok(Some(schedule)),
         None => bail!(Hinted::new(
             format!("can't read the schedule in {shown}"),
-            "remove the file, then run balai setup again",
+            format!(
+                "run launchctl bootout {}/{LABEL}, remove the file, then run balai setup again",
+                domain()
+            ),
         )),
     }
 }
