@@ -72,7 +72,16 @@ and every other target.
   that belong to no repository, such as path, command and container targets,
   sit out, and the plan names them.
 - `balai clean --unattended` starts an unattended run. The schedule uses it.
-- `balai setup` configures the schedule, the targets, and other settings.
+- `balai setup` configures the schedule, the targets, and other settings. It
+  writes the config and the LaunchAgent only after its last question. When
+  you leave it earlier, it writes nothing and prints `Nothing saved.`: Ctrl-C
+  exits with 130, and `q` or Esc with 0.
+- On a first run, when balai has no config, `balai` with no command opens
+  setup in place of the home screen, and exits when setup ends. A config that
+  balai can't read or parse, or that has no `roots` or an invalid root, isn't
+  a first run: balai stops with the setup error. `balai clean` never opens
+  setup. The home screen's Setup entry, `balai setup` and a first run open the
+  same setup.
 
 A flag that removes more or skips a question never gets a short form, so a
 mistyped letter can't widen a run. Examples, hints and docs spell flags in full.
@@ -385,7 +394,8 @@ inferred and needs a source before it's built.
   - `1`: a step failed, such as a failed fetch, a fetch or `gh` call that
     didn't answer in time, or a removal that balai refused. balai also exits
     with 1 when it stops before the plan on a setup error: no config, a
-    config it can't read or parse, no `roots`, or an invalid root. Outside a
+    config it can't read or parse, no `roots`, or an invalid root. With no
+    config, the error's hint says to run `balai setup`. Outside a
     dry run, a held lock or no terminal that can move the cursor also gives 1.
   - `2`: the arguments are wrong, or a `--repo` value matches no repository.
     balai stops before any fetch.
