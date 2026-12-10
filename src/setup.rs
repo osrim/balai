@@ -111,8 +111,8 @@ fn read_text(path: &Path) -> Result<String> {
 }
 
 struct Answers {
-    /// As the config writes them.
-    scan_folders: Vec<String>,
+    /// The `scan_folders` entries, as the config writes them.
+    scan_folders: Vec<Value>,
     /// `None` while the schedule is off.
     schedule: Option<Schedule>,
     /// Asked only while the schedule is on; `None` leaves the keys as they are.
@@ -163,7 +163,7 @@ impl std::fmt::Display for ScheduleChoice {
 /// A scan folder setup offers: one in the config, or one it found.
 struct Row {
     path: PathBuf,
-    written: String,
+    written: Value,
     repositories: Option<usize>,
     checked: bool,
 }
@@ -249,11 +249,11 @@ fn ask_scan_folders(
     terminal: &mut Terminal,
     mut rows: Vec<Row>,
     home: &Path,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Value>> {
     loop {
         if rows.is_empty() {
             match ask_folder(terminal, home)? {
-                Folder::Typed(typed) => rows.push(typed),
+                Folder::Typed(typed) => rows.push(*typed),
                 Folder::Empty => break,
                 Folder::Closed => return Err(Left.into()),
             }
@@ -272,7 +272,7 @@ fn ask_scan_folders(
                 .find(|row| same_folder(&row.path, &typed.path))
             {
                 Some(row) => row.checked = true,
-                None => rows.push(typed),
+                None => rows.push(*typed),
             }
         }
     }
@@ -315,7 +315,7 @@ fn ask_fetch(terminal: &mut Terminal, config: &Config) -> Result<bool> {
 }
 
 enum Folder {
-    Typed(Row),
+    Typed(Box<Row>),
     /// The person pressed Enter on an empty field.
     Empty,
     /// The person pressed Esc.
@@ -333,12 +333,12 @@ fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Folder> {
             return Ok(Folder::Empty);
         }
         if let Some(path) = config::scan_folder(Path::new(typed), home) {
-            return Ok(Folder::Typed(Row {
+            return Ok(Folder::Typed(Box::new(Row {
                 path,
-                written: typed.to_owned(),
+                written: typed.into(),
                 repositories: None,
                 checked: true,
-            }));
+            })));
         }
         terminal.screen.show(&format!(
             "{} isn't a scan folder: start it with / or ~/\n",
@@ -377,8 +377,8 @@ fn scan_folder_rows(
         .scan_folders
         .iter()
         .zip(written)
-        .map(|(path, written)| Row {
-            path: path.clone(),
+        .map(|(scan_folder, written)| Row {
+            path: scan_folder.path.clone(),
             written,
             repositories: None,
             checked: true,
@@ -400,7 +400,7 @@ fn scan_folder_rows(
             Some(row) => row.repositories = Some(found.repositories),
             None if left_out.contains(&found.folder) => {}
             None => rows.push(Row {
-                written: tilde(&found.folder, home),
+                written: tilde(&found.folder, home).into(),
                 path: found.folder,
                 repositories: Some(found.repositories),
                 checked: false,
@@ -435,8 +435,8 @@ fn folder_lines(rows: &[Row], home: &Path) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// The `scan_folders` entries as the file writes them.
-fn written_scan_folders(document: &DocumentMut) -> Vec<String> {
+/// The `scan_folders` entries as the file writes them, without the comments and spaces around them.
+fn written_scan_folders(document: &DocumentMut) -> Vec<Value> {
     document
         .get("scan_folders")
         .and_then(Item::as_value)
@@ -444,13 +444,22 @@ fn written_scan_folders(document: &DocumentMut) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn written_scan_folders_in(scan_folders: &Value) -> Vec<String> {
+fn written_scan_folders_in(scan_folders: &Value) -> Vec<Value> {
     scan_folders
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|entry| entry.as_str().map(str::to_owned))
+        .map(|entry| {
+            let mut entry = entry.clone();
+            entry.decor_mut().clear();
+            entry
+        })
         .collect()
+}
+
+fn same_entries(a: &[Value], b: &[Value]) -> bool {
+    let texts = |entries: &[Value]| entries.iter().map(Value::to_string).collect::<Vec<_>>();
+    texts(a) == texts(b)
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -496,14 +505,14 @@ fn unattended_targets(config: &Config) -> Vec<(&str, bool)> {
 impl Answers {
     /// Sets each key whose answer differs from the config, and leaves every other line as it is.
     fn write_to(&self, document: &mut DocumentMut, config: &Config) {
-        let folders = Value::Array(Array::from_iter(&self.scan_folders));
+        let folders = Value::Array(Array::from_iter(self.scan_folders.iter().cloned()));
         match document
             .get_mut("scan_folders")
             .and_then(Item::as_value_mut)
         {
             None => document["scan_folders"] = Item::Value(folders),
             // shortcut: a changed list loses the comments inside it.
-            Some(old) if written_scan_folders_in(old) != self.scan_folders => {
+            Some(old) if !same_entries(&written_scan_folders_in(old), &self.scan_folders) => {
                 let decor = old.decor().clone();
                 *old = folders;
                 *old.decor_mut() = decor;
@@ -565,6 +574,7 @@ mod tests {
     const HOME: &str = "/Users/someone";
 
     /// `text` after setup writes `answers` to it, with the targets in the order setup asks.
+    /// Each scan folder is a TOML value, such as `"~/code"`.
     fn written(text: &str, scan_folders: &[&str], unattended: &[bool], fetch: bool) -> String {
         let home = Path::new(HOME);
         let dir = tempfile::tempdir().unwrap();
@@ -575,7 +585,7 @@ mod tests {
         let answers = Answers {
             scan_folders: scan_folders
                 .iter()
-                .map(|&folder| folder.to_owned())
+                .map(|folder| folder.parse().unwrap())
                 .collect(),
             schedule: Some(Schedule {
                 days: Days::Weekdays,
@@ -603,7 +613,7 @@ mod tests {
                     [targets.containers]\nunattended = false # on purpose\n";
 
         assert_eq!(
-            written(text, &["~/code", "/srv/work"], &ALL_ON, false),
+            written(text, &[r#""~/code""#, r#""/srv/work""#], &ALL_ON, false),
             text
         );
     }
@@ -613,8 +623,23 @@ mod tests {
         let text = "scan_folders = [\"~/code\", \"/srv/work\"] # folders\n";
 
         assert_eq!(
-            written(text, &["/srv/work", "~/new"], &ALL_ON, false),
+            written(text, &[r#""/srv/work""#, r#""~/new""#], &ALL_ON, false),
             "scan_folders = [\"/srv/work\", \"~/new\"] # folders\n"
+        );
+    }
+
+    #[test]
+    fn a_scan_folder_with_a_depth_keeps_it_when_the_list_changes() {
+        let text = "scan_folders = [{ path = \"~/worktrees\", depth = 2 }, \"/srv/work\"]\n";
+
+        assert_eq!(
+            written(
+                text,
+                &[r#"{ path = "~/worktrees", depth = 2 }"#, r#""~/new""#],
+                &ALL_ON,
+                false
+            ),
+            "scan_folders = [{ path = \"~/worktrees\", depth = 2 }, \"~/new\"]\n"
         );
     }
 

@@ -10,5 +10,5 @@ Skipped checks
     hint: run gh auth login, then run balai again
   scan folder not found: ~/code
     hint: fix scan_folders in ~/.config/balai/config.toml
-  scan folder has no repositories one level down: ~/work
-    hint: balai looks one folder below each scan folder
+  scan folder has no repositories 1 level down: ~/work
+    hint: set a depth if repositories sit deeper

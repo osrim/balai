@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::config::ScanFolder;
 use crate::detached;
 use crate::display::{self, count, join_and, plural};
 use crate::gh::{self, PullRequest, State, Unavailable};
@@ -80,7 +81,7 @@ pub enum SkippedCheck {
         worktrees: usize,
     },
     ScanFolderNotFound(PathBuf),
-    ScanFolderWithoutRepositories(PathBuf),
+    ScanFolderWithoutRepositories(ScanFolder),
     GitNotFound,
 }
 
@@ -551,7 +552,7 @@ impl fmt::Display for Plan {
 pub struct Listing<'a> {
     pub plan: &'a Plan,
     pub home: &'a Path,
-    pub scan_folders: &'a [PathBuf],
+    pub scan_folders: &'a [ScanFolder],
     /// The config file balai read, which a scan folder hint names.
     pub config: &'a Path,
     pub idle_days: u32,
@@ -833,10 +834,14 @@ impl SkippedCheck {
                     display::folder(scan_folder, home)
                 )
             }
-            Self::ScanFolderWithoutRepositories(scan_folder) => format!(
-                "scan folder has no repositories one level down: {}",
-                display::folder(scan_folder, home)
-            ),
+            Self::ScanFolderWithoutRepositories(scan_folder) => {
+                let depth = scan_folder.depth.get();
+                format!(
+                    "scan folder has no repositories {depth} {} down: {}",
+                    if depth == 1 { "level" } else { "levels" },
+                    display::folder(&scan_folder.path, home)
+                )
+            }
             Self::GitNotFound => "worktrees: can't find git".to_owned(),
         }
     }
@@ -863,9 +868,10 @@ impl SkippedCheck {
             Self::ScanFolderNotFound(_) => {
                 return format!("fix scan_folders in {}", display::folder(config, home));
             }
-            Self::ScanFolderWithoutRepositories(_) => {
-                "balai looks one folder below each scan folder"
+            Self::ScanFolderWithoutRepositories(scan_folder) if scan_folder.depth.get() == 1 => {
+                "set a depth if repositories sit deeper"
             }
+            Self::ScanFolderWithoutRepositories(_) => "raise its depth if repositories sit deeper",
             Self::GitNotFound => "add /usr/bin to PATH, then run balai again",
         };
         hint.to_owned()
@@ -1236,7 +1242,7 @@ impl Listing<'_> {
         let scan_folders: Vec<String> = self
             .scan_folders
             .iter()
-            .map(|scan_folder| display::folder(scan_folder, self.home))
+            .map(|scan_folder| display::folder(&scan_folder.path, self.home))
             .collect();
         if let Some(scope) = &self.plan.scope {
             let headline = format!(
@@ -1262,12 +1268,10 @@ impl Listing<'_> {
     /// Unlike a zero repository count, false when a broken checkout or a missing git hid one.
     fn found_no_repository(&self) -> bool {
         self.scan_folders.iter().all(|scan_folder| {
-            self.plan.skipped_checks.iter().any(|check| {
-                matches!(
-                    check,
-                    SkippedCheck::ScanFolderNotFound(skipped) | SkippedCheck::ScanFolderWithoutRepositories(skipped)
-                        if skipped == scan_folder
-                )
+            self.plan.skipped_checks.iter().any(|check| match check {
+                SkippedCheck::ScanFolderNotFound(skipped) => *skipped == scan_folder.path,
+                SkippedCheck::ScanFolderWithoutRepositories(skipped) => skipped == scan_folder,
+                _ => false,
             })
         })
     }
@@ -1336,7 +1340,9 @@ mod tests {
     use super::*;
     use crate::gh::State;
     use crate::screen::Styled;
-    use crate::test_support::{Fixture, STYLED, UNICODE_PLAIN, assert_snapshot, sgr_codes, strip};
+    use crate::test_support::{
+        Fixture, STYLED, UNICODE_PLAIN, assert_snapshot, scan_folder, sgr_codes, strip,
+    };
     use anyhow::Context;
 
     const HOME: &str = "/Users/dev";
@@ -1521,7 +1527,7 @@ correct access rights\nand the repository exists."
     }
 
     fn show(plan: &Plan, decision: Decision, dry_run: bool, verbose: bool) -> String {
-        let scan_folders = [PathBuf::from("/Users/dev/projects")];
+        let scan_folders = [scan_folder("/Users/dev/projects")];
         let listing = Listing {
             plan,
             home: Path::new(HOME),
@@ -1692,7 +1698,7 @@ correct access rights\nand the repository exists."
     fn the_not_listed_line_takes_the_plural_and_the_configured_days_and_wraps() {
         let mut plan = rich();
         plan.seen.active = 83;
-        let scan_folders = [PathBuf::from("/Users/dev/projects")];
+        let scan_folders = [scan_folder("/Users/dev/projects")];
         let listing = |width| {
             let listing = Listing {
                 plan: &plan,
@@ -1759,7 +1765,7 @@ correct access rights\nand the repository exists."
         plan.reviews.drain(..3);
         plan.skipped_checks = vec![
             SkippedCheck::ScanFolderNotFound(PathBuf::from("/Users/dev/code")),
-            SkippedCheck::ScanFolderWithoutRepositories(PathBuf::from("/Users/dev/work")),
+            SkippedCheck::ScanFolderWithoutRepositories(scan_folder("/Users/dev/work")),
             pull_requests(PullRequestSkip::Gh(Unavailable::LoginUnconfirmed), 2),
         ];
 
@@ -2679,8 +2685,8 @@ records in 1 repository and review 5.\n{VERBOSE_HINT}"
             ..Plan::default()
         };
         let scan_folders = [
-            PathBuf::from("/Users/dev/projects"),
-            PathBuf::from("/Volumes/work"),
+            scan_folder("/Users/dev/projects"),
+            scan_folder("/Volumes/work"),
         ];
         let listing = Listing {
             plan: &plan,
@@ -2702,7 +2708,7 @@ none idle for 1 day.\n"
         );
     }
 
-    fn empty_state(plan: &Plan, scan_folders: &[PathBuf]) -> String {
+    fn empty_state(plan: &Plan, scan_folders: &[ScanFolder]) -> String {
         let listing = Listing {
             plan,
             home: Path::new(HOME),
@@ -2719,12 +2725,12 @@ none idle for 1 day.\n"
     #[test]
     fn scan_folders_without_repositories_head_the_plan_with_no_repositories_found() {
         let scan_folders = [
-            PathBuf::from("/Users/dev/code"),
-            PathBuf::from("/Users/dev/empty"),
+            scan_folder("/Users/dev/code"),
+            scan_folder("/Users/dev/empty"),
         ];
         let plan = Plan {
             skipped_checks: vec![
-                SkippedCheck::ScanFolderNotFound(scan_folders[0].clone()),
+                SkippedCheck::ScanFolderNotFound(scan_folders[0].path.clone()),
                 SkippedCheck::ScanFolderWithoutRepositories(scan_folders[1].clone()),
             ],
             ..Plan::default()
@@ -2742,7 +2748,7 @@ none idle for 1 day.\n"
 
     #[test]
     fn zero_repositories_after_a_failure_keep_nothing_to_clean() {
-        let scan_folders = [PathBuf::from("/Users/dev/projects")];
+        let scan_folders = [scan_folder("/Users/dev/projects")];
         let broken = Plan {
             failures: vec![Failure {
                 step: Step::Repository(PathBuf::from("/Users/dev/projects/broken")),
@@ -2799,7 +2805,7 @@ none idle for 1 day.\n"
             }),
             ..Plan::default()
         };
-        let scan_folders = [PathBuf::from("/Users/dev/projects")];
+        let scan_folders = [scan_folder("/Users/dev/projects")];
         let listing = Listing {
             plan: &plan,
             home: Path::new(HOME),

@@ -1,0 +1,2 @@
+error: scan folder ~/worktrees in ~/.config/balai/config.toml has depth 0
+hint: set depth to 1 or more

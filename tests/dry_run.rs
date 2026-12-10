@@ -844,8 +844,8 @@ fn reports_an_empty_scan_folder_next_to_a_good_one_and_exits_0() {
     assert_eq!(
         skipped_checks(&listing),
         [
-            "  scan folder has no repositories one level down: ~/work",
-            "    hint: balai looks one folder below each scan folder",
+            "  scan folder has no repositories 1 level down: ~/work",
+            "    hint: set a depth if repositories sit deeper",
         ],
         "{listing}"
     );
@@ -868,8 +868,8 @@ fn a_scan_folder_without_repositories_says_so_in_the_headline_and_exits_0() {
          No repositories found.\n\
          \n\
          Skipped checks\n  \
-         scan folder has no repositories one level down: ~/empty\n    \
-         hint: balai looks one folder below each scan folder\n"
+         scan folder has no repositories 1 level down: ~/empty\n    \
+         hint: set a depth if repositories sit deeper\n"
     );
     assert_eq!(text(&output.stderr), "");
 }
@@ -889,6 +889,111 @@ fn does_not_report_a_scan_folder_that_holds_only_linked_worktrees() {
 
     line_for(&fixture, section(&listing, "Remove"), &worktree);
     assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
+}
+
+/// A repository at `relative` under the home folder, with an idle worktree `name` in `~/worktrees`.
+fn nested_repo_with_idle_worktree(fixture: &Fixture, relative: &str, name: &str) -> PathBuf {
+    let repo = fixture.root.join("home").join(relative);
+    init_repo(&repo);
+    idle_worktree_at(&repo, &fixture.worktrees().join(name), name)
+}
+
+#[test]
+fn finds_repositories_as_deep_as_the_scan_folder_depth() {
+    let fixture = Fixture::new();
+    let two = nested_repo_with_idle_worktree(&fixture, "deep/acme/app", "two");
+    let four = nested_repo_with_idle_worktree(&fixture, "ghq/github.com/acme/infra/api", "four");
+    fixture.write_config(
+        "scan_folders = [{ path = \"~/deep\", depth = 2 }, { path = \"~/ghq\", depth = 4 }]\n",
+    );
+
+    let listing = fixture.listing();
+
+    let remove = section(&listing, "Remove");
+    line_for(&fixture, remove, &two);
+    line_for(&fixture, remove, &four);
+    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
+}
+
+#[test]
+fn never_looks_inside_a_repository_it_found() {
+    let fixture = Fixture::new();
+    nested_repo_with_idle_worktree(&fixture, "deep/outer", "outer-feature");
+    let inner =
+        nested_repo_with_idle_worktree(&fixture, "deep/outer/vendor/inner", "inner-feature");
+    fixture.write_config("scan_folders = [{ path = \"~/deep\", depth = 3 }]\n");
+
+    let listing = fixture.listing();
+
+    assert!(!listing.contains(&fixture.shown(&inner)), "{listing}");
+}
+
+#[test]
+fn counts_a_repository_two_scan_folders_find_once() {
+    let fixture = Fixture::new();
+    let worktree = nested_repo_with_idle_worktree(&fixture, "deep/acme/app", "feature");
+    fixture.write_config(
+        "scan_folders = [{ path = \"~/deep\", depth = 2 }, \"~/deep/acme\", { path = \"~/deep\", depth = 3 }]\n",
+    );
+
+    let listing = fixture.listing();
+
+    assert_eq!(
+        listing.matches(&fixture.shown(&worktree)).count(),
+        1,
+        "{listing}"
+    );
+}
+
+#[test]
+fn repo_selects_a_repository_found_deep_under_a_scan_folder() {
+    let fixture = Fixture::new();
+    let worktree = nested_repo_with_idle_worktree(&fixture, "deep/acme/app", "feature");
+    let other = nested_repo_with_idle_worktree(&fixture, "deep/acme/infra", "other");
+    fixture.write_config("scan_folders = [{ path = \"~/deep\", depth = 2 }]\n");
+
+    let output = dry_run_with(&fixture, &["--repo", "app"]);
+
+    let listing = text(&output.stdout);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    assert!(!listing.contains(&fixture.shown(&other)), "{listing}");
+}
+
+#[test]
+fn reports_a_deep_scan_folder_without_repositories_at_any_level() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.root.join("home/deep/acme/not-a-repository"))
+        .expect("empty scan folder");
+    fixture.write_config("scan_folders = [{ path = \"~/deep\", depth = 2 }]\n");
+
+    let listing = fixture.listing();
+
+    assert_eq!(
+        skipped_checks(&listing),
+        [
+            "  scan folder has no repositories 2 levels down: ~/deep",
+            "    hint: raise its depth if repositories sit deeper",
+        ],
+        "{listing}"
+    );
+}
+
+#[test]
+fn reports_a_missing_deep_scan_folder_as_not_found() {
+    let fixture = Fixture::new();
+    fixture.write_config("scan_folders = [{ path = \"~/nowhere\", depth = 3 }]\n");
+
+    let listing = fixture.listing();
+
+    assert_eq!(
+        skipped_checks(&listing),
+        [
+            "  scan folder not found: ~/nowhere",
+            "    hint: fix scan_folders in ~/.config/balai/config.toml",
+        ],
+        "{listing}"
+    );
 }
 
 #[test]
@@ -2424,7 +2529,7 @@ fn a_repo_value_with_no_repository_found_points_to_where_balai_looks() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         text(&output.stderr),
-        "error: no repository matches webapp\nhint: balai looks one folder below each scan folder\n"
+        "error: no repository matches webapp\nhint: balai looks below each scan folder, up to its depth\n"
     );
 }
 

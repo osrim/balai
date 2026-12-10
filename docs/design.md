@@ -44,8 +44,8 @@ Built so far: the worktree, Worktrunk trash, git temporary files, path,
 command, and container targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`),
 `--repo` and `--unattended`, `unattended_fetch`, the unattended run's log,
 `balai setup` with the scan folders, the schedule, the unattended targets and
-the fetch, asked at the prompt, and the Homebrew tap. The other decisions on
-this page are settled and come later: scan folder depths, the reviews of
+the fetch, asked at the prompt, scan folder depths, and the Homebrew tap. The
+other decisions on this page are settled and come later: the reviews of
 worktrees outside every scan folder, the weekly check for suggested scan
 folders, the known tools, the log, the home screen, the plan view, the setup
 screen, the run record, and every other target.
@@ -135,9 +135,9 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
   [ADR 0002](adr/0002-config-in-xdg-config-home.md).
 - The config lists the scan folders, the folders balai looks in for
   repositories and worktrees, such as a projects folder or a tool's worktrees
-  folder. balai looks for git repositories one level below each scan folder.
-  Setup suggests scan folders by reading the configs of the developer tools it
-  knows and by finding repositories under your home folder. A run reads only
+  folder. balai looks for git repositories up to each scan folder's depth
+  below it. Setup suggests scan folders by reading the configs of the
+  developer tools it knows and by finding repositories under your home folder. A run reads only
   `config.toml`, apart from the weekly check (see [Runs](#runs)).
 - The `[discovery]` table controls the weekly check. `tools = false` stops it
   from reading the tools' configs, and `home = false` stops it from scanning
@@ -154,7 +154,14 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
 - A scan folder can set a depth for a tool that nests its worktrees, such as
   `{ path = "~/worktrees", depth = 2 }` for `<folder>/<repo>/<name>`. balai
   then looks up to that many levels below the scan folder, and never inside a
-  repository or worktree it found. The depth defaults to 1.
+  repository or worktree it found, or inside a `.git` folder. The depth is a
+  whole number of 1 or more and defaults to 1. `scan_folders` can mix plain
+  paths and tables. A depth of 0 or one that isn't a whole number, a table
+  with no `path`, or a table with any other key stops balai with an error
+  that names the scan folder and the config file, such as
+  `scan folder ~/worktrees in ~/.config/balai/config.toml has depth 0`, and
+  exits with code 1. A repository found from two scan folders, or at two
+  depths, counts once.
 - balai runs the git calls that act on a whole repository, such as the fetch,
   `git worktree list`, `git worktree prune`, and `git worktree remove`, from
   its main checkout, which it resolves through git's common directory.
@@ -491,8 +498,13 @@ inferred and needs a source before it's built.
   fetch, a failed dry run, or a call that didn't answer in time, then the
   removal's, so the scrollback explains every exit with 1.
 - balai reports each skipped check, such as the pull request check when `gh`
-  isn't installed. A repository whose `origin` isn't on GitHub has no pull
-  request check: its line in the Review section says so, with the host.
+  isn't installed. A missing scan folder reads
+  `scan folder not found: ~/code`, and one with no repositories reads
+  `scan folder has no repositories 2 levels down: ~/worktrees`. The hint is
+  `set a depth if repositories sit deeper` at depth 1, and
+  `raise its depth if repositories sit deeper` above it. A repository whose
+  `origin` isn't on GitHub has no pull request check: its line in the Review
+  section says so, with the host.
 - An unattended run writes its plan and its outcome to
   `~/Library/Logs/balai/balai.log`. It sends no macOS notification. Each run
   appends one block: a header with the time in UTC, `unattended run`, and
