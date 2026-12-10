@@ -109,3 +109,77 @@ jobs:
           esac
           gh release upload "$TAG" dist/balai-*.tar.gz dist/checksums.txt --clobber
           gh release edit "$TAG" --draft=false
+
+  formula:
+    needs: release
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      # The published checksums, since a run for a published release leaves its archives unchanged.
+      - name: Write the formula
+        run: |
+          gh release download "$TAG" --pattern checksums.txt --dir "$RUNNER_TEMP"
+          mkdir formula
+          scripts/brew-formula.sh "${TAG#v}" "$RUNNER_TEMP/checksums.txt" > formula/balai.rb
+          cat formula/balai.rb
+      # Install first: Homebrew trusts a tap formula that is installed by its full name, and audits only a trusted one.
+      - name: Check the formula
+        run: |
+          brew tap-new --no-git osrim/tap
+          cp formula/balai.rb "$(brew --repository osrim/tap)/Formula/"
+          brew style osrim/tap/balai
+          brew install osrim/tap/balai
+          brew audit --strict --online osrim/tap/balai
+          brew test osrim/tap/balai
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: formula
+          path: formula/balai.rb
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job that names the release environment, so the only one that can read the tap key.
+  tap:
+    needs: formula
+    if: ${{ !contains(inputs.tag || github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: formula
+      # shortcut: a run for an older stable tag moves the formula back to that version.
+      - name: Push the formula to the tap
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: |
+          key="$RUNNER_TEMP/tap-deploy-key"
+          (umask 077 && printf '%s\n' "$TAP_DEPLOY_KEY" > "$key")
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+          tap="$RUNNER_TEMP/tap"
+          git clone --depth 1 git@github.com:osrim/homebrew-tap.git "$tap"
+          cp formula/balai.rb "$tap/Formula/balai.rb"
+          cd "$tap"
+          git add Formula/balai.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has this formula, so this run pushes nothing."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "balai ${TAG#v}"
+          git push

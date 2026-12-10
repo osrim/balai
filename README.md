@@ -48,11 +48,8 @@ interactive mode asks you about it. Two common cases:
 
 ## Install
 
-balai requires macOS. Linux support is planned.
+balai requires macOS. Linux support is planned. You need:
 
-balai has no release yet, so you build it from source. You need:
-
-- Rust 1.89 or newer.
 - git 2.39 or newer.
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`) 2.57 or newer,
   logged in. Without it, balai can't see merged pull requests, and reports
@@ -60,7 +57,24 @@ balai has no release yet, so you build it from source. You need:
 - Optional: [mise](https://mise.jdx.dev) 2025.1.5 or newer, for the
   `mise-prune` target. With an older mise, its dry run fails.
 
-Clone the repository and install the binary:
+### Homebrew
+
+Install balai from the Homebrew tap `osrim/tap`:
+
+```sh
+brew install osrim/tap/balai
+```
+
+The tap gets balai with the first stable release, `0.1.0`. Until then, build
+it from source.
+
+The formula installs the completions for zsh, bash, and fish. To load
+Homebrew's completions in your shell, see
+[Homebrew Shell Completion](https://docs.brew.sh/Shell-Completion).
+
+### From source
+
+You need Rust 1.89 or newer. Clone the repository and install the binary:
 
 ```sh
 git clone https://github.com/osrim/balai
@@ -68,11 +82,11 @@ cd balai
 cargo install --locked --path .
 ```
 
-Cargo puts `balai` in `~/.cargo/bin`. balai will later ship as a single
-binary through the Homebrew tap `osrim/tap`.
+Cargo puts `balai` in `~/.cargo/bin`.
 
 ### Shell completions
 
+Homebrew installs the completions for you. After a source install,
 `balai completion <shell>` prints the completion script for zsh, bash, or
 fish. To load it in each new shell, set it up for yours:
 

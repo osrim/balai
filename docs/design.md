@@ -41,16 +41,17 @@ balai leaves these out:
 ## Product decisions
 
 Built so far: the worktree, Worktrunk trash, path, command, and container
-targets, and `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`)
-and `--repo`. The other decisions on this page are settled and come later:
-scan folder depths, the reviews of worktrees outside every scan folder, the
-weekly check for suggested scan folders, unattended runs, `balai setup`, the
-known tools, the schedule, the log, the home screen, the plan view, the run
-record, the Homebrew tap, and every other target.
+targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`)
+and `--repo`, and the Homebrew tap. The other decisions on this page are
+settled and come later: scan folder depths, the reviews of worktrees outside
+every scan folder, the weekly check for suggested scan folders, unattended
+runs, `balai setup`, the known tools, the schedule, the log, the home screen,
+the plan view, the run record, and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
 - **Platform:** macOS. Linux support comes later.
-- **Distribution:** Homebrew, through the tap `osrim/tap`.
+- **Distribution:** Homebrew, through the tap `osrim/tap`. See
+  [Releasing](releasing.md).
 - **Portability:** balai works on any developer's setup. It hardcodes no
   paths and no tools to one machine, and skips a tool that isn't installed.
 - **SwiftBar:** a SwiftBar plugin comes later, on top of the CLI. It isn't
