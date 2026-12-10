@@ -84,6 +84,10 @@ A run with a person present, which asks about each review.
 A run with no person present, which never asks and keeps every review.
 _Avoid_: background run, cron run
 
+**Dry run**:
+A run that builds the plan, prints it, and removes nothing.
+_Avoid_: preview, simulation
+
 **Run record**:
 What the last run removed and left behind: when it ran, the space it freed,
 its failed steps and skipped checks, its held candidates, or the error that
