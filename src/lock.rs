@@ -32,7 +32,26 @@ pub fn acquire(home: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::assert_error_screen;
+    use crate::test_support::{assert_error_screen, plain_report};
+
+    #[test]
+    fn a_home_with_an_escape_sequence_is_escaped_in_the_lock_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home\x1b[2J");
+        fs::create_dir_all(home.join("Library/Caches")).unwrap();
+        fs::write(home.join("Library/Caches/balai"), "").unwrap();
+
+        let shown = plain_report(&acquire(&home).unwrap_err());
+
+        assert!(
+            shown.starts_with(&format!(
+                "error: can't create {}/home\\u{{1b}}[2J/Library/Caches/balai\n",
+                dir.path().display()
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains('\x1b'), "{shown:?}");
+    }
 
     #[test]
     fn a_second_run_stops_while_the_first_holds_the_lock() {

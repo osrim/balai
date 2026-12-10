@@ -734,7 +734,8 @@ impl Render for Failed<'_> {
         let mark = decision.glyph(style::FAIL_MARK);
         writeln!(f, "{heading}Failed{heading:#}")?;
         for unanswered in self.unanswered {
-            write!(f, "  {fail}{mark}{fail:#} {unanswered}")?;
+            let shown = display::escaped_lines(&unanswered.to_string());
+            write!(f, "  {fail}{mark}{fail:#} {shown}")?;
             write_hint(
                 f,
                 decision,
@@ -743,7 +744,7 @@ impl Render for Failed<'_> {
         }
         for failure in self.failures {
             let (message, output) = failure.message();
-            let mut message = display::lines(&message);
+            let mut message = display::lines(&message).map(display::escaped);
             let first = message.next().unwrap_or_default();
             writeln!(
                 f,
@@ -754,11 +755,11 @@ impl Render for Failed<'_> {
                 Step::Worktree(identity) => Some(display::folder(&identity.path, self.home)),
                 Step::Root(_) | Step::Repository(_) | Step::Fetch(_) | Step::Path(_) => None,
             };
-            for line in message.map(str::to_owned).chain(folder).chain(
+            for line in message.chain(folder).chain(
                 output
                     .into_iter()
                     .flat_map(display::lines)
-                    .map(str::to_owned),
+                    .map(display::escaped),
             ) {
                 writeln!(f, "    {line}")?;
             }
@@ -878,8 +879,7 @@ impl Failure {
 
 impl Failed<'_> {
     fn subject(&self, step: &Step) -> String {
-        let repository =
-            |repo| display::escaped(&display::repository(repo, self.repositories, self.home));
+        let repository = |repo| display::repository(repo, self.repositories, self.home);
         match step {
             Step::Root(path) | Step::Path(path) => display::folder(path, self.home),
             Step::Repository(repo) | Step::Fetch(repo) => repository(repo),
@@ -916,16 +916,12 @@ impl Listing<'_> {
         scope
             .selected
             .iter()
-            .map(|repo| display::escaped(&display::repository(repo, &shown, self.home)))
+            .map(|repo| display::repository(repo, &shown, self.home))
             .collect()
     }
 
     fn repository(&self, repo: &Path) -> String {
-        display::escaped(&display::repository(
-            repo,
-            &self.plan.repositories(),
-            self.home,
-        ))
+        display::repository(repo, &self.plan.repositories(), self.home)
     }
 
     fn write_title(
@@ -1078,7 +1074,7 @@ impl Listing<'_> {
             repository: self.repository(&identity.repo),
             branch: display::escaped(display::branch(identity.lossy_branch().as_deref())),
             size,
-            detail,
+            detail: display::escaped(&detail),
             folder: display::folder(&identity.path, self.home),
         }
     }
@@ -2003,6 +1999,64 @@ hint: check the URL of origin and your network, then run balai again\n"
             )),
             error,
         }
+    }
+
+    #[test]
+    fn control_characters_in_a_failure_s_message_and_in_git_s_lines_are_escaped() {
+        let error = anyhow::Error::new(git::Failed {
+            stderr: "fatal: '/Users/dev/remotes/a\x1b[2J.git' does not exist\n\x1b[2Jsecond"
+                .to_owned(),
+        })
+        .context("can't remove /Users/dev/b\x1b[2J");
+
+        let shown = failed(&[worktree_failure(error)], &[], Decision::PLAIN);
+
+        assert_eq!(
+            shown,
+            "Failed\n  x infra chore/bump-terraform-1.9: can't remove /Users/dev/b\\u{1b}[2J\n    \
+~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n    \
+fatal: '/Users/dev/remotes/a\\u{1b}[2J.git' does not exist\n    \\u{1b}[2Jsecond\n"
+        );
+    }
+
+    #[test]
+    fn control_characters_in_a_skipped_worktree_s_reason_are_escaped() {
+        let plan = Plan {
+            skipped: vec![Skipped {
+                identity: identity("balai", Some("feature"), "/Users/dev/worktrees/feature"),
+                reason: "locked (\x1b[2J)".to_owned(),
+            }],
+            ..Plan::default()
+        };
+
+        let shown = verbose(&plan);
+
+        assert!(shown.contains("feature  locked (\\u{1b}[2J)\n"), "{shown}");
+        assert!(!shown.contains('\x1b'), "{shown:?}");
+    }
+
+    #[test]
+    fn control_characters_in_an_unanswered_host_and_its_repositories_are_escaped() {
+        let plan = Plan {
+            unanswered: vec![Unanswered {
+                call: Call::PullRequestLookup,
+                host: "git\x1b[2J.example.com".to_owned(),
+                deadline: Duration::from_secs(30),
+                repositories: vec![PathBuf::from("/Users/dev/projects/in\x1b[2Jfra")],
+            }],
+            ..Plan::default()
+        };
+
+        let shown = listing(&plan, Decision::PLAIN);
+
+        assert!(
+            shown.contains(
+                "x pull request lookup: gh got no answer from git\\u{1b}[2J.example.com within 30 s\n    \
+1 repository not looked up: in\\u{1b}[2Jfra\n"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains('\x1b'), "{shown:?}");
     }
 
     #[test]

@@ -288,6 +288,29 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_root_with_an_escape_sequence_is_escaped_in_the_error() {
+        let (home, path) = config_in_home(Some("roots = [\"projects\\u001b[2J\"]\n"));
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_eq!(
+            plain_report(&error),
+            "error: a root in ~/.config/balai/config.toml is not absolute: projects\\u{1b}[2J\n\
+             hint: start it with / or ~/\n"
+        );
+    }
+
+    #[test]
+    fn a_syntax_error_on_a_line_with_an_escape_sequence_shows_it_escaped() {
+        let (home, path) = config_in_home(Some("roots = [\"~/projects\x1b[2J\"\n"));
+
+        let shown = plain_report(&read(&path, home.path()).unwrap_err());
+
+        assert!(shown.contains("~/projects\\u{1b}[2J"), "{shown}");
+        assert!(!shown.contains('\x1b'), "{shown:?}");
+    }
+
+    #[test]
     fn read_defaults_idle_days_to_three() {
         let (_dir, path) = write_config(r#"roots = ["/srv/code"]"#);
 

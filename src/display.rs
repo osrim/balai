@@ -119,6 +119,11 @@ pub fn escaped(name: &str) -> String {
         .collect()
 }
 
+/// `escaped`, line by line, so text keeps its line breaks.
+pub fn escaped_lines(text: &str) -> String {
+    text.split('\n').map(escaped).collect::<Vec<_>>().join("\n")
+}
+
 pub fn branch(name: Option<&str>) -> &str {
     name.unwrap_or("(detached HEAD)")
 }
@@ -142,7 +147,7 @@ pub fn repository(repo: &Path, repositories: &[&Path], home: &Path) -> String {
     if shared {
         folder(repo, home)
     } else {
-        name.to_string_lossy().into_owned()
+        escaped(&name.to_string_lossy())
     }
 }
 
@@ -278,6 +283,16 @@ mod tests {
         let infra = Path::new("/Users/dev/projects/infra");
 
         assert_eq!(repository(balai, &[balai, infra], Path::new(HOME)), "balai");
+    }
+
+    #[test]
+    fn escapes_control_characters_in_a_repository_s_folder_name() {
+        let repo = Path::new("/Users/dev/projects/ba\u{1b}[2Jlai");
+
+        assert_eq!(
+            repository(repo, &[repo], Path::new(HOME)),
+            "ba\\u{1b}[2Jlai"
+        );
     }
 
     #[test]

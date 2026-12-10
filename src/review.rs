@@ -577,7 +577,7 @@ fn last_commit(worktree: &Path, tip: &str) -> Result<String> {
     let (date, subject) = output
         .split_once('\0')
         .context("unexpected output from git log")?;
-    Ok(format!("{subject} ({date})"))
+    Ok(format!("{} ({date})", display::escaped(subject)))
 }
 
 #[cfg(test)]
@@ -1094,6 +1094,24 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             date.trim()
         );
         assert_eq!(script.shown, expected);
+    }
+
+    #[test]
+    fn control_characters_in_the_last_commit_s_subject_are_escaped() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        commit(&worktree, "clear.txt", "clear\x1b[2J the screen");
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        assert!(
+            script.shown.contains("clear\\u{1b}[2J the screen ("),
+            "{}",
+            script.shown
+        );
+        assert!(!script.shown.contains('\x1b'), "{:?}", script.shown);
     }
 
     #[test]
