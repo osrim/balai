@@ -234,7 +234,7 @@ inferred and needs a source before it's built.
   or Colima) and Podman when `podman info` answers, which on macOS needs a
   running machine. In each, it removes stopped containers, unused images and
   unused networks created more than 7 days before the plan, and never pods,
-  volumes or Docker's build cache. Each runtime runs `container prune`,
+  volumes or build cache. Each runtime runs `container prune`,
   `image prune --all` and `network prune`, each with `--filter until=` the
   plan's cutoff. The plan lists the candidates from each runtime's list
   commands, filtered the same way. Podman's prunes don't report the space they
