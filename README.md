@@ -150,6 +150,13 @@ for a tool's folder starts on the deeper depth. Then setup asks whether to turn 
 run unattended and whether unattended runs fetch. It writes the
 [config](#config), and the LaunchAgent when the schedule is on.
 
+`balai` with no command opens the home screen at the top of your terminal. It
+starts Clean (`balai clean`) or Dry run (`balai clean --dry-run`): pick one
+with the arrow keys and Enter, or with its number. `q`, Esc or Ctrl-C quits
+and leaves the screen above the prompt. balai exits when the run ends, with
+the run's exit code. The home screen needs a terminal; `balai --help` lists
+the commands.
+
 1. See the plan. A dry run (`--dry-run`, or `-n`) removes nothing and asks
    nothing:
 

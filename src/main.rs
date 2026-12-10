@@ -8,8 +8,10 @@ mod fetch;
 mod gh;
 mod git;
 mod glob;
+mod home;
 mod home_scan;
 mod identity;
+mod keys;
 mod landed;
 mod lock;
 mod plan;
@@ -76,9 +78,10 @@ fn main() -> ExitCode {
     let mut screen = Screen::new(&env);
     let (stdout, stderr) = screen.decisions();
     let ran = match cli::parse(stdout, stderr).command {
-        Command::Clean(args) => clean(&args, &env, &mut screen),
-        Command::Setup => setup::run(&env, &mut screen),
-        Command::Completion { shell } => print_completion(shell),
+        None => home::run(&env, &mut screen),
+        Some(Command::Clean(args)) => clean(&args, &env, &mut screen),
+        Some(Command::Setup) => setup::run(&env, &mut screen),
+        Some(Command::Completion { shell }) => print_completion(shell),
     };
     let exit_code = ran.unwrap_or_else(|error| {
         let _ = screen.show_fatal(&Report(&error));
@@ -215,6 +218,13 @@ const CLEAN: Interactive = Interactive {
     why: "asks before it removes anything",
     no_terminal_hint: "run balai clean --dry-run to see the plan; no flag removes without asking",
     dumb_terminal_hint: "run balai clean --dry-run to see the plan",
+};
+
+const HOME: Interactive = Interactive {
+    command: "balai",
+    why: "opens the home screen",
+    no_terminal_hint: "run balai --help to see the commands",
+    dumb_terminal_hint: CLEAN.dumb_terminal_hint,
 };
 
 const SETUP: Interactive = Interactive {

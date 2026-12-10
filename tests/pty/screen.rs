@@ -87,6 +87,14 @@ impl Screen {
             ('B', _) => self.move_to((self.row + count).min(self.rows - 1), self.column),
             ('C', _) => self.move_to(self.row, (self.column + count).min(self.columns - 1)),
             ('D', _) => self.move_to(self.row, self.column.saturating_sub(count)),
+            ('H', _) => {
+                let mut position = parameters
+                    .split(';')
+                    .map(|number| number.parse::<usize>().unwrap_or(1).max(1) - 1);
+                let row = position.next().unwrap_or(0).min(self.rows - 1);
+                let column = position.next().unwrap_or(0).min(self.columns - 1);
+                self.move_to(row, column);
+            }
             ('K', "" | "0") => self.grid[self.row][self.column..].fill(' '),
             ('K', "2") => self.grid[self.row].fill(' '),
             ('J', "" | "0") => {
@@ -194,4 +202,13 @@ fn hiding_and_showing_the_cursor_is_tracked() {
 #[should_panic(expected = "unknown escape")]
 fn an_unknown_sequence_panics() {
     Screen::new(10, 2).feed("\x1b[5S");
+}
+
+#[test]
+fn cursor_position_moves_to_the_row_and_column_with_the_top_left_by_default() {
+    let mut screen = Screen::new(10, 3);
+
+    screen.feed("one\r\ntwo\r\nsix\x1b[2;2HW\x1b[HT");
+
+    assert_eq!(screen.lines(), ["Tne", "tWo", "six"]);
 }
