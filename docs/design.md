@@ -123,11 +123,25 @@ attached, so an unattended run never waits for input.
   never checks that the app is installed. It honors the tools' environment
   variables, such as `T3CODE_HOME`, `CODEX_HOME`, and `GHQ_ROOT`.
 - To find a folder, balai asks the tool's own CLI when it prints the folder,
-  such as `ghq root --all`. Otherwise it reads the tool's config with programs
+  such as `ghq root --all`. Otherwise, or when the CLI exits with an error or
+  doesn't answer within 2 seconds, it reads the tool's config with programs
   macOS ships: `plutil -extract` for JSON, with or without comments, `sqlite3`
   with `immutable=1` for SQLite, and `git config` for git config. It reads
   TOML with the `toml` crate. A folder the config names replaces the default,
   and a tool's previous worktrees folders count while they exist.
+- A missing config file or key gives the tool's default folder. A read fails
+  when the config can't be read or parsed, or when its value has the wrong
+  type, such as a number. balai then suggests the default folder, and the
+  plan reports the failure as a skipped check that names the tool and the
+  file, such as "Couldn't read T3 Code's settings
+  (`~/.t3/userdata/settings.json`): `worktreesDirectory` isn't a path." Setup
+  shows the same line beside its suggestions. A failed read doesn't change the
+  exit code, and the weekly check still counts as done.
+- A value relative to each repository, such as Orca's `workspaceDir =
+  ".orca/worktrees"`, places worktrees the way that doesn't qualify, so balai
+  suggests nothing for that folder and says nothing. Any other value that
+  doesn't start with `/` or `~/` is a failed read. A folder that doesn't exist
+  gives no suggestion and no message.
 - balai never suggests the home folder itself as a tool's folder, such as
   VS Code's `git.defaultCloneDirectory = "~"`. The scan of the home folder
   covers it.
@@ -143,13 +157,16 @@ inferred and needs a source before it's built.
 | Orca | Worktrees | `workspaceDir`, `workspaceDirHistory` in `profile-state.db` | `~/orca/workspaces` | 2 with `nestWorkspaces`, else 1 |
 | Orca | Repositories | Default only | `~/orca/projects` | 1 |
 | `ghq` | Repositories | `ghq root --all`, else `git config --get-all ghq.root` | `~/ghq` | 3 |
-| `gwq` | Worktrees | `gwq config get worktree.basedir`, else `~/.config/gwq/config.toml` | `~/worktrees` | 4, _to verify_ |
+| `gwq` | Worktrees | `gwq config get worktree.basedir`, else `~/.config/gwq/config.toml` | `~/worktrees` | 4 with the default `naming.template` |
 | VS Code | Repositories | `git.defaultCloneDirectory` in its user `settings.json` | None | 1 |
+| Kiro | Repositories | `git.defaultCloneDirectory` in `~/Library/Application Support/Kiro/User/settings.json` | None | 1 |
 | Conductor | Worktrees | Default only | `~/conductor/workspaces` | 2 |
-| Codex app | Worktrees | Default only | `$CODEX_HOME/worktrees` | 2, _to verify_ |
+| Codex app and CLI | Worktrees | `git-worktree-root` under `[desktop]` in `$CODEX_HOME/config.toml` | `$CODEX_HOME/worktrees` | 2 |
 | Claude Squad | Worktrees | Default only | `~/.claude-squad/worktrees` | 1 |
 | Windsurf | Worktrees | Default only | `~/.windsurf/worktrees` | 2 |
 | Cursor | Worktrees | Default only | `~/.cursor/worktrees` | 2, _to verify_ |
+| Herdr | Worktrees | `directory` under `[worktrees]` in `~/.config/herdr/config.toml`, or the file `HERDR_CONFIG_PATH` names | `~/.herdr/worktrees` | 2 |
+| RepoBar | Repositories | `localProjects.rootPath` from `repobar settings show --json`, else its user defaults, `com.steipete.repobar` | None | 1 |
 | GitHub Desktop | Repositories | Default only, its setting is in LevelDB | `~/Documents/GitHub` | 1 |
 | JetBrains IDEs | Repositories | Default only, their settings are in XML per product and version | `~/IdeaProjects` and the other `~/<Product>Projects` | 1 |
 
