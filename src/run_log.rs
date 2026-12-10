@@ -75,7 +75,7 @@ impl RunLog {
     }
 }
 
-fn path(home: &Path) -> PathBuf {
+pub fn path(home: &Path) -> PathBuf {
     home.join("Library/Logs/balai/balai.log")
 }
 

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::iter;
 
 use console::Key;
@@ -237,26 +238,45 @@ impl Field for Typed {
     }
 }
 
-/// A list of choices with a highlight, which a letter or an arrow moves and Enter chooses.
-pub struct List<'a> {
-    choices: &'a [Choice],
-    highlight: usize,
+/// A choice in a list, which a letter moves to.
+pub trait Lettered: fmt::Display + Copy {
+    /// Lowercase, as a split arrow key arrives as `[` and `A` to `D`.
+    fn letter(&self) -> char;
 }
 
-impl<'a> List<'a> {
+/// A list of choices with a highlight, which a letter or an arrow moves and Enter chooses.
+pub struct List<'a, C> {
+    choices: &'a [C],
+    highlight: usize,
+    /// The choice the list starts on, which Esc chooses.
+    start: usize,
+    keys: &'static str,
+}
+
+impl<'a> List<'a, Choice> {
+    /// A review's list, which starts on Keep it.
     pub fn new(choices: &'a [Choice]) -> Self {
         let keep = choices.iter().position(|choice| *choice == Choice::Keep);
+        Self::starting_on(choices, keep.unwrap_or_default(), LIST_KEYS)
+    }
+}
+
+impl<'a, C: Lettered> List<'a, C> {
+    /// A list that starts on the choice at `start`, with `keys` as its hint line.
+    pub fn starting_on(choices: &'a [C], start: usize, keys: &'static str) -> Self {
         Self {
             choices,
-            highlight: keep.unwrap_or_default(),
+            highlight: start,
+            start,
+            keys,
         }
     }
 }
 
-impl Field for List<'_> {
-    type Answer = Choice;
+impl<C: Lettered> Field for List<'_, C> {
+    type Answer = C;
 
-    fn press(&mut self, key: &Key) -> Pressed<Choice> {
+    fn press(&mut self, key: &Key) -> Pressed<C> {
         match key {
             Key::ArrowUp => self.highlight = self.highlight.saturating_sub(1),
             Key::ArrowDown => self.highlight = (self.highlight + 1).min(self.choices.len() - 1),
@@ -266,7 +286,7 @@ impl Field for List<'_> {
                 }
             }
             Key::Enter => return Pressed::Answered(self.choices[self.highlight]),
-            Key::Escape => return Pressed::Answered(Choice::Keep),
+            Key::Escape => return Pressed::Answered(self.choices[self.start]),
             Key::CtrlC => return Pressed::Stopped,
             _ => {}
         }
@@ -284,7 +304,7 @@ impl Field for List<'_> {
                 format!("  {row}")
             }
         });
-        let keys = display::wrap(LIST_KEYS, width)
+        let keys = display::wrap(self.keys, width)
             .into_iter()
             .map(|line| format!("{muted}{line}{muted:#}"));
         display::wrap_units(asked(question), width, 2)
@@ -294,7 +314,7 @@ impl Field for List<'_> {
             .collect()
     }
 
-    fn label(choice: &Choice) -> String {
+    fn label(choice: &C) -> String {
         choice.to_string()
     }
 }
@@ -494,6 +514,21 @@ mod tests {
         assert_eq!(bottom.press(&Key::Enter), Pressed::Answered(Choice::Delete));
         assert_eq!(
             back.press(&Key::Enter),
+            Pressed::Answered(Choice::OpenFolder)
+        );
+    }
+
+    #[test]
+    fn a_list_starts_on_its_given_choice_and_escape_chooses_it_wherever_the_highlight_is() {
+        let start_on_open = || List::starting_on(&KEEP_OPEN_DELETE, 1, LIST_KEYS);
+        let mut moved = after(start_on_open(), &[Key::Char('d')]);
+
+        assert_eq!(
+            start_on_open().press(&Key::Enter),
+            Pressed::Answered(Choice::OpenFolder)
+        );
+        assert_eq!(
+            moved.press(&Key::Escape),
             Pressed::Answered(Choice::OpenFolder)
         );
     }
