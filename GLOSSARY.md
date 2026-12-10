@@ -16,8 +16,13 @@ One item a target found that balai may remove, such as one worktree.
 _Avoid_: item, entry
 
 **Review**:
-A candidate that balai removes only after a person decides.
+A worktree that balai removes only after a person decides about it alone.
 _Avoid_: prompt, question
+
+**Held candidate**:
+A candidate a run left for a person: a review it kept, a candidate you
+answered no to, or a candidate of a target that doesn't run unattended.
+_Avoid_: waiting, pending
 
 **Path target**:
 A target that removes paths matching a pattern once they are older than a set
@@ -59,6 +64,12 @@ A run with a person present, which asks about each review.
 **Unattended run**:
 A run with no person present, which never asks and keeps every review.
 _Avoid_: background run, cron run
+
+**Run record**:
+What the last run removed and left behind: when it ran, the space it freed,
+its failed steps and skipped checks, its held candidates, or the error that
+stopped it.
+_Avoid_: state, status, history
 
 ### Interface
 
