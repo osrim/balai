@@ -342,7 +342,9 @@ inferred and needs a source before it's built.
   in `~/Library/Application Support/balai/weekly-check.toml`, apart from the
   run record. It writes the date when the check finishes: every question is
   answered, or there is none to ask. After Ctrl-C at a question, the next
-  interactive run checks again.
+  interactive run checks again. Setup writes the date too when it saves, so
+  the next run doesn't ask again about the folders setup listed. Leaving
+  setup writes nothing.
 - A folder is a suggested root unless `never_suggest` leaves it out or it
   holds only repositories that balai already finds through the roots. So a
   root too shallow for a tool's folder comes back, for its depth. For each
@@ -398,9 +400,14 @@ inferred and needs a source before it's built.
   lists a folder inside another suggested root too, because a repository two
   roots find counts once. Each suggested root shows the weekly check's four
   columns: the folder, the change, the sources and the number of
-  repositories. A root too shallow for a tool's folder, such as
-  `~/worktrees  depth 1 → 2  T3 Code  2 repos`, starts picked. Keeping it
-  picked writes the depth. Setup never lowers a depth.
+  repositories. A new folder starts unpicked, on a first run too. A folder you
+  leave unpicked counts as No: setup writes nothing for it, and the next
+  weekly check can suggest it again. Setup has no Never ask again. A root in
+  the config starts picked, and unpicking it removes it from `roots` with its
+  depth. A root too shallow for a tool's folder, such as
+  `~/worktrees  depth 1 → 2  T3 Code  2 repos`, starts on the new depth, and
+  you can keep its depth instead, which counts as No, or remove it. Setup
+  never lowers a depth.
 - An interactive run lists the landed worktrees and asks once to remove all of
   them. Then it asks about each review.
 - After the worktree questions, an interactive run asks once for each other
@@ -687,10 +694,16 @@ its prompt on the normal screen.
 
 - Roots lists the suggested roots and the roots in the config, each with a
   `[x]` or `[ ]` box and the weekly check's four columns, then
-  `+   Type another folder...`. A root in the config starts checked. That last
-  row opens a field in the footer, `? Folder to look in: ~/`. Enter adds the
-  folder, checked, when it follows the rules for roots. Otherwise the footer
-  shows the label in red with a hint, and the field stays open.
+  `+   Type another folder...`. A root in the config starts checked, and a
+  suggested folder unchecked (see [Runs](#runs)). On an unchecked suggested
+  folder, the line about the row ends with
+  `Unchecked, the weekly check asks again.` A root too shallow for a tool's
+  folder is one row, and Space cycles its box through `[x]` (new depth),
+  `[~]` (keep its depth) and `[ ]` (remove the root). The line about the row
+  names the state. The last row opens a field in the footer,
+  `? Folder to look in: ~/`. Enter adds the folder, checked, when it follows
+  the rules for roots. Otherwise the footer shows the label in red with a
+  hint, and the field stays open.
 - Schedule asks `? Run balai clean --unattended on a schedule?` with
   `o  Off`, `w  Weekdays at 12:00`, `e  Every day at 12:00` and
   `t  Change the time...`, and starts on the current schedule, or on Off.
