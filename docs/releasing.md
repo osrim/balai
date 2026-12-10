@@ -1,8 +1,9 @@
 # Releasing
 
 For maintainers. A release is a commit `chore: release vX.Y.Z` on `main`, a
-`vX.Y.Z` tag, the version's entry in [`CHANGELOG.md`](../CHANGELOG.md), and a
-GitHub release with the binaries.
+`vX.Y.Z` tag, the version's entry in [`CHANGELOG.md`](../CHANGELOG.md), a
+GitHub release with the binaries, and, for a stable version, the `balai`
+formula in the Homebrew tap [`osrim/tap`](https://github.com/osrim/homebrew-tap).
 
 ## Version scheme
 
@@ -90,6 +91,17 @@ build. It runs these steps:
 5. The release job writes `checksums.txt`, creates the GitHub release as a
    draft, uploads the archives and the checksums, and publishes it. A tag
    that contains `-`, such as `v0.1.0-alpha.1`, becomes a prerelease.
+6. The formula job writes the `balai` formula with `scripts/brew-formula.sh`,
+   from the published `checksums.txt`. The formula downloads the archive for
+   the Mac's architecture, installs the shell completions from
+   `balai completion`, and tests `balai --version`. The job puts the formula
+   in a local tap, then runs `brew style`, `brew install`, `brew audit`, and
+   `brew test` on it. It runs for every tag, so an alpha rehearses the
+   formula.
+7. For a stable tag, the tap job pushes the formula to `osrim/homebrew-tap`
+   as `github-actions[bot]`. It runs last, because the archives must be
+   public before the formula points at them. When the tap already has the
+   same formula, it pushes nothing. A prerelease tag skips this job.
 
 ## Supported platforms
 
@@ -137,6 +149,47 @@ EOF
 The [repository settings checklist](repository-settings.md) lists the rest
 of the repository's settings.
 
+## Homebrew tap setup
+
+This setup is a one-time step, and osrim/balai has it:
+
+- **Deploy key:** a write deploy key titled `balai release` on
+  osrim/homebrew-tap. Only balai uses it.
+- **Environment `release`:** on osrim/balai, it allows only `v*` tags to
+  deploy.
+- **Secret `TAP_DEPLOY_KEY`:** the private half of the deploy key, as a
+  secret of the `release` environment, not of the repository. The tap job is
+  the only job that names the environment, so no other job can read the key.
+
+To set it up again, run these commands with the admin role on both
+repositories. The private key goes from a temporary file into the secret,
+and is never printed:
+
+```sh
+dir=$(mktemp -d)
+ssh-keygen -q -t ed25519 -N '' -C 'balai release' -f "$dir/key"
+gh repo deploy-key add "$dir/key.pub" --repo osrim/homebrew-tap \
+  --title 'balai release' --allow-write
+
+gh api -X PUT repos/osrim/balai/environments/release --input - <<'EOF'
+{
+  "deployment_branch_policy": {
+    "protected_branches": false,
+    "custom_branch_policies": true
+  }
+}
+EOF
+gh api -X POST repos/osrim/balai/environments/release/deployment-branch-policies \
+  -f name='v*' -f type=tag
+
+gh secret set TAP_DEPLOY_KEY --env release --repo osrim/balai < "$dir/key"
+rm -rf "$dir"
+```
+
+GitHub removes a deploy key that `gh` added when you revoke the `gh` token
+that added it, and the tap job then fails to clone the tap. To replace only
+the key, run the commands without the two `gh api` commands.
+
 ## When a release fails
 
 Find the failed run with `gh run list --workflow release.yml`, and read its
@@ -144,11 +197,16 @@ log with `gh run view <run-id> --log-failed`. What to do depends on the cause:
 
 - **A runner or network failure:** run the failed jobs again with
   `gh run rerun <run-id> --failed`. To start a new run for the tag, run
-  `gh workflow run release.yml -f tag=vX.Y.Z`. Build archives expire after a
-  day, so a later `--failed` re-run stops at the checksums for want of the
-  other archive: start a new run instead. While the release is a draft,
-  a new run replaces its assets. Once the release is published, a new run
-  leaves it unchanged and goes on with the steps after it.
+  `gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`. The `release`
+  environment allows only `v*` tags, so a run started from a branch fails at
+  the tap job. Build archives expire after a day, so a later `--failed` re-run
+  stops at the checksums for want of the other archive: start a new run
+  instead. While the release is a draft, a new run replaces its assets. Once
+  the release is published, a new run leaves it unchanged and goes on with the
+  formula and the tap.
+- **The formula check failed:** the GitHub release is published, and the tap
+  is unchanged. Fix the formula script on `main`, then release the next
+  version.
 - **A check failed:** the version check, `mise run ci`, or a smoke test. The
   workflow published nothing, and the tag can't move. Fix the cause on `main`,
   then release the next version, such as `0.1.1` or `0.1.0-alpha.2`.
