@@ -45,8 +45,8 @@ targets, and `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) an
 decisions on this page are settled and come later: root depths, the reviews
 of worktrees outside every root, the weekly check for suggested roots,
 unattended runs,
-`balai setup`, the known tools, the schedule, the log, the Homebrew tap,
-and every other target.
+`balai setup`, the known tools, the schedule, the log, the home screen, the
+plan view, the run record, the Homebrew tap, and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
 - **Platform:** macOS. Linux support comes later.
@@ -58,6 +58,11 @@ and every other target.
 
 ### Commands
 
+- `balai` with no command opens the home screen, which starts Clean, Dry run
+  or Setup (see [Screens](#screens)), or setup on a first run (see below).
+  Top-level help adds "Run balai with no command to open the home screen."
+  `--help` and `--version` print plain text and need no terminal. A flag with
+  no command, such as `balai --dry-run`, is a usage error.
 - `balai clean` starts an interactive run.
 - `balai clean --dry-run` (or `-n`) prints the plan and removes nothing.
 - `balai clean --verbose` (or `-v`) lists every worktree in the plan with its
@@ -86,8 +91,16 @@ and every other target.
 A flag that removes more or skips a question never gets a short form, so a
 mistyped letter can't widen a run. Examples, hints and docs spell flags in full.
 
-A flag sets the mode. balai never guesses it from whether a terminal is
-attached, so an unattended run never waits for input.
+The command and its flags set the mode: `balai` opens the home screen, or
+setup on a first run, `balai clean` starts an interactive run, and `--dry-run` and `--unattended`
+change it. balai never picks a mode from whether a terminal is attached. A
+command that needs a terminal and has none stops with an error, so an
+unattended run never waits for input. Bare `balai` needs what `balai clean`
+needs: stdin and stderr are terminals, and `TERM` is set and isn't `dumb`.
+Without a terminal it stops with `balai opens the home screen, so it needs a
+terminal` and the hint `run balai --help to see the commands`. With
+`TERM=dumb` or no `TERM`, it uses the wording of `balai clean`. No flag turns
+the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
 
 ### Config
 
@@ -305,7 +318,10 @@ inferred and needs a source before it's built.
   builds the plan. It reads the configs of the tools it knows and scans the
   home folder for up to 10 seconds, as setup does. A dry run, a `--repo` run
   and an unattended run never check. balai stores the date of the last check
-  with the run record.
+  in `~/Library/Application Support/balai/weekly-check.toml`, apart from the
+  run record. It writes the date when the check finishes: every question is
+  answered, or there is none to ask. After Ctrl-C at a question, the next
+  interactive run checks again.
 - A folder is a suggested root unless `never_suggest` leaves it out or it
   holds only repositories that balai already finds through the roots. So a
   root too shallow for a tool's folder comes back, for its depth. For each
@@ -388,34 +404,225 @@ inferred and needs a source before it's built.
   summary shows the space Docker reports as freed. A command that exits with
   an error is a failed step with its output.
 - A step that fails is logged, and the run continues.
-- `balai clean` exits with one of these codes, in a dry run too:
-  - `0`: the run finished, or found nothing to do. Answering no, keeping a
-    review, and a skipped check don't change the code.
+- `balai` and `balai clean` exit with one of these codes, in a dry run too. A
+  command started from the home screen gives its own code.
+  - `0`: the run finished, found nothing to do, or you quit. Answering no,
+    keeping a review, and a skipped check don't change the code. Quitting the
+    home screen with `q`, Esc or Ctrl-C gives 0 too.
   - `1`: a step failed, such as a failed fetch, a fetch or `gh` call that
     didn't answer in time, or a removal that balai refused. balai also exits
     with 1 when it stops before the plan on a setup error: no config, a
     config it can't read or parse, no `roots`, or an invalid root. With no
-    config, the error's hint says to run `balai setup`. Outside a
-    dry run, a held lock or no terminal that can move the cursor also gives 1.
+    config, the error's hint says to run `balai setup`. Outside a dry run, a
+    held lock or no terminal that can move the cursor also gives 1, and so
+    does bare `balai` without a terminal.
   - `2`: the arguments are wrong, or a `--repo` value matches no repository.
     balai stops before any fetch.
-  - `130`: in an interactive run, you pressed Ctrl-C at a question. balai
-    prints the summary so far, ends it with `Stopped.`, and removes nothing
-    more.
-- Ctrl-C at any other time, while balai plans, fetches, or removes, ends the
-  running `git` and `gh` calls and command targets' commands, and then the
-  signal itself ends balai, with no summary. Your shell reports status 130.
-  SIGTERM and SIGHUP end balai, its fetch and `gh` calls, and the commands the
-  same way. Sent to balai alone, they don't reach a
-  running `git` call, such as `git worktree remove`, which can keep running.
+  - `130`: you pressed Ctrl-C in the plan view, in setup, or at a question of
+    the weekly check. It takes precedence over 1.
+- Quitting the plan view removes nothing. balai leaves the view, drops the
+  answers given so far, prints the plan's failed steps, then
+  `Nothing removed.`. Ctrl-C adds `Stopped.` and exits with 130. `q` exits
+  with 0, or with 1 when a step failed.
+- Ctrl-C while balai plans, fetches, or removes ends the running `git` and
+  `gh` calls and command targets' commands, and then the signal itself ends
+  balai, with no summary. Your shell reports status 130. SIGTERM and SIGHUP
+  end balai the same way, on any screen. On the home screen and in the plan
+  view, balai first shows the cursor, leaves the alternate screen, and
+  restores the terminal mode, as it does when it panics. Sent to balai alone,
+  they don't reach a running `git` call, such as `git worktree remove`, which
+  can keep running.
+- The summary's Failed section lists the plan's failed steps, such as a failed
+  fetch, a failed dry run, or a call that didn't answer in time, then the
+  removal's, so the scrollback explains every exit with 1.
 - balai reports each skipped check, such as the pull request check when `gh`
   isn't installed. A repository whose `origin` isn't on GitHub has no pull
   request check: its line in the Review section says so, with the host.
 - An unattended run writes its plan and its outcome to
   `~/Library/Logs/balai/balai.log`. It sends no macOS notification.
+- A finished interactive run, a finished unattended run, and a run stopped by
+  a setup error write the run record to
+  `~/Library/Application Support/balai/last-run.toml`, replacing the last one.
+  The record holds when the run happened, whether it was interactive or
+  unattended, the space it freed, its failed steps, its skipped checks, and
+  each held candidate with its space and why it was held: you answered no, an
+  unattended run keeps reviews, or its target doesn't run unattended. After a
+  setup error, it holds the error and when it happened instead.
+- These runs write no run record: a dry run, a run that finds the lock held, a
+  plan view quit with `q` or Ctrl-C, and a run ended by a signal. A quit run
+  removed nothing, and its record would clear the home screen's notice.
+- balai writes the run record to a temporary file, then renames it, so a
+  reader never sees half a record. A reader treats a record that lacks a field
+  or has an unknown one, such as one from another balai version, as
+  unreadable.
 - Only one run works at a time. A second run stops with a message. A run that
-  can remove takes the lock before it builds the plan. A dry run doesn't take
-  it, so it works while another run removes.
+  can remove takes the lock before it reads the config, so a setup error can
+  write the run record. A dry run doesn't take it, so it works while another
+  run removes.
+
+### Screens
+
+balai draws two screens, as [Mole](https://github.com/tw93/Mole) does: the
+home screen and the plan view. See
+[ADR 0005](adr/0005-draw-the-interface-by-hand.md).
+
+- Both screens need a terminal of at least 80x24, and every line fits 80
+  columns, with ASCII glyphs and without colour too. Below that size, a screen
+  shows one line at the top left,
+  `Make the window at least 80x24 (now 70x20).  Q Quit`, with an ASCII `x`
+  and no colour. Only `q` and Ctrl-C work, with their meaning on that screen.
+  The full screen comes back when the terminal grows.
+- A resize repaints the screen at once. Each screen waits in one `select()` on
+  the terminal and on signal-hook's self-pipe, wakes for a key, SIGWINCH,
+  SIGTERM or SIGHUP, and reads a key only once a byte is ready.
+- The terminal stays in raw mode for the whole screen, so Ctrl-C arrives as a
+  key. Ctrl-Z and `Ctrl-\` do nothing.
+- balai reads no mouse events. On the alternate screen, Mac terminals are
+  expected to send the mouse wheel as arrow keys, which move the choice
+  (not verified).
+- The live line of progress and removal reads the terminal width on each
+  draw.
+
+#### Home screen
+
+- Bare `balai` draws the home screen at the top of the normal screen, not on
+  the alternate screen, and it stays above the prompt when you quit:
+
+  ```
+   _              _         _
+  | |__    __ _  | |  __ _ (_)
+  | '_ \  / _` | | | / _` || |
+  | |_) || (_| | | || (_| || |  balai 0.2.0
+  |_.__/  \__,_| |_| \__,_||_|  Cleans up what development leaves on your Mac
+
+  3 reviews wait since today. Choose Clean.
+
+  ➤ 1  Clean     Remove what has landed, ask about the rest
+    2  Dry run   Show what Clean would remove, change nothing
+    3  Setup     Choose folders, targets and the schedule
+
+  ↑↓  |  Enter  |  1-3  |  Q Quit
+  ```
+
+- The logo is green and uses only ASCII. Beside it go the name with the
+  version and the tagline. The selected entry is cyan with `➤`, and the
+  others are indented by two spaces. The hint line is grey. With ASCII glyphs,
+  `➤` becomes `>` and `↑↓` becomes `up/down`. Without colour, the `>` alone
+  marks the selection.
+- ↑↓ move the selection, Enter starts the selected entry, and `1` to `3`
+  start an entry directly. `q`, Esc and Ctrl-C quit and print nothing. `j` and
+  `k` do nothing.
+- Choosing an entry erases the home screen from the top and starts its
+  command. Clean is `balai clean`, Dry run is `balai clean --dry-run`, without
+  `--verbose`, and Setup is `balai setup`. The command runs as if you had
+  typed it, and balai exits when it ends, without coming back to the home
+  screen.
+- A notice line sits between the banner and the entries when there is
+  something to do, and nothing shows on other days. It reads only the run
+  record, the LaunchAgent `~/Library/LaunchAgents/io.github.osrim.balai.plist`
+  the way setup reads it back, and whether the log file exists: no `git`,
+  `gh`, `launchctl` or network. A missing or unreadable file shows no notice.
+  Only a run record of an unattended run counts, because you saw the summary
+  of an interactive run. Clean replaces the run record, so the notice clears,
+  and Dry run leaves it.
+- One notice shows, the highest of these:
+  1. **Missed runs:** the schedule is on, and the run record is older than two
+     scheduled runs, counted from the schedule's days. With no run record, balai
+     counts from when the LaunchAgent file last changed.
+  2. **Setup error** in the last unattended run.
+  3. **Failed step** in the last unattended run.
+  4. **Held candidates** of the last unattended run.
+
+  The widest form of each:
+
+  ```
+  No scheduled run since Wed 10 Dec. Choose Setup to check the schedule.
+  The unattended run on Wed 10 Dec stopped. See ~/Library/Logs/balai/balai.log
+  12 steps failed in the run on Wed 10 Dec. See ~/Library/Logs/balai/balai.log
+  12 reviews and 15 other candidates wait since Wed 10 Dec. Choose Clean.
+  ```
+
+  The held candidates line has two shorter forms,
+  `3 reviews wait since today. Choose Clean.` and
+  `5 candidates wait since today. Choose Clean.`. Dates read `today`,
+  `yesterday`, or `on Tue 9 Dec` (`since Tue 9 Dec` after "since"), in English
+  and the Mac's local time. `See <log>` shows only when the log file exists.
+  Each line uses only ASCII. The first three use the plan's warning style, and
+  the held candidates line is plain.
+
+#### Plan view
+
+- An interactive run, from Clean or from `balai clean` typed directly, shows
+  its progress as a live line on the normal screen. `balai clean` starts at
+  the cursor and clears nothing. balai erases the live line and opens the plan
+  view on the alternate screen, which shows the plan and asks every question.
+  balai removes nothing while the view is open. When you answer the last
+  question, the view closes, and balai removes what got a yes, with the
+  removal lines and the summary on the normal screen. Only those stay in the
+  scrollback. There is no final "Remove now?" question. When the plan has no
+  question, no view opens: balai prints the plan as plain text.
+
+  ```
+  Clean  2.6 GB in 8 targets                                                9 / 12
+  ────────────────────────────────────────────────────────────────────────────────
+
+  ✓ Removing 4 landed worktrees  44.9 MB
+  ✓ Reviewed 5 worktrees: deleting 1, keeping 4
+  ✓ Removing 2 Worktrunk trash entries  1.2 GB
+  · Keeping 2 codex-tmp paths
+
+  ➤ Remove 9 t3-logs paths  48.2 MB
+    ~/.t3/userdata/logs/server-2026-11-02.log    8.1 MB
+    ...
+
+  ──────────────────────────────────────────────────────────────────── ↓  18 more
+  ? Remove 9 t3-logs paths (48.2 MB)?
+    y  Yes
+  > n  No
+  ↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit
+  ```
+
+- The header is one line, then a rule. On the left go `Clean`, the planned
+  total and the number of targets, or `Review 2 of 5` and the worktree during
+  a review. On the right goes the question count.
+- The body shows the plan as a dry run prints it, in full, with long lists and
+  a command target's output unshortened. The section being asked about has a
+  cyan, bold `➤` in place of its sigil. An answered section folds to one line:
+  `✓ Removing ...` in green for yes, `· Keeping ...` dimmed for no, and
+  `✓ Reviewed 5 worktrees: deleting 1, keeping 4` once every review is
+  answered. A section not yet asked stays in full. When the current section
+  fits, the view keeps the folded lines above it in sight.
+- The rules hold the count of hidden lines, `↑ 5 more` in the header's and
+  `↓ 18 more` in the footer's. There is no scrollbar.
+- For a review, the review card replaces the body and scrolls in it. It shows
+  the worktree's folder, the reason, the last commit, the pull request, the
+  commits ahead of the default branch, one per line
+  (`4c1a9e2  Split the payment step`), the uncommitted files, and the warning
+  (see [Worktree removal](#worktree-removal)). After the review, the body
+  shows the plan again.
+- The footer holds the question, then one choice per line with its letter. A
+  yes/no question offers `y  Yes` and `n  No` and starts on No. A review
+  offers Keep it, Keep it and the N after it, Open the pull request (or the
+  branch), Open the folder, and Delete the worktree..., and starts on
+  `k  Keep it`. For "Delete it?", the lines that say what deleting removes go
+  in the footer above the question, so the card stays in view.
+- ↑↓ move the choice, a letter only moves it, and Enter chooses, so a stray
+  key never starts removal. ←→ scroll the body by a page. Page Up, Page Down,
+  Home and End scroll too, and stay out of the hint. No key scrolls by one
+  line. Esc chooses No on a question and Keep it on a review, and stays out
+  of the hint. `j` does nothing, and `k` is Keep it on a review. No choice
+  letter is `q`.
+- Backspace goes back to the previous question with its earlier answer
+  selected, and you can change it. From "Delete it?", and from the question
+  after a review, it goes back to the review's choices. On the first question
+  it does nothing.
+- `q` quits the view without asking, and Ctrl-C quits it too (see
+  [Runs](#runs)).
+- With ASCII glyphs, `➤` becomes `>`, `✓` becomes `+`, `·` becomes `-`, `─`
+  becomes `-`, `↑↓` becomes `up/down`, `←→` becomes `left/right`, and `⌫`
+  becomes `Bksp`. The hint line then reads
+  `up/down  |  Enter  |  left/right Scroll  |  Bksp Back  |  Q Quit`. Without
+  colour, the marker and the `✓` and `·` glyphs alone carry the meaning.
 
 ### Safety
 
@@ -501,10 +708,18 @@ are documentation and follow the docs' style.
 
 - balai runs the `git` and `gh` CLIs instead of using libraries. See
   [ADR 0001](adr/0001-run-git-and-gh-clis.md).
-- The crates are `clap`, `serde`, `toml`, `console` to read the keys of the
-  questions balai draws, `anyhow`, `anstyle` for styled output, `rustix` for
-  terminal and process control, and `signal-hook` to end the `git` and `gh`
-  calls on Ctrl-C, with `tempfile` for tests.
+- The crates are `clap`, `serde`, `toml`, `console` to read keys and measure
+  text width on the screens and at the questions balai draws, `anyhow`,
+  `anstyle` for styled output, `rustix` for terminal and process control,
+  with its `event` feature for the screens' `select()`, and `signal-hook` to
+  end the `git` and `gh` calls on Ctrl-C, SIGTERM and SIGHUP, to wake the
+  screens through its self-pipe, and to restore the terminal, with `tempfile`
+  for tests. balai writes the escape sequences for the alternate screen and
+  cursor positioning itself. See
+  [ADR 0005](adr/0005-draw-the-interface-by-hand.md).
+- One rendering path serves the plain output and both screens. The tests run
+  balai in a pty whose emulator knows the alternate screen, cursor
+  positioning and resizes, and snapshot each frame as text.
 - The code is one crate, organized by concern: command line, config,
   worktrees, the `git` and `gh` runners, and the report. Each run builds a
   plan, then applies it, so a dry run stops after the plan. Each target
