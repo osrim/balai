@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -34,11 +34,14 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
     let mut stopped_early = false;
     while let Some((folder, level)) = folders.pop_front() {
         let mut repositories = 0;
-        for subfolder in subfolders(&folder, level == 0) {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
             if Instant::now() >= deadline {
                 stopped_early = true;
                 break;
             }
+            let Some(subfolder) = subfolder(&entry, level == 0) else {
+                continue;
+            };
             match Kind::of(&subfolder) {
                 Kind::Repository => repositories += 1,
                 Kind::LinkedWorktree => {}
@@ -95,19 +98,14 @@ fn is_bare_repository(folder: &Path) -> bool {
     folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
 }
 
-/// The folders in `folder`, without hidden ones or symlinks.
-fn subfolders(folder: &Path, in_home: bool) -> impl Iterator<Item = PathBuf> {
-    fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter(move |entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            !name.starts_with('.') && !(in_home && LEFT_OUT.contains(&name.as_ref()))
-        })
-        .map(|entry| entry.path())
+/// The entry's path when it is a folder the scan reads: not hidden, not a symlink.
+fn subfolder(entry: &DirEntry, in_home: bool) -> Option<PathBuf> {
+    let name = entry.file_name();
+    let name = name.to_string_lossy();
+    let read = entry.file_type().is_ok_and(|kind| kind.is_dir())
+        && !name.starts_with('.')
+        && !(in_home && LEFT_OUT.contains(&name.as_ref()));
+    read.then(|| entry.path())
 }
 
 #[cfg(test)]
@@ -257,6 +255,16 @@ mod tests {
         let scan = scan(&home.path(""), Instant::now());
 
         assert_eq!(scan.found, []);
+        assert!(scan.stopped_early);
+    }
+
+    #[test]
+    fn a_passed_deadline_stops_the_scan_in_a_folder_of_files() {
+        let home = Home::new();
+        fs::write(home.path("notes.txt"), "notes").unwrap();
+
+        let scan = scan(&home.path(""), Instant::now());
+
         assert!(scan.stopped_early);
     }
 }
