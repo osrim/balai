@@ -157,13 +157,16 @@ inferred and needs a source before it's built.
 | Orca | Worktrees | `workspaceDir`, `workspaceDirHistory` in `profile-state.db` | `~/orca/workspaces` | 2 with `nestWorkspaces`, else 1 |
 | Orca | Repositories | Default only | `~/orca/projects` | 1 |
 | `ghq` | Repositories | `ghq root --all`, else `git config --get-all ghq.root` | `~/ghq` | 3 |
-| `gwq` | Worktrees | `gwq config get worktree.basedir`, else `~/.config/gwq/config.toml` | `~/worktrees` | 4, _to verify_ |
+| `gwq` | Worktrees | `gwq config get worktree.basedir`, else `~/.config/gwq/config.toml` | `~/worktrees` | 4 with the default `naming.template` |
 | VS Code | Repositories | `git.defaultCloneDirectory` in its user `settings.json` | None | 1 |
+| Kiro | Repositories | `git.defaultCloneDirectory` in `~/Library/Application Support/Kiro/User/settings.json` | None | 1 |
 | Conductor | Worktrees | Default only | `~/conductor/workspaces` | 2 |
-| Codex app | Worktrees | Default only | `$CODEX_HOME/worktrees` | 2, _to verify_ |
+| Codex app and CLI | Worktrees | `git-worktree-root` under `[desktop]` in `$CODEX_HOME/config.toml` | `$CODEX_HOME/worktrees` | 2 |
 | Claude Squad | Worktrees | Default only | `~/.claude-squad/worktrees` | 1 |
 | Windsurf | Worktrees | Default only | `~/.windsurf/worktrees` | 2 |
 | Cursor | Worktrees | Default only | `~/.cursor/worktrees` | 2, _to verify_ |
+| Herdr | Worktrees | `directory` under `[worktrees]` in `~/.config/herdr/config.toml`, or the file `HERDR_CONFIG_PATH` names | `~/.herdr/worktrees` | 2 |
+| RepoBar | Repositories | `localProjects.rootPath` from `repobar settings show --json`, else its user defaults, `com.steipete.repobar` | None | 1 |
 | GitHub Desktop | Repositories | Default only, its setting is in LevelDB | `~/Documents/GitHub` | 1 |
 | JetBrains IDEs | Repositories | Default only, their settings are in XML per product and version | `~/IdeaProjects` and the other `~/<Product>Projects` | 1 |
 
