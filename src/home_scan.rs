@@ -24,19 +24,19 @@ pub struct Scan {
 }
 
 /// Finds the folders under `home` that hold repositories, until `deadline`.
-// shortcut: the deadline is checked between folders, so one folder that never answers a read,
-// such as a hung network mount, holds the scan past it.
+// shortcut: the deadline is checked between reads, so one read that never answers, such as on a
+// hung network mount, holds the scan past it.
 pub fn scan(home: &Path, deadline: Instant) -> Scan {
     let mut found = Vec::new();
     let mut folders = VecDeque::from([(home.to_path_buf(), 0)]);
     let mut stopped_early = false;
     while let Some((folder, level)) = folders.pop_front() {
-        if Instant::now() >= deadline {
-            stopped_early = true;
-            break;
-        }
         let mut repositories = 0;
         for subfolder in subfolders(&folder, level == 0) {
+            if Instant::now() >= deadline {
+                stopped_early = true;
+                break;
+            }
             match Kind::of(&subfolder) {
                 Kind::Repository => repositories += 1,
                 Kind::LinkedWorktree => {}
@@ -49,6 +49,9 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
                 folder,
                 repositories,
             });
+        }
+        if stopped_early {
+            break;
         }
     }
     found.sort_by(|a, b| a.folder.cmp(&b.folder));
@@ -83,20 +86,18 @@ fn is_bare_repository(folder: &Path) -> bool {
 }
 
 /// The folders in `folder`, without hidden ones or symlinks.
-fn subfolders(folder: &Path, in_home: bool) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    entries
+fn subfolders(folder: &Path, in_home: bool) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter(|entry| {
+        .filter(move |entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             !name.starts_with('.') && !(in_home && LEFT_OUT.contains(&name.as_ref()))
         })
         .map(|entry| entry.path())
-        .collect()
 }
 
 #[cfg(test)]
