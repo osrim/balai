@@ -349,6 +349,36 @@ fn a_mistyped_flag_exits_2_with_clap_styled_tip() {
 }
 
 #[test]
+fn completion_prints_a_script_that_completes_clean_and_its_flags() {
+    for (shell, registers) in [
+        ("zsh", "#compdef balai"),
+        ("bash", "complete -F _balai"),
+        ("fish", "complete -c balai"),
+    ] {
+        let output = Env::new().balai(&["completion", shell]);
+
+        let script = stdout(&output);
+        assert!(output.status.success(), "{shell}: {}", stderr(&output));
+        assert!(script.contains(registers), "{shell}: {script}");
+        for word in ["clean", "dry-run", "verbose", "repo"] {
+            assert!(script.contains(word), "{shell} lacks {word}: {script}");
+        }
+    }
+}
+
+#[test]
+fn completion_for_an_unknown_shell_is_a_usage_error() {
+    let output = Env::new().balai(&["completion", "tcsh"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).starts_with("error: invalid value 'tcsh' for '<SHELL>'"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn unknown_command_fails() {
     assert!(!Env::new().balai(&["sweep"]).status.success());
 }

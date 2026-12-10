@@ -71,6 +71,55 @@ cargo install --locked --path .
 Cargo puts `balai` in `~/.cargo/bin`. balai will later ship as a single
 binary through the Homebrew tap `osrim/tap`.
 
+### Shell completions
+
+`balai completion <shell>` prints the completion script for zsh, bash, or
+fish. To load it in each new shell, set it up for yours:
+
+- zsh: save the script to a folder in `fpath`:
+
+  ```sh
+  mkdir -p ~/.zfunc
+  balai completion zsh > ~/.zfunc/_balai
+  ```
+
+  Then add these lines to `~/.zshrc`. If it already runs `compinit`, add only
+  the `fpath` line, before `compinit`:
+
+  ```sh
+  fpath=(~/.zfunc $fpath)
+  autoload -Uz compinit
+  compinit
+  ```
+
+- bash: add this line to `~/.bashrc`:
+
+  ```sh
+  eval "$(balai completion bash)"
+  ```
+
+  Terminal on macOS starts bash as a login shell, which reads only the first
+  of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, and not
+  `~/.bashrc`. If that file does not load `~/.bashrc` yet, add this line to
+  it. Create `~/.bash_profile` only when none of the three exists, because it
+  would hide the other two:
+
+  ```sh
+  [ -f ~/.bashrc ] && . ~/.bashrc
+  ```
+
+- fish: save the script to the completions folder:
+
+  ```sh
+  mkdir -p ~/.config/fish/completions
+  balai completion fish > ~/.config/fish/completions/balai.fish
+  ```
+
+  If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/fish/completions` in
+  both commands.
+
+After you update balai, save the zsh or fish script again.
+
 ## Usage
 
 Before the first run, [create the config](#config).
