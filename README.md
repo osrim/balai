@@ -83,7 +83,14 @@ fish. To load it in each new shell, set it up for yours:
   balai completion zsh > ~/.zfunc/_balai
   ```
 
-  Then add `fpath=(~/.zfunc $fpath)` to `~/.zshrc`, before `compinit` runs.
+  Then add these lines to `~/.zshrc`. If it already runs `compinit`, add only
+  the `fpath` line, before `compinit`:
+
+  ```sh
+  fpath=(~/.zfunc $fpath)
+  autoload -Uz compinit
+  compinit
+  ```
 
 - bash: add this line to `~/.bashrc`:
 
@@ -91,11 +98,23 @@ fish. To load it in each new shell, set it up for yours:
   eval "$(balai completion bash)"
   ```
 
+  Terminal on macOS starts bash as a login shell, which reads
+  `~/.bash_profile` and not `~/.bashrc`. If `~/.bash_profile` does not load
+  `~/.bashrc` yet, add this line to it:
+
+  ```sh
+  [ -f ~/.bashrc ] && . ~/.bashrc
+  ```
+
 - fish: save the script to the completions folder:
 
   ```sh
+  mkdir -p ~/.config/fish/completions
   balai completion fish > ~/.config/fish/completions/balai.fish
   ```
+
+  If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/fish/completions` in
+  both commands.
 
 After you update balai, save the zsh or fish script again.
 
