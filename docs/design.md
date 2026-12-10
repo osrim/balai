@@ -178,11 +178,11 @@ attached, so an unattended run never waits for input.
   exit code 0. Right before each removal, including a review's Delete, it
   checks again and keeps a worktree that fails the rule as a failed step.
   A path target checks each match the same way: the plan lists a match that
-  fails the rule as skipped, whatever its age, including a symlink that
-  points outside `$HOME`. A match that is a symlink inside `$HOME` goes as the
-  link itself, never what it points at. Right before each removal, balai
-  checks the match against the rule, its type and its age again, and keeps a
-  match that changed since the plan.
+  fails the rule as skipped, whatever its age or type, including a symlink
+  that points outside `$HOME`. In a target without `type`, a match that is a
+  symlink inside `$HOME` goes as the link itself, never what it points at.
+  Right before each removal, balai checks the match against the rule, its
+  type and its age again, and keeps a match that changed since the plan.
 - balai deletes permanently. It doesn't move files to the Trash.
 - balai never forces the removal of a landed worktree. A landed worktree that
   has submodules becomes a review with the reason `has submodules`, because

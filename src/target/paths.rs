@@ -117,15 +117,13 @@ impl Target for Paths<'_> {
     fn plan(&mut self, progress: &dyn Progress) {
         let (cutoff, target) = (self.cutoff, self.target);
         for path in self.matches() {
-            if !of_type(target, &path) {
-                continue;
-            }
             if let Err(refusal) = inside_home(&path, self.home) {
                 self.skipped.push(Skipped {
                     path,
                     reason: format!("{refusal:#}"),
                 });
-            } else if unchanged_since(&path, cutoff)
+            } else if of_type(target, &path)
+                && unchanged_since(&path, cutoff)
                 && !self
                     .candidates
                     .last()
@@ -496,6 +494,31 @@ mod tests {
 
         assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
         assert_eq!(render(&*paths.listing(VIEW)), "");
+    }
+
+    #[test]
+    fn a_files_only_target_lists_a_symlink_match_outside_home_under_skip() {
+        let home = Home::new();
+        fs::write(home.outside.join("external.log"), "log\n").unwrap();
+        fs::create_dir_all(home.home.join("logs")).unwrap();
+        symlink(
+            home.outside.join("external.log"),
+            home.home.join("logs/external.log"),
+        )
+        .unwrap();
+        let target = PathTarget {
+            older_than: Duration::ZERO,
+            files_only: true,
+            ..home.target(&["logs/*"])
+        };
+
+        let paths = planned(&target, &home);
+
+        assert_eq!(
+            render(&*paths.listing(VIEW)),
+            "\n- Skip 1 codex-tmp path\n  \
+             ~/logs/external.log  refused to remove a path outside your home folder\n"
+        );
     }
 
     #[test]
