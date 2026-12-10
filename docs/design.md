@@ -349,15 +349,17 @@ inferred and needs a source before it's built.
   suggests weekdays at 12:00. For each target, you choose whether it runs
   unattended.
 - Once every 7 days, an interactive run checks for suggested scan folders
-  before it builds the plan. It reads the configs of the tools it knows and
-  scans the home folder for up to 10 seconds, as setup does. A dry run, a
-  `--repo` run and an unattended run never check. balai stores the date of the
-  last check in `~/Library/Application Support/balai/weekly-check.toml`, apart
-  from the run record. It writes the date when the check finishes: every
-  question is answered, or there is none to ask. After Ctrl-C at a question,
-  the next interactive run checks again. Setup writes the date too when it
-  saves, so the next run doesn't ask again about the folders setup listed.
-  Leaving setup writes nothing.
+  after it takes the lock and before it builds the plan. It reads the configs
+  of the tools it knows and scans the home folder for up to 10 seconds, as
+  setup does. A dry run, a `--repo` run and an unattended run never check.
+  balai stores the date of the last check in
+  `~/Library/Application Support/balai/weekly-check.toml`, apart from the run
+  record. The check is due when that date is 7 or more days old, or when the
+  file is missing or unreadable. It writes the date when the check finishes:
+  every question is answered, or there is none to ask. After Ctrl-C at a
+  question, the next interactive run checks again. Setup writes the date too
+  when it saves, so the next run doesn't ask again about the folders setup
+  listed. Leaving setup writes nothing.
 - A folder is a suggested scan folder unless `never_suggest` leaves it out or
   it holds only repositories that balai already finds through the scan
   folders. So a scan folder too shallow for a tool's folder comes back, for
@@ -382,9 +384,11 @@ inferred and needs a source before it's built.
   it lists the suggested scan folders once under a heading, one line each: the
   folder, the change (`add`, or `depth 1 → 2`), the known tools that name it
   or `home scan`, and the number of repositories balai misses there. The list
-  doesn't change as you answer. Then the run asks with the prompt setup uses,
-  before the live line of planning starts. Under each question, a line names
-  the sources and the repositories balai misses there. When the scan of the
+  doesn't change as you answer. Then, before the live line of planning starts,
+  the run asks each question with balai's one-question prompt on the normal
+  screen. Only the weekly check keeps that prompt: the plan view and the setup
+  view replace it elsewhere. Under each question, a line names the sources and
+  the repositories balai misses there. When the scan of the
   home folder stops at 10 seconds, the heading says so: `Weekly check  3 new
   folders · home scan stopped at 10 s`. The choices are Yes (`y`), No (`n`)
   and Never ask again (`x`), with No highlighted, and Esc answers No. Each
@@ -721,8 +725,10 @@ its prompt on the normal screen.
   weekly check asks again.` A scan folder too shallow for a tool's folder is
   one row, and Space cycles its box through `[x]` (new depth), `[~]` (keep its
   depth) and `[ ]` (remove the scan folder). The line about the row names the
-  state. The last row opens a field in the footer, `? Folder to look in: ~/`.
-  Enter adds the folder, checked, when it follows the rules for scan folders.
+  state. A tool config setup can't read adds its `tool config unreadable`
+  lines (see [Known tools](#known-tools)) below the rows, dimmed, before the
+  last row. The last row opens a field in the footer,
+  `? Folder to look in: ~/`. Enter adds the folder, checked, when it follows the rules for scan folders.
   Otherwise the footer shows the label in red with a hint, and the field stays
   open.
 - Schedule asks `? Run balai clean --unattended on a schedule?` with
