@@ -270,6 +270,20 @@ inferred and needs a source before it's built.
   folder when a tool names the folder. The root gets the largest depth a
   source gives, and the path the first source in the list of known tools
   gives, with the home folder written as `~/`.
+- The weekly check runs on the normal screen. While it reads and scans, the
+  live line names the tool or the folder it's at. Then it lists the suggested
+  roots once, one line each: the folder, the change (add it, or look deeper),
+  the known tools that name it or the home folder, and the number of
+  repositories balai misses there. The list doesn't change as you answer. Then
+  the run asks with the prompt setup uses, before the live line of planning
+  starts. Under each question, a line names the repositories balai misses
+  there, such as "Misses infra, payments". The choices are Yes (`y`), No
+  (`n`) and Never ask again (`x`), with No highlighted, and Esc answers No.
+  Each answer stays in the scrollback as one line with its question, and
+  there is no going back to a question. A last line says how many answers
+  balai saved to the config. Ctrl-C at a question stops the run with exit
+  code 130 and keeps the answers already saved. With no suggested root, the
+  run asks nothing and goes on to plan.
 - Setup lists the same suggested roots, and you pick any number of them. It
   lists a folder inside another suggested root too, because a repository two
   roots find counts once. A root too shallow for a tool's folder shows the new
