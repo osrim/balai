@@ -26,6 +26,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct Worktrees<'a> {
     scan_folders: &'a [PathBuf],
     idle_days: u32,
+    fetches: bool,
     /// The config file balai read, which a scan folder hint names.
     config_path: &'a Path,
     home: &'a Path,
@@ -48,6 +49,7 @@ impl<'a> Worktrees<'a> {
         Self {
             scan_folders: &config.scan_folders,
             idle_days: config.targets.worktrees.idle_days,
+            fetches: !unattended || config.targets.worktrees.unattended_fetch,
             config_path,
             home,
             discovery,
@@ -77,7 +79,7 @@ impl Target for Worktrees<'_> {
             self.scan_folders,
             cutoff,
             self.home,
-            (!self.unattended).then_some(deadline),
+            self.fetches.then_some(deadline),
             &mut gh::Cli { deadline },
             progress,
         );
