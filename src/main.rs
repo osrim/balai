@@ -55,6 +55,7 @@ use scope::NoMatch;
 use screen::{Render, Screen};
 use target::command::{Cleanup, Deadlines};
 use target::containers::{Containers, Runtime};
+use target::git_tmp::GitTmp;
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
 use target::{FreedTotal, LeftOut, PlanTotal, Target, View};
@@ -294,11 +295,15 @@ impl<'a> Planner<'a> {
         let worktrunk_trash = &targets.worktrunk_trash;
         if worktrunk_trash.enabled && self.runs(worktrunk_trash.unattended) {
             planned.push(Box::new(WorktrunkTrash::new(
-                repositories,
+                repositories.clone(),
                 unreported_discovery,
                 self.home,
                 self.config_path,
             )));
+        }
+        let git_tmp = &targets.git_tmp;
+        if git_tmp.enabled && self.runs(git_tmp.unattended) {
+            planned.push(Box::new(GitTmp::new(repositories, self.home)));
         }
         for path_target in &targets.paths {
             if self.runs(path_target.unattended) {

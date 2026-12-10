@@ -40,8 +40,8 @@ balai leaves these out:
 
 ## Product decisions
 
-Built so far: the worktree, Worktrunk trash, path, command, and container
-targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`),
+Built so far: the worktree, Worktrunk trash, git temporary files, path,
+command, and container targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`),
 `--repo` and `--unattended`, `unattended_fetch`, the unattended run's log,
 `balai setup` with the scan folders, the schedule, the unattended targets and
 the fetch, asked at the prompt, and the Homebrew tap. The other decisions on

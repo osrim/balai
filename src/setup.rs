@@ -472,6 +472,7 @@ fn unattended_targets(config: &Config) -> Vec<(&str, bool)> {
         |name, switch: &config::Switch| switch.enabled.then_some((name, switch.unattended));
     iter::once((config::WORKTREES, targets.worktrees.unattended))
         .chain(switch(config::WORKTRUNK_TRASH, &targets.worktrunk_trash))
+        .chain(switch(config::GIT_TMP, &targets.git_tmp))
         .chain(
             targets
                 .paths
@@ -589,7 +590,7 @@ mod tests {
         document.to_string()
     }
 
-    const ALL_ON: [bool; 7] = [true, true, true, true, true, true, false];
+    const ALL_ON: [bool; 8] = [true, true, true, true, true, true, true, false];
 
     #[test]
     fn unchanged_answers_leave_the_file_as_it_was() {
@@ -617,7 +618,7 @@ mod tests {
         let text = "scan_folders = []\n\n[targets.containers]\nunattended = false # on purpose\n";
 
         assert_eq!(
-            written(text, &[], &[true; 7], false),
+            written(text, &[], &[true; 8], false),
             "scan_folders = []\n\n[targets.containers]\nunattended = true # on purpose\n"
         );
     }

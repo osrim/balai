@@ -5,7 +5,7 @@ Mac.
 
 > [!NOTE]
 > balai is in early development and has no release yet. Today it cleans git
-> worktrees, Worktrunk trash, and old paths, such as Codex temporary checkouts
+> worktrees, Worktrunk trash, git's temporary files, and old paths, such as Codex temporary checkouts
 > and T3 Code logs. See [Planned](#planned) for the rest.
 
 ## Features
@@ -23,6 +23,8 @@ Mac.
   paths you add to the config.
 - Removes the worktrees that [Worktrunk](https://github.com/max-sixty/worktrunk)
   staged in its trash more than 24 hours ago.
+- Removes the temporary files that git leaves in a repository when a fetch
+  stops halfway, once they are 14 days old.
 - Shows the plan, with sizes, before it removes anything. It sorts the
   worktrees to review by what deleting them would lose, uncommitted changes
   first. A dry run stops there.
@@ -165,7 +167,8 @@ run unattended and whether unattended runs fetch. It writes the
    balai prints the plan, and asks once before it removes the landed
    worktrees. Then it asks about each remaining idle worktree, and asks once
    before it removes the [Worktrunk](https://github.com/max-sixty/worktrunk)
-   trash older than 24 hours.
+   trash older than 24 hours, and once before it removes git's temporary
+   files older than 14 days.
 
    `balai clean` needs a terminal, because it asks before it removes. Without
    one, only the dry run works.
@@ -179,8 +182,8 @@ balai clean --repo webapp --repo ~/projects/infra
 
 A folder name selects every repository with that name, under all your
 scan folders. To select only one of them, give its path. `--repo` limits the
-worktrees and the Worktrunk trash to the repositories you name, and leaves out
-the path, command, and container targets.
+worktrees, the Worktrunk trash, and git's temporary files to the repositories
+you name, and leaves out the path, command, and container targets.
 
 For a scheduler, such as a LaunchAgent or cron, run an unattended run:
 
@@ -248,6 +251,10 @@ unattended_fetch = false
 enabled = true
 unattended = true
 
+[targets.git-tmp]
+enabled = true
+unattended = true
+
 [targets.containers]
 enabled = true
 unattended = false
@@ -293,6 +300,11 @@ unattended = true
   [ADR 0003](docs/adr/0003-unattended-runs-do-not-fetch.md).
 - `targets.worktrunk-trash.enabled` (default `true`): set it to `false` to
   leave the Worktrunk trash in place.
+- `targets.git-tmp.enabled` (default `true`): set it to `false` to leave git's
+  temporary files in place. They are `objects/tmp_*`, `objects/pack/tmp_*` and
+  `objects/<xx>/tmp_obj_*` in each repository's git folder, the files
+  `git prune` treats as temporary. balai removes them itself and runs no git
+  command.
 - `targets.containers.enabled` (default `true`): set it to `false` to leave
   container data in place.
 - `targets.<name>`: a path target or a command target. Set `enabled = false`

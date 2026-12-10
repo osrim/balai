@@ -2567,6 +2567,57 @@ fn repo_limits_the_worktrunk_trash_to_the_repositories_it_names() {
 const FIFTEEN_DAYS: Duration = Duration::from_secs(15 * 24 * 60 * 60);
 
 #[test]
+fn lists_git_temporary_files_per_repository_after_the_worktrunk_trash() {
+    let fixture = Fixture::new();
+    let code = fixture.code_scan_folder();
+    let app = code.join("app");
+    init_repo(&app);
+    trash_entry(&app, "feature-1733000000", A_DAY_AND_AN_HOUR);
+    git_tmp_file(&app, "objects/pack/tmp_pack_a1", FIFTEEN_DAYS);
+    git_tmp_file(&app, "objects/3f/tmp_obj_b2", FIFTEEN_DAYS);
+    git_tmp_file(&app, "objects/pack/tmp_pack_fresh", AN_HOUR);
+    let infra = code.join("infra");
+    init_repo(&infra);
+    git_tmp_file(&infra, "objects/tmp_objdir-incoming-c3", FIFTEEN_DAYS);
+
+    let output = dry_run_with(&fixture, &[]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = without_sizes(&text(&output.stdout));
+    assert!(
+        stdout.contains(
+            "  app  feature-1733000000  <size>\n\n\
+             + Remove 3 git temporary files  <size>\n  \
+             app    2 files  <size>\n  \
+             infra  1 file  <size>\n"
+        ),
+        "{stdout}"
+    );
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("3 git temporary files"), "{stderr}");
+}
+
+#[test]
+fn repo_limits_the_git_temporary_files_to_the_repositories_it_names() {
+    let fixture = Fixture::new();
+    let code = fixture.code_scan_folder();
+    for name in ["app", "infra"] {
+        init_repo(&code.join(name));
+        git_tmp_file(&code.join(name), "objects/pack/tmp_pack_a1", FIFTEEN_DAYS);
+    }
+
+    let output = dry_run_with(&fixture, &["--repo", "app"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        without_sizes(section(&stdout, "Remove")),
+        "  app  1 file  <size>\n",
+        "{stdout}"
+    );
+}
+
+#[test]
 fn lists_each_built_in_path_target_in_its_own_section() {
     let fixture = Fixture::new();
     fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);

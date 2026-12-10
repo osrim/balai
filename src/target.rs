@@ -1,6 +1,7 @@
 pub mod command;
 pub mod containers;
 pub mod entries;
+pub mod git_tmp;
 pub mod paths;
 pub mod worktrees;
 pub mod worktrunk_trash;

@@ -220,7 +220,7 @@ fn of_type(target: &PathTarget, path: &Path) -> bool {
 
 /// Whether nothing at `path`, or anywhere inside it when it is a folder, changed since `cutoff`;
 /// a path balai can't read counts as changed.
-fn unchanged_since(path: &Path, cutoff: SystemTime) -> bool {
+pub(super) fn unchanged_since(path: &Path, cutoff: SystemTime) -> bool {
     let unchanged = || -> io::Result<bool> {
         let metadata = fs::symlink_metadata(path)?;
         if metadata.modified()? >= cutoff {

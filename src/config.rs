@@ -87,6 +87,7 @@ impl Default for Worktrees {
 pub struct Targets {
     pub worktrees: Worktrees,
     pub worktrunk_trash: Switch,
+    pub git_tmp: Switch,
     pub containers: Switch,
     /// In the order of their names.
     pub paths: Vec<PathTarget>,
@@ -132,6 +133,10 @@ const BUILT_IN_TARGETS: &str = r#"
 enabled = true
 unattended = true
 
+[git-tmp]
+enabled = true
+unattended = true
+
 [containers]
 enabled = true
 unattended = false
@@ -162,6 +167,7 @@ unattended = true
 
 pub const WORKTREES: &str = "worktrees";
 pub const WORKTRUNK_TRASH: &str = "worktrunk-trash";
+pub const GIT_TMP: &str = "git-tmp";
 pub const CONTAINERS: &str = "containers";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -308,6 +314,7 @@ fn targets(user: TargetTables, home: &Path) -> Result<Targets, (String, &'static
     let mut targets = Targets {
         worktrees: user.worktrees,
         worktrunk_trash: on(),
+        git_tmp: on(),
         containers: on(),
         paths: Vec::new(),
         commands: Vec::new(),
@@ -317,6 +324,7 @@ fn targets(user: TargetTables, home: &Path) -> Result<Targets, (String, &'static
         let unattended = table.unattended.unwrap_or(false);
         let switch = match name.as_str() {
             WORKTRUNK_TRASH => Some(&mut targets.worktrunk_trash),
+            GIT_TMP => Some(&mut targets.git_tmp),
             CONTAINERS => Some(&mut targets.containers),
             _ => None,
         };
@@ -822,6 +830,10 @@ mod tests {
                     enabled: true,
                     unattended: true,
                 },
+                git_tmp: Switch {
+                    enabled: true,
+                    unattended: true,
+                },
                 containers: Switch {
                     enabled: true,
                     unattended: false,
@@ -850,6 +862,15 @@ mod tests {
         let targets = targets_of("[targets.worktrunk-trash]\nenabled = false\n");
 
         assert!(!targets.worktrunk_trash.enabled);
+    }
+
+    #[test]
+    fn enabled_false_turns_the_git_tmp_target_off() {
+        assert!(
+            !targets_of("[targets.git-tmp]\nenabled = false\n")
+                .git_tmp
+                .enabled
+        );
     }
 
     #[test]
@@ -1181,6 +1202,16 @@ mod tests {
                 "[targets.mise-prune] mixes path keys (older_than) with command keys (command, \
                  requires, dry_run)"
             ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_git_tmp_target_takes_no_path_keys() {
+        let shown = invalid_target("[targets.git-tmp]\nolder_than = \"7d\"\n");
+
+        assert!(
+            shown.contains("[targets.git-tmp] has older_than, which it doesn't take"),
             "{shown}"
         );
     }
