@@ -201,6 +201,13 @@ fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
     }
 }
 
+/// The size after the plan's first heading, such as `44.9 MB` in `+ Remove 4 landed worktrees  44.9 MB · deletes 4 branches`.
+fn first_heading_size(listing: &str) -> &str {
+    let heading = body(listing).lines().next().expect("a heading");
+    let (_, details) = heading.split_once("  ").expect("details after the heading");
+    details.split(" · ").next().expect("a size")
+}
+
 #[test]
 fn lists_an_idle_worktree_with_its_size_and_the_total_in_the_heading() {
     let fixture = Fixture::new();
@@ -216,7 +223,58 @@ fn lists_an_idle_worktree_with_its_size_and_the_total_in_the_heading() {
         heading.starts_with("+ Remove 1 landed worktree  ") && heading.contains(" kB"),
         "{listing}"
     );
-    assert!(!listing.contains("Total"), "{listing}");
+    let size = first_heading_size(&listing);
+    assert!(
+        listing.ends_with(&format!("\n\nTotal  {size}\n")),
+        "{listing}"
+    );
+}
+
+#[test]
+fn a_plan_with_two_measured_targets_ends_with_their_total() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "feature");
+    fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+
+    let listing = fixture.listing();
+
+    assert!(
+        listing.contains("\n+ Remove 1 codex-tmp path  "),
+        "{listing}"
+    );
+    let total = listing
+        .strip_suffix('\n')
+        .and_then(|rest| rest.rsplit_once("\n\nTotal  "))
+        .map(|(_, total)| total)
+        .unwrap_or_else(|| panic!("no total at the end of:\n{listing}"));
+    assert!(
+        total.ends_with(" kB") && !total.starts_with("at least"),
+        "{listing}"
+    );
+}
+
+#[test]
+fn a_command_target_in_the_plan_makes_the_total_a_lower_bound() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "feature");
+    fixture.write_script(
+        "brew",
+        "echo \"==> Would autoremove 1 unneeded formula:\"\n",
+    );
+
+    let listing = fixture.listing();
+
+    let size = first_heading_size(&listing);
+    assert!(
+        listing.contains("\n+ Run brew-autoremove  size unknown\n"),
+        "{listing}"
+    );
+    assert!(
+        listing.ends_with(&format!("\n\nTotal  at least {size}\n")),
+        "{listing}"
+    );
 }
 
 #[test]
@@ -2654,7 +2712,7 @@ fn a_built_in_command_target_shows_its_dry_run_in_its_own_section() {
         stdout.ends_with(
             "\n+ Run brew-autoremove  size unknown\n  \
              ==> Would autoremove 1 unneeded formula:\n  \
-             brew autoremove --dry-run\n"
+             brew autoremove --dry-run\n\nTotal  at least 0 B\n"
         ),
         "{stdout}"
     );
@@ -2707,7 +2765,8 @@ fn the_container_target_lists_what_each_runtime_would_prune() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\n+ Prune Docker  size unknown\n  container  old-web-1\n  image      redis:7.0\n"
+            "\n+ Prune Docker  size unknown\n  container  old-web-1\n  image      redis:7.0\n\n\
+             Total  at least 0 B\n"
         ),
         "{stdout}"
     );
@@ -2779,7 +2838,9 @@ fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert!(
-        stdout.ends_with("\n+ Run tool-clean  size unknown\n  tool clean --all\n"),
+        stdout.ends_with(
+            "\n+ Run tool-clean  size unknown\n  tool clean --all\n\nTotal  at least 0 B\n"
+        ),
         "{stdout}"
     );
     assert!(!fixture.root.join("home/ran").exists());

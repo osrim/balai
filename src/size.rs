@@ -20,6 +20,11 @@ impl Size {
         bytes: 0,
         is_lower_bound: false,
     };
+    /// What a target lists or frees without a size, such as a command target.
+    pub const UNKNOWN: Self = Self {
+        bytes: 0,
+        is_lower_bound: true,
+    };
 }
 
 impl Add for Size {

@@ -17,6 +17,7 @@ use crate::plan::{self, Failure, Step};
 use crate::progress::{Phase, Progress};
 use crate::prompt::{Interrupted, Launch, Prompt};
 use crate::screen::Render;
+use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
 
@@ -186,6 +187,14 @@ impl Target for Cleanup<'_> {
             cleanup: self,
             width: view.width,
         })
+    }
+
+    fn planned_size(&self) -> Option<Size> {
+        matches!(self.plan, Planned::Run(_)).then_some(Size::UNKNOWN)
+    }
+
+    fn freed(&self) -> Option<Size> {
+        matches!(self.ran, Ran::Succeeded(_)).then_some(Size::UNKNOWN)
     }
 
     fn has_failed_steps(&self) -> bool {
@@ -411,11 +420,13 @@ mod tests {
             "\n+ Run tool-clean  size unknown\n  would remove node@20\n  from stderr\n"
         );
         assert_eq!(cleanup.dry_run_work(), ["run tool-clean"]);
+        assert_eq!(cleanup.planned_size(), Some(Size::UNKNOWN));
 
         let (script, applied) = apply(&mut cleanup, vec![Reply::No]);
 
         applied.unwrap();
         assert_eq!(script.questions, ["Run sh -c 'echo removed'?"]);
+        assert_eq!(cleanup.freed(), None);
     }
 
     #[test]
@@ -441,6 +452,7 @@ mod tests {
         assert!(script.questions.is_empty());
         assert_eq!(render(&*cleanup.listing(VIEW)), "");
         assert!(cleanup.dry_run_work().is_empty());
+        assert_eq!(cleanup.planned_size(), None);
         assert_eq!(render(&*cleanup.outcome(VIEW)), "");
         assert!(!cleanup.has_failed_steps());
     }
@@ -527,6 +539,7 @@ mod tests {
             render(&*cleanup.outcome(VIEW)),
             "\nRan tool-clean.\n  a b|\n  $HOME; rm -rf x|\n"
         );
+        assert_eq!(cleanup.freed(), Some(Size::UNKNOWN));
         assert!(!cleanup.has_failed_steps());
     }
 
@@ -580,6 +593,7 @@ mod tests {
             "\nFailed\n  x tool-clean: sh -c 'echo removing; echo disk full >&2; exit 1' exited \
              with code 1\n    removing\n    disk full\n"
         );
+        assert_eq!(cleanup.freed(), None);
         assert!(cleanup.has_failed_steps());
     }
 

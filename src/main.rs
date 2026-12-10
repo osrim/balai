@@ -52,7 +52,7 @@ use target::command::{Cleanup, Deadlines};
 use target::containers::{Containers, Runtime};
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
-use target::{LeftOut, Target, View};
+use target::{FreedTotal, LeftOut, PlanTotal, Target, View};
 use term::Decision;
 
 const WRONG_ARGUMENTS: u8 = 2;
@@ -141,6 +141,9 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     if stopped {
         return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
     }
+    screen.print(&FreedTotal(target::run_total(
+        run.targets.iter().map(|target| target.freed()),
+    )))?;
     Ok(exit_code(!run.has_failed_steps()))
 }
 
@@ -237,7 +240,10 @@ impl Run<'_> {
         screen.print(&LeftOut {
             names: &self.left_out,
             width: view.width,
-        })
+        })?;
+        screen.print(&PlanTotal(target::run_total(
+            self.targets.iter().map(|target| target.planned_size()),
+        )))
     }
 
     fn has_failed_steps(&self) -> bool {

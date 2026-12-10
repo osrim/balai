@@ -108,6 +108,11 @@ impl Removal {
         !self.failures.is_empty()
     }
 
+    /// The space the removals freed, `None` when they removed nothing.
+    pub fn freed(&self) -> Option<Size> {
+        (self.removed > 0).then_some(self.freed)
+    }
+
     /// What the run removed and kept, after the questions; empty when it asked nothing.
     pub fn outcome<'a>(&'a self, noun: &'a Noun, home: &'a Path, width: usize) -> Outcome<'a> {
         Outcome {
