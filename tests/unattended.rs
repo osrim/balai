@@ -341,3 +341,18 @@ fn keeps_the_last_30_runs() {
     );
     assert!(is_header(headers[29]), "{log}");
 }
+
+#[test]
+fn logs_the_config_error_that_stops_a_run() {
+    let fixture = Fixture::new();
+    fixture.write_config("scan_folders = \n");
+
+    let output = unattended(&fixture, &[]);
+
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let log = fs::read_to_string(run_log(&fixture)).expect("the log");
+    let (header, rest) = log.split_once('\n').expect("a header line");
+    assert!(is_header(header), "{log}");
+    assert_eq!(rest, format!("{stderr}exit code 1\n"));
+}

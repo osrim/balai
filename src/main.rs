@@ -88,6 +88,26 @@ fn print_completion(shell: cli::Shell) -> anyhow::Result<u8> {
 fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<u8> {
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
+    let _lock = if args.dry_run {
+        None
+    } else {
+        let Some(lock) = lock::acquire(&home)? else {
+            if args.unattended {
+                let held = format!("{}, so this unattended run removes nothing", lock::HELD);
+                screen.show(&format!("{held}\n"))?;
+                if let Err(failed) = RunLog::one_line(&home, &held) {
+                    screen.show(&failed)?;
+                    return Ok(FAILED);
+                }
+                return Ok(SUCCEEDED);
+            }
+            bail!(lock::held());
+        };
+        if args.unattended {
+            screen.log_to(RunLog::start(&home));
+        }
+        Some(lock)
+    };
     let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     let config = config::read(&config_path, &home)?;
     let stdout_columns = io::stdout()
@@ -134,21 +154,6 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     }
     if !args.unattended {
         require_terminal(io::stdin().is_terminal() && io::stderr().is_terminal(), env)?;
-    }
-    let Some(_lock) = lock::acquire(&home)? else {
-        if args.unattended {
-            let held = format!("{}, so this unattended run removes nothing", lock::HELD);
-            screen.show(&format!("{held}\n"))?;
-            if let Err(failed) = RunLog::one_line(&home, &held) {
-                screen.show(&failed)?;
-                return Ok(FAILED);
-            }
-            return Ok(SUCCEEDED);
-        }
-        bail!(lock::held());
-    };
-    if args.unattended {
-        screen.log_to(RunLog::start(&home));
     }
     let mut run = match planner.plan(env, screen) {
         Ok(run) => run,
