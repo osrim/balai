@@ -126,6 +126,10 @@ attached, so an unattended run never waits for input.
   place worktrees relative to each repository, such as Worktrunk, Claude Code,
   Zed, and VS Code's worktrees, don't qualify: a repository under a root
   already brings in its linked worktrees.
+- balai doesn't read the lists of folders a tool has opened, such as Claude
+  Code's `projects` in `~/.claude.json` or Codex's `[projects]` tables. The
+  scan of the home folder finds those repositories, and you add any other
+  folder as a root.
 - balai counts a known tool when its config or one of its folders exists, and
   never checks that the app is installed. It honors the tools' environment
   variables, such as `T3CODE_HOME`, `CODEX_HOME`, and `GHQ_ROOT`.
