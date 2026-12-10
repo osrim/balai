@@ -64,6 +64,8 @@ pub struct PathTarget {
     /// Absolute, with `~` expanded.
     pub patterns: Vec<PathBuf>,
     pub older_than: Duration,
+    /// Set by `type = "file"`: a match of another type, such as a folder or a symlink, stays.
+    pub files_only: bool,
 }
 
 /// The targets balai ships, in the format users write. A user's table overrides the keys it sets.
@@ -76,8 +78,9 @@ paths = ["~/.codex/.tmp/git-*"]
 older_than = "14d"
 
 [t3-logs]
-paths = ["~/.t3/userdata/logs/*.*", "~/.t3/userdata/logs/*/*.*"]
+paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
 older_than = "14d"
+type = "file"
 "#;
 
 const WORKTRUNK_TRASH: &str = "worktrunk-trash";
@@ -91,6 +94,8 @@ struct Table {
     enabled: Option<bool>,
     paths: Option<toml::Value>,
     older_than: Option<toml::Value>,
+    #[serde(rename = "type")]
+    entry_type: Option<toml::Value>,
     command: Option<IgnoredAny>,
     requires: Option<IgnoredAny>,
     dry_run: Option<IgnoredAny>,
@@ -102,6 +107,7 @@ impl Table {
             enabled: user.enabled.or(self.enabled),
             paths: user.paths.or(self.paths),
             older_than: user.older_than.or(self.older_than),
+            entry_type: user.entry_type.or(self.entry_type),
             command: user.command.or(self.command),
             requires: user.requires.or(self.requires),
             dry_run: user.dry_run.or(self.dry_run),
@@ -112,6 +118,7 @@ impl Table {
         [
             ("paths", self.paths.is_some()),
             ("older_than", self.older_than.is_some()),
+            ("type", self.entry_type.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, set)| set.then_some(key))
@@ -246,8 +253,8 @@ fn path_target(
                 path_keys.join(", "),
                 command_keys.join(", ")
             ),
-            "a path target takes paths and older_than; a command target takes command, requires \
-             and dry_run",
+            "a path target takes paths, older_than and type; a command target takes command, \
+             requires and dry_run",
         ));
     }
     let Some(paths) = table.paths else {
@@ -278,6 +285,18 @@ fn path_target(
             r#"give an age in days, such as older_than = "14d""#,
         )
     })?;
+    let files_only = match table.entry_type.map(toml::Value::try_into::<String>) {
+        None => Ok(false),
+        Some(Ok(text)) if text == "file" => Ok(true),
+        Some(Ok(text)) => Err(format!("{text:?}")),
+        Some(Err(error)) => Err(error.to_string()),
+    }
+    .map_err(|shown| {
+        (
+            format!("[targets.{name}] has an invalid type: {shown}"),
+            r#"set type = "file" to match files only, or leave type out to match any path"#,
+        )
+    })?;
     let patterns = paths
         .into_iter()
         .map(|path| {
@@ -299,6 +318,7 @@ fn path_target(
         name,
         patterns,
         older_than,
+        files_only,
     })
 }
 
@@ -530,6 +550,7 @@ mod tests {
             name: name.to_owned(),
             patterns: patterns.iter().map(PathBuf::from).collect(),
             older_than: DAY * days,
+            files_only: false,
         }
     }
 
@@ -541,14 +562,17 @@ mod tests {
                 worktrunk_trash: true,
                 paths: vec![
                     path_target("codex-tmp", &["/Users/someone/.codex/.tmp/git-*"], 14),
-                    path_target(
-                        "t3-logs",
-                        &[
-                            "/Users/someone/.t3/userdata/logs/*.*",
-                            "/Users/someone/.t3/userdata/logs/*/*.*",
-                        ],
-                        14,
-                    ),
+                    PathTarget {
+                        files_only: true,
+                        ..path_target(
+                            "t3-logs",
+                            &[
+                                "/Users/someone/.t3/userdata/logs/*",
+                                "/Users/someone/.t3/userdata/logs/*/*",
+                            ],
+                            14,
+                        )
+                    },
                 ],
             }
         );
@@ -593,6 +617,37 @@ mod tests {
                 &["/Users/someone/.cache/tool/*", "/srv/tmp/*.log"],
                 7
             )
+        );
+    }
+
+    #[test]
+    fn type_file_limits_a_path_target_to_files() {
+        let targets = targets_of(
+            "[targets.old-cache]\npaths = [\"~/.cache/tool/*\"]\nolder_than = \"7d\"\n\
+             type = \"file\"\n",
+        );
+
+        assert!(targets.paths[1].files_only, "{:?}", targets.paths[1]);
+    }
+
+    #[test]
+    fn a_type_other_than_file_is_an_error_that_names_the_target_and_the_key() {
+        assert_eq!(
+            invalid_target("[targets.t3-logs]\ntype = \"dir\"\n"),
+            "error: invalid config at ~/.config/balai/config.toml\n  \
+             [targets.t3-logs] has an invalid type: \"dir\"\n\
+             hint: set type = \"file\" to match files only, or leave type out to match any \
+             path\n"
+        );
+    }
+
+    #[test]
+    fn a_type_that_is_not_a_string_is_an_error_that_names_the_target_and_the_key() {
+        let shown = invalid_target("[targets.t3-logs]\ntype = 1\n");
+
+        assert!(
+            shown.contains("[targets.t3-logs] has an invalid type: "),
+            "{shown}"
         );
     }
 
@@ -714,12 +769,17 @@ mod tests {
 
     #[test]
     fn the_worktrunk_trash_target_takes_no_path_keys() {
-        let shown = invalid_target("[targets.worktrunk-trash]\nolder_than = \"7d\"\n");
+        for key in ["older_than = \"7d\"", "type = \"file\""] {
+            let shown = invalid_target(&format!("[targets.worktrunk-trash]\n{key}\n"));
+            let name = key.split(' ').next().unwrap();
 
-        assert!(
-            shown.contains("[targets.worktrunk-trash] has older_than, which it doesn't take"),
-            "{shown}"
-        );
+            assert!(
+                shown.contains(&format!(
+                    "[targets.worktrunk-trash] has {name}, which it doesn't take"
+                )),
+                "{shown}"
+            );
+        }
     }
 
     #[test]

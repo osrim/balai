@@ -141,8 +141,9 @@ paths = ["~/.codex/.tmp/git-*"]
 older_than = "14d"
 
 [targets.t3-logs]
-paths = ["~/.t3/userdata/logs/*.*", "~/.t3/userdata/logs/*/*.*"]
+paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
 older_than = "14d"
+type = "file"
 ```
 
 - `roots` (required): the folders that hold your projects. balai looks for
@@ -161,6 +162,9 @@ older_than = "14d"
     `*` matches any part of a name and `?` matches one character. Neither
     matches the `.` that starts a hidden name, so write `.*` to match one.
   - `older_than`: an age in days, such as `"14d"`.
+  - `type` (optional): set it to `"file"` to remove only regular files, so a
+    folder or a symlink that matches stays. Without it, a match of any type
+    goes.
 
 To add a path target, give it a table of its own:
 

@@ -115,8 +115,11 @@ impl Target for Paths<'_> {
     }
 
     fn plan(&mut self, progress: &dyn Progress) {
-        let cutoff = self.cutoff;
+        let (cutoff, target) = (self.cutoff, self.target);
         for path in self.matches() {
+            if !of_type(target, &path) {
+                continue;
+            }
             if let Err(refusal) = inside_home(&path, self.home) {
                 self.skipped.push(Skipped {
                     path,
@@ -167,10 +170,10 @@ impl Target for Paths<'_> {
     }
 
     fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let (cutoff, home) = (self.cutoff, self.home);
+        let (cutoff, home, target) = (self.cutoff, self.home, self.target);
         let recheck = |path: &Path| -> Result<bool> {
             inside_home(path, home)?;
-            Ok(unchanged_since(path, cutoff))
+            Ok(of_type(target, path) && unchanged_since(path, cutoff))
         };
         let batch = Batch {
             noun: &self.noun,
@@ -202,6 +205,11 @@ fn inside_home(path: &Path, home: &Path) -> Result<()> {
     safety::removable(path, home)?;
     safety::removable_entry(path, home)?;
     Ok(())
+}
+
+/// Whether `path` is of the type the target removes, read without following a symlink.
+fn of_type(target: &PathTarget, path: &Path) -> bool {
+    !target.files_only || fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 /// Whether nothing at `path`, or anywhere inside it when it is a folder, changed since `cutoff`;
@@ -345,6 +353,7 @@ mod tests {
                     .map(|pattern| self.home.join(pattern))
                     .collect(),
                 older_than: DAY * 14,
+                files_only: false,
             }
         }
 
@@ -449,6 +458,68 @@ mod tests {
     }
 
     #[test]
+    fn a_files_only_target_removes_the_files_and_leaves_a_folder_whose_name_matches() {
+        let home = Home::new();
+        let log = home.file("logs/provider.old/events.log", 10, OLD);
+        let keep = home.file("logs/provider.old/.keep", 10, OLD);
+        age_path(&home.home.join("logs/provider.old"), OLD);
+        let target = PathTarget {
+            files_only: true,
+            ..home.target(&["logs/*", "logs/*/*"])
+        };
+        let mut paths = planned(&target, &home);
+        assert_eq!(candidates(&paths, &home), ["logs/provider.old/events.log"]);
+
+        let (_, applied) = apply(&mut paths, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert!(!log.exists() && keep.exists());
+    }
+
+    #[test]
+    fn a_files_only_target_skips_a_symlink_match() {
+        let home = Home::new();
+        home.file("keep/file.log", 10, OLD);
+        fs::create_dir_all(home.home.join("logs")).unwrap();
+        symlink(
+            home.home.join("keep/file.log"),
+            home.home.join("logs/link.log"),
+        )
+        .unwrap();
+        let target = PathTarget {
+            older_than: Duration::ZERO,
+            files_only: true,
+            ..home.target(&["logs/*"])
+        };
+
+        let paths = planned(&target, &home);
+
+        assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+        assert_eq!(render(&*paths.listing(VIEW)), "");
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_folder_after_the_plan_is_kept_by_a_files_only_target() {
+        let home = Home::new();
+        let log = home.file("logs/server.log", 10, OLD);
+        let target = PathTarget {
+            files_only: true,
+            ..home.target(&["logs/*"])
+        };
+        let mut paths = planned(&target, &home);
+        fs::remove_file(&log).unwrap();
+        home.file("logs/server.log/inner", 10, OLD);
+        age_path(&log, OLD);
+
+        let (_, applied) = apply(&mut paths, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert!(log.join("inner").exists());
+        assert_eq!(render(&*paths.outcome(VIEW)), "\nKept 1 codex-tmp path.\n");
+        assert!(!paths.has_failed_steps());
+    }
+
+    #[test]
     fn a_target_whose_patterns_match_nothing_adds_nothing_and_asks_nothing() {
         let home = Home::new();
         let target = home.target(&[".codex/.tmp/git-*"]);
@@ -494,6 +565,7 @@ mod tests {
             name: "home".to_owned(),
             patterns: vec![home.home.clone()],
             older_than: Duration::ZERO,
+            files_only: false,
         };
 
         let paths = planned(&target, &home);
