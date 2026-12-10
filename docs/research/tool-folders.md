@@ -1,9 +1,9 @@
 # Where developer tools store repository and worktree folders
 
-Research for OSR-703, gathered on 2026-12-10. This page lists, for each
-developer tool, whether it stores a repositories folder, a worktrees folder, or
-a list of known projects, and where balai can read it on macOS. It states facts
-and recommends nothing.
+Research for OSR-703 and OSR-744, gathered on 2026-12-10. This page lists, for
+each developer tool, whether it stores a repositories folder, a worktrees
+folder, or a list of known projects, and where balai can read it on macOS. It
+states facts and recommends nothing.
 
 Each fact carries one of these marks:
 
@@ -28,11 +28,11 @@ Terms on this page:
 | Worktrunk | No | Yes, as a path template | `~/.config/worktrunk/config.toml` | TOML | `worktree-path`, `[projects."<id>"].worktree-path` | `{{ repo_path }}/../{{ repo }}.{{ branch \| sanitize }}` (a sibling of the repository) | Documented |
 | Orca | Suggestion only | Yes | `~/Library/Application Support/orca/profiles/<profile>/profile-state.db` | SQLite, JSON payload | table `profile_state_documents`, domain `settings`, keys `workspaceDir`, `nestWorkspaces`, `workspaceDirHistory` | Worktrees in `~/orca/workspaces`. New projects suggested in `~/orca/projects` | Undocumented, internal |
 | Conductor | Not found | Yes | Not found (app data in `~/Library/Application Support/com.conductor.app`) | Not found | Not found | `~/conductor/workspaces/<repo>/<workspace>` | Default documented, setting storage undocumented |
-| Codex app | No | Yes | `~/.codex/.codex-global-state.json` for known projects. Worktree root key not found | JSON | `electron-saved-workspace-roots`, `local-projects` | `$CODEX_HOME/worktrees`, so `~/.codex/worktrees` | Default documented, state file undocumented |
-| Codex CLI | No | No | `~/.codex/config.toml` | TOML | `[projects."<path>"]` | None | Documented |
+| Codex app | No | Yes | `$CODEX_HOME/config.toml` for the worktree root. `~/.codex/.codex-global-state.json` for known projects | TOML, JSON | `[desktop]` key `git-worktree-root`. In the state file: `electron-saved-workspace-roots`, `local-projects` | `$CODEX_HOME/worktrees`, so `~/.codex/worktrees` | Default documented, key read from source, state file undocumented |
+| Codex CLI | No | Yes, shared with the app | `~/.codex/config.toml` | TOML | `[projects."<path>"]`, `[desktop]` key `git-worktree-root` | `$CODEX_HOME/worktrees` | Documented, worktree root read from source |
 | Claude Code | No | Yes, per repository | `~/.claude/settings.json`, `~/.claude.json` | JSON | `worktree.location` (Desktop SSH sessions only), `projects` | `<repo>/.claude/worktrees/<name>` | Documented |
 | Claude Desktop | No | Yes | Not found (app data in `~/Library/Application Support/Claude`) | Not found | Not found | `<project-root>/.claude/worktrees/` | Default documented, setting storage undocumented |
-| Cursor | No | Yes, fixed | None | None | None | `~/.cursor/worktrees` (forum answer), `~/.grok/worktrees/<repo>/<name>` for the terminal UI (docs) | Path not in the official docs |
+| Cursor | No | Yes, fixed | None | None | None | `~/.cursor/worktrees/<repo>/<name>` (forum answer and a Cursor log), `~/.grok/worktrees/<repo>/<name>` for the terminal UI (docs) | Path not in the official docs |
 | VS Code | Yes | Per repository, remembered | `~/Library/Application Support/Code/User/settings.json`, `.../User/globalStorage/state.vscdb` | JSON with comments, SQLite | `git.defaultCloneDirectory`, `git.scanRepositories`. In SQLite: `ItemTable` key `vscode.git` | Clone dialog opens in `~`. Worktrees in `<parent>/<repo>.worktrees/<name>` | Settings documented, SQLite state internal |
 | Zed | No | Yes, relative | `~/.config/zed/settings.json`, `~/Library/Application Support/Zed/db/0-stable/db.sqlite` | JSON with comments, SQLite | `git.worktree_directory`. In SQLite: table `workspaces`, column `paths` | `../worktrees`, so `<parent>/worktrees/<repo>/` | Setting in default settings, SQLite internal |
 | GitHub Desktop | Yes | No | Electron local storage of the app | LevelDB | `last-clone-location` | `~/Documents/GitHub` | Undocumented, internal |
@@ -46,6 +46,26 @@ Terms on this page:
 | Gemini CLI | No | Yes, per repository | None | None | None | `<repo>/.gemini/worktrees/<name>` | Documented, experimental |
 | Windsurf | No | Yes, fixed | None | None | None | `~/.windsurf/worktrees/<repo_name>` | Documented |
 | Vibe Kanban | No | Yes | Not found | Not found | Not found | `$TMPDIR/vibe-kanban/worktrees` | Default documented |
+| Herdr | No | Yes | `~/.config/herdr/config.toml` | TOML | `[worktrees]` key `directory` | `~/.herdr/worktrees` | Documented |
+| RepoBar | Yes | Per repository | `~/Library/Preferences/com.steipete.repobar.plist` | Property list, with the settings as JSON in a data value | `com.steipete.repobar.settings`, then `settings.localProjects.rootPath` and `settings.localProjects.worktreeFolderName` | No repositories folder until set. Worktrees in `<repo>/.work/<branch>` | Setting documented, storage read from source |
+| Kiro | Yes, from VS Code | Per repository, from VS Code | `~/Library/Application Support/Kiro/User/settings.json` | JSON with comments | `git.defaultCloneDirectory` | Clone dialog opens in `~` | Inferred from its Code OSS base |
+| GitHub Copilot CLI | No | Yes, as a path template | `~/.copilot/settings.json` | JSON | `worktreePathTemplate` | `<repo>.worktrees/<branchSlug>` (a sibling of the repository) | Documented in the CLI's help |
+| GitKraken CLI | No | No | `~/.gk/repoMapping.json` for known projects | JSON | None | `gk ws clone` takes the folder as an argument | Undocumented |
+| Rex | No | No | `~/.config/rex/init.lua` | Lua | None | None | Documented |
+
+## Depths
+
+The depth is the number of levels from a tool's folder down to a repository or
+worktree. This table covers the tools that name one folder.
+
+| Tool | Folder | Layout below the folder | Depth | Source |
+| --- | --- | --- | --- | --- |
+| `gwq` | Worktrees | `<host>/<owner>/<repo>/<branch>` | 4 with the default `naming.template` | D, S |
+| Codex app and CLI | Worktrees | `<bucket>/<repo>`, the bucket being 4 hex characters | 2 | S |
+| Cursor | Worktrees | `<repo>/<name>` | 2 | Forum log, D for one subfolder per workspace |
+| Herdr | Worktrees | `<repo>/<branch-slug>` | 2 | D, S |
+| RepoBar | Repositories | `<repo>` for its clones. Its scan looks up to 4 levels down | 1 | S |
+| Kiro | Repositories | `<repo>`, as VS Code | 1 | I |
 
 ## T3 Code
 
@@ -192,17 +212,40 @@ folder wasn't found.
 
 ## Codex app and CLI
 
-The Codex app has a worktrees folder. The CLI has neither folder. Both keep a
-list of known projects.
+The Codex app and the CLI share one worktrees folder. Neither has a
+repositories folder. Both keep a list of known projects.
 
 - **Worktrees folder:** the app creates managed worktrees under
   `$CODEX_HOME/worktrees` by default. **Settings > Worktrees > Worktree root**
   changes it. (D:
-  [Worktrees](https://developers.openai.com/codex/app/worktrees))
+  [Worktrees](https://developers.openai.com/codex/app/worktrees), which
+  redirected to
+  [learn.chatgpt.com](https://learn.chatgpt.com/docs/environments/git-worktrees)
+  on 2026-12-10)
 - **`CODEX_HOME`:** defaults to `~/.codex`. (D:
   [Advanced config](https://developers.openai.com/codex/config-advanced))
-- **Where the worktree root is stored:** not found. The docs name no file, and
-  this Mac never changed the setting.
+- **Where the worktree root is stored:** the key `git-worktree-root` in the
+  `[desktop]` table of `$CODEX_HOME/config.toml`. It must be an absolute path.
+  An empty or missing value means `$CODEX_HOME/worktrees`. The same table
+  holds `worktree-auto-cleanup-enabled` (default `true`) and
+  `worktree-keep-count` (default 15). (S:
+  [`codex-rs/worktree/src/settings.rs`](https://github.com/openai/codex/blob/main/codex-rs/worktree/src/settings.rs),
+  `from_desktop_config`, and
+  [`codex-rs/exec/src/lib.rs`](https://github.com/openai/codex/blob/main/codex-rs/exec/src/lib.rs),
+  which passes `config_toml.desktop`.) The source says these settings are
+  "shared with Desktop". That the app writes the key there, and not only reads
+  it, is inferred from that comment. (I.) `config.toml` here has no
+  `[desktop]` table. (O)
+- **Layout:** `<root>/<bucket>/<repo>`. The bucket is the first 4 hex
+  characters of a random UUID, and `<repo>` is the folder name of the source
+  repository. A test states "Desktop expects the repository name underneath
+  the hash bucket". On macOS the root gets a `.metadata_never_index` file. (S:
+  [`codex-rs/worktree/src/paths.rs`](https://github.com/openai/codex/blob/main/codex-rs/worktree/src/paths.rs)
+  `allocate_worktree_root`,
+  [`codex-rs/worktree/tests/worktree.rs`](https://github.com/openai/codex/blob/main/codex-rs/worktree/tests/worktree.rs))
+- **CLI worktrees:** `codex --worktree` runs a session in a new managed
+  worktree. (O: `codex --help`.) The CLI uses the app's root and leaves
+  automatic cleanup off. (S: `settings.rs`, `for_cli`)
 - **Known projects, CLI:** `~/.codex/config.toml` has one
   `[projects."<absolute path>"]` table per trusted project or worktree, with
   `trust_level`. (D:
@@ -214,7 +257,7 @@ list of known projects.
   `id`, `name`, and `rootPaths`). (O)
 - **Stability:** `config.toml` and the default worktrees folder are
   documented. The global state file is undocumented.
-- **Installed when:** `codex` is on `PATH` (codex-cli 0.174.0 here), or
+- **Installed when:** `codex` is on `PATH` (codex-cli 0.175.0 here), or
   `~/.codex` exists. `~/Library/Application Support/com.openai.codex` and
   `~/Library/Application Support/Codex` exist here although no Codex app is in
   `/Applications`, so those folders alone don't prove the app is installed.
@@ -273,6 +316,13 @@ Cursor creates worktrees in a fixed folder and has no setting for it.
   `~/.cursor/worktrees` and that no setting changes it. (Forum, not official
   docs:
   [Configure worktree location](https://forum.cursor.com/t/configure-worktree-location/149222))
+- **Layout:** `~/.cursor/worktrees/<repo>/<name>`. A Cursor log posted in
+  January 2026 shows the `worktreePath`
+  `/Users/myuser/.cursor/worktrees/myrepo/wws`. (Forum, not official docs:
+  [Worktrees.json does not work - MacOS](https://forum.cursor.com/t/worktrees-json-does-not-work-macos/148649).)
+  The docs speak of "the machine worktree root" and "each workspace
+  subdirectory", which matches one folder level per repository. (D: the
+  Agents Window page)
 - **Worktrees folder, terminal UI:** `~/.grok/worktrees/<repo>/<name>`. (D:
   [Worktrees in the Terminal UI](https://docs.grok.com/build/features/worktrees))
 - **Related settings:** `cursor.worktreeCleanupIntervalHours` and
@@ -323,7 +373,7 @@ folder for each repository.
   exists (version 1.149.0 here), or
   `~/Library/Application Support/Code` exists. (O.) Forks keep the layout
   under another folder name, such as `~/Library/Application Support/Kiro`.
-  (O: the folder exists here. Its contents weren't read.)
+  (O.) See [Kiro](#kiro).
 
 ## Zed
 
@@ -442,6 +492,188 @@ XML files of each product and version.
   the `JetBrains` folder holds only `Rubymine/consentOptions`, with no
   `options` folder, so no XML file was observed. (O)
 
+## Herdr
+
+Herdr stores a worktrees folder as one key in a TOML file.
+
+- **Settings file:** `~/.config/herdr/config.toml`. `XDG_CONFIG_HOME` moves
+  the folder to `$XDG_CONFIG_HOME/herdr`, and `HERDR_CONFIG_PATH` names the
+  file itself. (S:
+  [`src/config/io.rs`](https://github.com/herdrdev/herdr/blob/v0.9.5/src/config/io.rs)
+  `config_dir`, `config_path`, and
+  [`src/config.rs`](https://github.com/herdrdev/herdr/blob/v0.9.5/src/config.rs)
+  `CONFIG_PATH_ENV_VAR`)
+- **Key:** `directory` in the `[worktrees]` table, default
+  `"~/.herdr/worktrees"`. The config reference calls it the "Root directory
+  under which Herdr creates <repo>/<branch-slug> checkouts". (D:
+  [config reference](https://github.com/herdrdev/herdr/blob/v0.9.5/docs/next/website/src/data/config-reference.json).
+  S:
+  [`src/config/model.rs`](https://github.com/herdrdev/herdr/blob/v0.9.5/src/config/model.rs).
+  O: `herdr --default-config`)
+- **Layout:** `<directory>/<repo>/<branch-slug>`. `<repo>` is the folder name
+  of the main repository. The slug lowercases the branch and turns `/` and
+  spaces into `-`, so `worktree/brave-river` becomes `worktree-brave-river`.
+  (D:
+  [CLI reference](https://github.com/herdrdev/herdr/blob/v0.9.5/docs/next/website/src/content/docs/cli-reference.mdx).
+  S:
+  [`src/worktree.rs`](https://github.com/herdrdev/herdr/blob/v0.9.5/src/worktree.rs)
+  `default_checkout_path`, `branch_to_path_slug`, and
+  [`src/workspace/git/discovery.rs`](https://github.com/herdrdev/herdr/blob/v0.9.5/src/workspace/git/discovery.rs))
+- **How the value resolves:** a leading `~` expands to the home folder. A
+  relative value resolves against the server's current folder. (S:
+  `worktree.rs`, `expand_tilde_absolute_path`)
+- **One worktree elsewhere:** `herdr worktree create --path` places a single
+  checkout outside the folder. (O: `herdr worktree create --help`)
+- **Read it:** no command prints the folder. `herdr worktree list` lists the
+  worktree workspaces. (O: `herdr --help`.) The socket API has no field for
+  the folder. (S: no `worktree_directory` under `src/api`)
+- **On this Mac:** `config.toml` has no `[worktrees]` table, so the default
+  applies, and `~/.herdr/worktrees` doesn't exist. (O: herdr 0.9.5 at
+  `/opt/homebrew/bin/herdr`)
+- **App:** `~/Applications/Herdr.app` keeps its own files in
+  `~/.config/herdr-app`. Its `settings.json` names no folder. (O)
+- **Stability:** documented. The version is below 1.0.
+- **Installed when:** `herdr` is on `PATH`, or `~/.config/herdr` exists. (O)
+
+## RepoBar
+
+RepoBar stores a repositories folder, which it calls the Local Projects
+folder. It creates worktrees inside each repository.
+
+- **Repositories folder:** `localProjects.rootPath`, a string. Release builds
+  leave it unset, and debug builds default to `~/Projects`. (S:
+  [`Sources/RepoBarCore/Settings/UserSettings.swift`](https://github.com/steipete/RepoBar/blob/main/Sources/RepoBarCore/Settings/UserSettings.swift),
+  `LocalProjectsSettings`.) **Preferences > Advanced > Local Projects** sets
+  it. (D: [README](https://github.com/steipete/RepoBar/blob/main/README.md))
+- **Clones:** checking out a repository from the menu clones it into
+  `<rootPath>/<repo>`. (S:
+  [`Sources/RepoBar/StatusBar/StatusBarMenuManager+Actions.swift`](https://github.com/steipete/RepoBar/blob/main/Sources/RepoBar/StatusBar/StatusBarMenuManager+Actions.swift),
+  `checkoutRepoFromMenu`)
+- **Scan:** RepoBar finds repositories up to `localProjects.maxDepth` levels
+  below the folder, default 4. It skips hidden folders and doesn't look inside
+  a repository. (S:
+  [`LocalProjectsService.swift`](https://github.com/steipete/RepoBar/blob/main/Sources/RepoBarCore/LocalProjects/LocalProjectsService.swift)
+  `findGitRepos`,
+  [`Constants.swift`](https://github.com/steipete/RepoBar/blob/main/Sources/RepoBarCore/Support/Constants.swift)
+  `defaultMaxDepth`)
+- **Worktrees:** a new worktree is suggested at
+  `<repo>/<worktreeFolderName>/<branch>`, with `worktreeFolderName` default
+  `.work`. The person can edit the path before it's created. (S:
+  [`LocalGitMenuCoordinator.swift`](https://github.com/steipete/RepoBar/blob/main/Sources/RepoBar/StatusBar/LocalGitMenuCoordinator.swift),
+  `createLocalWorktree`)
+- **Where it lives:** the user defaults domain `com.steipete.repobar`, key
+  `com.steipete.repobar.settings`. The value is data holding a JSON object
+  with `version` and `settings`, and the keys above sit under
+  `settings.localProjects`. (S:
+  [`SettingsStore.swift`](https://github.com/steipete/RepoBar/blob/main/Sources/RepoBarCore/Support/SettingsStore.swift).
+  O: `~/Library/Preferences/com.steipete.repobar.plist`, version 3.) The same
+  object holds `rootBookmarkData`, a security-scoped bookmark of the folder.
+  (O)
+- **Read it:** `repobar settings show` prints the line `Local root:`, and
+  `--json` prints all settings. The app installs the `repobar` CLI from
+  **Preferences > Advanced > CLI**. (D: README and
+  [`docs/cli.md`](https://github.com/steipete/RepoBar/blob/main/docs/cli.md).
+  S: `Sources/repobarcli/SettingsCommands.swift`)
+- **On this Mac:** `rootPath` is `~/repositories`, `maxDepth` 4, and
+  `worktreeFolderName` `.work`. No RepoBar app or `repobar` CLI is installed,
+  but the preferences file and `~/Library/Application Support/RepoBar` remain.
+  (O)
+- **Stability:** the folder setting is documented. Its storage comes from
+  source and carries a schema version.
+- **Installed when:** an app with bundle identifier `com.steipete.repobar`
+  exists, or the preferences file exists. (O)
+
+## Kiro
+
+Kiro is based on Code OSS, so it has VS Code's git settings. It adds no folder
+of its own.
+
+- **Base:** "Kiro is based on Code OSS". (D:
+  [FAQ](https://kiro.dev/faq/))
+- **Settings file:** `~/Library/Application Support/Kiro/User/settings.json`.
+  Here it sets `git.*` keys such as `git.openRepositoryInParentFolders`, and
+  no `git.defaultCloneDirectory`. (O)
+- **Repositories folder:** `git.defaultCloneDirectory`, as in
+  [VS Code](#vs-code). (I: from the Code OSS base and the `git.*` keys in the
+  file. The Kiro app isn't installed here, so its bundled git extension wasn't
+  read.)
+- **Worktrees:** the docs index lists no page about worktrees or clones. (D:
+  [kiro.dev/llms.txt](https://kiro.dev/llms.txt).) The inherited git extension
+  places worktrees next to each repository, as VS Code does. (I)
+- **`~/.kiro`:** holds global settings, login state, session history and agent
+  data. `KIRO_HOME` moves it. It names no repositories or worktrees folder.
+  (D: [Configuration](https://kiro.dev/docs/configuration/))
+- **Installed when:** an app with bundle identifier `dev.kiro.desktop` exists,
+  or `~/Library/Application Support/Kiro` exists. Here only the data folder
+  and the preferences file remain. (O)
+
+## GitHub Copilot CLI
+
+Copilot CLI stores a path template for worktrees. Its default places each
+worktree next to its repository.
+
+- **Settings file:** `$COPILOT_HOME/settings.json`, JSON. `COPILOT_HOME`
+  defaults to `~/.copilot`. A repository can set the same keys in
+  `.github/copilot/settings.json` and `.github/copilot/settings.local.json`.
+  (D: `copilot help config` and `copilot help environment`, version 1.0.124)
+- **Key:** `worktreePathTemplate`, such as `~/src/worktrees/{repo}/{branch}`.
+  The fields are `{repoPath}`, `{repo}` (the repository's folder name),
+  `{branch}` (slashes nest), and `{branchSlug}` (slashes become dashes). When
+  unset, worktrees go to `<repo>.worktrees/<branchSlug>`. (D: `copilot help
+  config`)
+- **Creating worktrees:** the `--worktree` option starts a session in a new
+  worktree. (O: `copilot --help`)
+- **Read it:** `copilot config --list` lists the settings. (D:
+  `copilot help config`. O: it ran here)
+- **Known projects:** `config.json`, JSON with comments, holds
+  `trustedFolders`, and the CLI manages it. (D: same)
+- **On this Mac:** `settings.json` sets no `worktreePathTemplate`. (O.)
+  `~/.config/github-copilot` holds `apps.json` and `versions.json` from the
+  editor plugins, with no folder. (O)
+- **Stability:** documented in the CLI's own help.
+- **Installed when:** `copilot` is on `PATH` (here `/opt/homebrew/bin/copilot`),
+  or `~/.copilot` exists. (O)
+
+## GitKraken CLI
+
+The GitKraken CLI stores no folder. It keeps a list of known clones.
+
+- **Clones:** `gk ws clone <name> <root-path>` takes the folder as an argument
+  on each call. (O: `gk ws clone --help`, gk 3.1.78)
+- **Work items:** `gk work start` creates branches across a workspace's
+  repositories, and no worktrees. (O: `gk work start --help`.) `gk work` and
+  `gk workspace` are deprecated as of 3.1.76. (D:
+  [Work items](https://help.gitkraken.com/cli/gk-cli-work-items/))
+- **Known projects:** `~/.gk/repoMapping.json` maps each remote URL or
+  provider name to the `paths` of its local clones, 71 entries here.
+  `~/.gk/localWorkspaces.json` and `~/.gk/cloudWorkspaces.json` are empty here.
+  (O)
+- **Settings:** `~/Library/Application Support/GitKrakenCLI/settings.json`
+  names no folder. (O)
+- **Installed when:** `~/.gk` or `~/Library/Application Support/GitKrakenCLI`
+  exists. Here `gk` isn't on `PATH`, and the binary is
+  `~/Library/Application Support/GitKrakenCLI/gk`. (O)
+
+## Rex
+
+Rex is a terminal multiplexer. It stores no folder and creates no worktrees.
+
+- **Config:** `rex/init.lua` in `$XDG_CONFIG_HOME` or `~/.config`, Lua.
+  `REX_CONFIG` names the file. It doesn't exist here. (O: `rex config --help`)
+- **Folders:** `rex new --cwd` takes a working folder for each session. (O:
+  `rex new --help`.) The docs index names no worktree or clone feature. (D:
+  [Rex docs](https://www.superlogical.com/rex/docs))
+- **Worktrees:** when it imports Herdr's keybindings, the app reports
+  `new_worktree`, `open_worktree` and `remove_worktree` as an action that
+  "manages Git worktrees, which Rex has no counterpart for". (O: strings in
+  the app binary)
+- **App preferences:** `~/Library/Preferences/com.superlogical.rex.plist`
+  holds window, theme and server keys, and no folder. (O)
+- **Installed when:** `/Applications/Rex Beta.app` exists, bundle identifier
+  `com.superlogical.rex`, version 0.1.0. The CLI ships inside
+  `~/Library/Application Support/com.superlogical.rex/RexServer` and isn't on
+  `PATH` here. (O)
+
 ## Other tools that create worktrees
 
 These tools were checked against their docs or source only. None is installed
@@ -451,6 +683,15 @@ on this Mac.
   `~/.config/gwq/config.toml` (TOML), default `~/worktrees`. A repository can
   set its own `basedir`. `gwq config get worktree.basedir` prints it. (D:
   [README](https://github.com/d-kuro/gwq/blob/main/README.md))
+- **`gwq` layout:** `naming.template` defaults to
+  `{{.Host}}/{{.Owner}}/{{.Repository}}/{{.Branch}}`, and `/` and `:` in the
+  branch become `-`, so a worktree sits at
+  `<basedir>/<host>/<owner>/<repo>/<branch>`, depth 4. Another template
+  changes the depth: `{{.Repository}}/{{.Branch}}` gives 2. The config folder
+  is always `~/.config/gwq`, and no environment variable moves it. A
+  `.gwq.toml` in the current folder is merged on top. (D: README. S:
+  [`internal/config/config.go`](https://github.com/d-kuro/gwq/blob/main/internal/config/config.go),
+  [`internal/template/template.go`](https://github.com/d-kuro/gwq/blob/main/internal/template/template.go))
 - **git-worktree-runner (`git gtr`):** worktrees folder `gtr.worktrees.dir`,
   read from a repository's `.gtrconfig`, then `git config --global`, then
   `git config --system`. It takes an absolute path, a path relative to the
@@ -488,16 +729,17 @@ on this Mac.
   older versions used another file than `profile-state.db`.
 - Conductor: the file and key of the default workspace location, the folder
   for a repository cloned from a URL, and the bundle identifier of the app.
-- Codex app: the file and key of **Worktree root**.
+- Codex app: whether the app writes **Worktree root** to `[desktop]` in
+  `config.toml`. The source shows the CLI reading it there.
 - Claude Desktop: the file and key of **Worktree location** for local
   sessions.
-- Cursor: the Agents Window worktree root, which only a forum answer names,
-  and how to detect the app.
+- Cursor: the Agents Window worktree root and its `<repo>/<name>` layout,
+  which only forum posts name, and how to detect the app.
 - GitHub Desktop: the local storage path on disk, the bundle identifier, and
   where the list of repositories lives.
 - JetBrains IDEs: the XML files on a real install, and whether the IDEs have a
   worktrees folder.
 - OpenCode: the default worktrees folder and the global config path.
 - Vibe Kanban: the file that stores **Workspace Directory**.
-- Tools seen on this Mac and not investigated: Rex, Herdr, Kiro, RepoBar,
-  GitKraken CLI, and GitHub Copilot CLI.
+- Kiro: its bundled git extension, which would confirm
+  `git.defaultCloneDirectory`.
