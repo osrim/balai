@@ -1,0 +1,2 @@
+error: a scan folder in ~/.config/balai/config.toml is not absolute: projects
+hint: start it with / or ~/

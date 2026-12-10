@@ -87,7 +87,7 @@ impl Recorder {
 impl Progress for Recorder {
     fn phase(&self, phase: Phase) {
         self.record(match phase {
-            Phase::Discovery { roots } => format!("discovery {roots:?}"),
+            Phase::Discovery { scan_folders } => format!("discovery {scan_folders:?}"),
             Phase::Counted { activity, items } => format!("{activity} {items:?}"),
             Phase::Removal { items } => format!("{} {items:?}", progress::REMOVING),
         });
@@ -457,10 +457,10 @@ impl Fixture {
     }
 
     fn plan_as(&self, deadline: Duration, github: &mut GitHub, progress: &dyn Progress) -> Plan {
-        let roots = [self.home.join("projects")];
+        let scan_folders = [self.home.join("projects")];
         worktrees::plan(
-            worktrees::discover(&roots, &[]).expect("no --repo value to miss"),
-            &roots,
+            worktrees::discover(&scan_folders, &[]).expect("no --repo value to miss"),
+            &scan_folders,
             SystemTime::now() + Duration::from_secs(60),
             &self.home,
             deadline,

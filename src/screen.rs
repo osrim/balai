@@ -222,7 +222,7 @@ mod tests {
     /// A live line that logs each draw as `live: <bytes>`.
     fn live_line(log: &Log) -> LiveLine {
         let phase = Phase::Discovery {
-            roots: vec!["~/projects".to_owned()],
+            scan_folders: vec!["~/projects".to_owned()],
         };
         LiveLine::start(Box::new(buffered("live", log)), Decision::PLAIN, 80, phase)
     }

@@ -37,8 +37,8 @@ impl Progress for Silent {
 }
 
 pub enum Phase {
-    /// Finding repositories under the roots, written as `~/` paths: no count.
-    Discovery { roots: Vec<String> },
+    /// Finding repositories under the scan folders, written as `~/` paths: no count.
+    Discovery { scan_folders: Vec<String> },
     /// Counts the items finished.
     Counted {
         activity: &'static str,
@@ -71,8 +71,8 @@ struct State {
 impl State {
     fn new(phase: Phase, now: Instant) -> Self {
         let (activity, items, count) = match phase {
-            Phase::Discovery { roots } => (
-                format!("Finding repositories under {}", roots.join(", ")),
+            Phase::Discovery { scan_folders } => (
+                format!("Finding repositories under {}", scan_folders.join(", ")),
                 Vec::new(),
                 None,
             ),
@@ -495,9 +495,9 @@ mod tests {
     }
 
     #[test]
-    fn discovery_names_the_roots_and_has_no_count() {
+    fn discovery_names_the_scan_folders_and_has_no_count() {
         let phase = Phase::Discovery {
-            roots: vec!["~/projects".to_owned(), "~/work".to_owned()],
+            scan_folders: vec!["~/projects".to_owned(), "~/work".to_owned()],
         };
         let state = State::new(phase, Instant::now());
 
@@ -640,7 +640,7 @@ mod tests {
 
     fn discovery() -> Phase {
         Phase::Discovery {
-            roots: vec!["~/projects".to_owned()],
+            scan_folders: vec!["~/projects".to_owned()],
         }
     }
 

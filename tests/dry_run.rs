@@ -573,7 +573,7 @@ fn changes_nothing_on_disk_but_what_the_fetch_brings() {
 }
 
 #[test]
-fn finds_repositories_one_level_below_each_root() {
+fn finds_repositories_one_level_below_each_scan_folder() {
     let fixture = Fixture::new();
     let shallow = fixture.repo("app");
     let shallow_worktree = fixture.idle_worktree(&shallow, "shallow");
@@ -595,12 +595,12 @@ fn finds_repositories_one_level_below_each_root() {
 }
 
 #[test]
-fn lists_each_worktree_once_when_a_root_also_holds_a_linked_worktree() {
+fn lists_each_worktree_once_when_a_scan_folder_also_holds_a_linked_worktree() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.idle_worktree(&repo, "feature");
     fixture.write_config(&format!(
-        "roots = [{:?}, {:?}]\n",
+        "scan_folders = [{:?}, {:?}]\n",
         fixture.projects(),
         fixture.worktrees()
     ));
@@ -629,7 +629,7 @@ fn repository_labels(section: &str) -> Vec<&str> {
 #[test]
 fn plans_a_repository_under_its_main_checkout_when_a_linked_worktree_sorts_first() {
     let fixture = Fixture::new();
-    let code = fixture.code_root();
+    let code = fixture.code_scan_folder();
     let main = code.join("b-main");
     init_repo(&main);
     let feature = idle_worktree_at(&main, &code.join("a-feature"), "a-feature");
@@ -652,9 +652,9 @@ fn plans_a_repository_under_its_main_checkout_when_a_linked_worktree_sorts_first
 }
 
 #[test]
-fn resolves_the_folders_under_a_root_at_once_and_keeps_their_sorted_order() {
+fn resolves_the_folders_under_a_scan_folder_at_once_and_keeps_their_sorted_order() {
     let fixture = Fixture::new();
-    let code = fixture.code_root();
+    let code = fixture.code_scan_folder();
     let main = code.join("c-main");
     init_repo(&main);
     let feature = idle_worktree_at(&main, &code.join("a-feature"), "a-feature");
@@ -687,7 +687,7 @@ fn resolves_the_folders_under_a_root_at_once_and_keeps_their_sorted_order() {
 #[test]
 fn plans_the_worktrees_of_a_bare_repository_under_its_folder_when_a_linked_worktree_sorts_first() {
     let fixture = Fixture::new();
-    let code = fixture.code_root();
+    let code = fixture.code_scan_folder();
     let source = fixture.root.join("source");
     init_repo(&source);
     let bare = code.join("app.git");
@@ -706,9 +706,9 @@ fn plans_the_worktrees_of_a_bare_repository_under_its_folder_when_a_linked_workt
 }
 
 #[test]
-fn plans_the_worktrees_under_the_roots_of_a_main_checkout_outside_them() {
+fn plans_the_worktrees_under_the_scan_folders_of_a_main_checkout_outside_them() {
     let fixture = Fixture::new();
-    let code = fixture.code_root();
+    let code = fixture.code_scan_folder();
     let main = fixture.projects().join("app");
     init_repo(&main);
     let feature = idle_worktree_at(&main, &code.join("feature"), "feature");
@@ -730,7 +730,7 @@ fn says_what_it_looked_at_when_no_worktree_is_idle() {
     let other = fixture.root.join("home/code");
     init_repo(&other.join("tool"));
     fixture.write_config(&format!(
-        "roots = [{:?}, {other:?}]\n\n[targets.worktrees]\nidle_days = 1\n",
+        "scan_folders = [{:?}, {other:?}]\n\n[targets.worktrees]\nidle_days = 1\n",
         fixture.projects()
     ));
 
@@ -780,32 +780,32 @@ fn lists_a_locked_worktree_whose_folder_is_gone_as_skipped() {
 }
 
 #[test]
-fn reports_a_missing_root_as_a_skipped_check() {
+fn reports_a_missing_scan_folder_as_a_skipped_check() {
     let fixture = Fixture::new();
     let missing = fixture.root.join("nowhere");
-    fixture.write_config(&format!("roots = [{missing:?}]\n"));
+    fixture.write_config(&format!("scan_folders = [{missing:?}]\n"));
 
     let listing = fixture.listing();
 
     assert_eq!(
         skipped_checks(&listing),
         [
-            format!("  project root not found: {}", missing.display()).as_str(),
-            "    hint: fix roots in ~/.config/balai/config.toml",
+            format!("  scan folder not found: {}", missing.display()).as_str(),
+            "    hint: fix scan_folders in ~/.config/balai/config.toml",
         ],
         "{listing}"
     );
 }
 
 #[test]
-fn the_root_hint_names_the_config_under_xdg_config_home() {
+fn the_scan_folder_hint_names_the_config_under_xdg_config_home() {
     let fixture = Fixture::new();
     let config_home = fixture.root.join("home/dotfiles");
     fs::create_dir_all(config_home.join("balai")).expect("config dir");
     let missing = fixture.root.join("nowhere");
     fs::write(
         config_home.join("balai/config.toml"),
-        format!("roots = [{missing:?}]\n"),
+        format!("scan_folders = [{missing:?}]\n"),
     )
     .expect("config");
 
@@ -819,19 +819,22 @@ fn the_root_hint_names_the_config_under_xdg_config_home() {
     assert!(output.status.success(), "{listing}");
     assert_eq!(
         skipped_checks(&listing)[1],
-        "    hint: fix roots in ~/dotfiles/balai/config.toml",
+        "    hint: fix scan_folders in ~/dotfiles/balai/config.toml",
         "{listing}"
     );
 }
 
 #[test]
-fn reports_an_empty_root_next_to_a_good_one_and_exits_0() {
+fn reports_an_empty_scan_folder_next_to_a_good_one_and_exits_0() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.idle_worktree(&repo, "feature");
     let empty = fixture.root.join("home/work");
-    fs::create_dir_all(empty.join("not-a-repository")).expect("empty root");
-    fixture.write_config(&format!("roots = [{:?}, {empty:?}]\n", fixture.projects()));
+    fs::create_dir_all(empty.join("not-a-repository")).expect("empty scan folder");
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}, {empty:?}]\n",
+        fixture.projects()
+    ));
 
     let output = fixture.dry_run();
 
@@ -841,19 +844,19 @@ fn reports_an_empty_root_next_to_a_good_one_and_exits_0() {
     assert_eq!(
         skipped_checks(&listing),
         [
-            "  project root has no repositories one level down: ~/work",
-            "    hint: balai looks one folder below each root",
+            "  scan folder has no repositories one level down: ~/work",
+            "    hint: balai looks one folder below each scan folder",
         ],
         "{listing}"
     );
 }
 
 #[test]
-fn a_root_without_repositories_says_so_in_the_headline_and_exits_0() {
+fn a_scan_folder_without_repositories_says_so_in_the_headline_and_exits_0() {
     let fixture = Fixture::new();
     let empty = fixture.root.join("home/empty");
-    fs::create_dir_all(empty.join("not-a-repository")).expect("empty root");
-    fixture.write_config(&format!("roots = [{empty:?}]\n"));
+    fs::create_dir_all(empty.join("not-a-repository")).expect("empty scan folder");
+    fixture.write_config(&format!("scan_folders = [{empty:?}]\n"));
 
     let output = fixture.dry_run();
 
@@ -865,19 +868,19 @@ fn a_root_without_repositories_says_so_in_the_headline_and_exits_0() {
          No repositories found.\n\
          \n\
          Skipped checks\n  \
-         project root has no repositories one level down: ~/empty\n    \
-         hint: balai looks one folder below each root\n"
+         scan folder has no repositories one level down: ~/empty\n    \
+         hint: balai looks one folder below each scan folder\n"
     );
     assert_eq!(text(&output.stderr), "");
 }
 
 #[test]
-fn does_not_report_a_root_that_holds_only_linked_worktrees() {
+fn does_not_report_a_scan_folder_that_holds_only_linked_worktrees() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.idle_worktree(&repo, "feature");
     fixture.write_config(&format!(
-        "roots = [{:?}, {:?}]\n",
+        "scan_folders = [{:?}, {:?}]\n",
         fixture.projects(),
         fixture.worktrees()
     ));
@@ -889,7 +892,7 @@ fn does_not_report_a_root_that_holds_only_linked_worktrees() {
 }
 
 #[test]
-fn a_root_whose_only_child_is_a_broken_checkout_fails_instead() {
+fn a_scan_folder_whose_only_child_is_a_broken_checkout_fails_instead() {
     let fixture = Fixture::new();
     let broken = fixture.projects().join("broken");
     fs::create_dir_all(&broken).expect("broken checkout");
@@ -1386,11 +1389,11 @@ fn reports_a_broken_checkout_lists_the_others_and_exits_1() {
 }
 
 #[test]
-fn ignores_a_root_that_is_itself_a_checkout() {
+fn ignores_a_scan_folder_that_is_itself_a_checkout() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.idle_worktree(&repo, "feature");
-    fixture.write_config(&format!("roots = [{repo:?}]\n"));
+    fixture.write_config(&format!("scan_folders = [{repo:?}]\n"));
 
     let listing = fixture.listing();
 
@@ -1526,7 +1529,10 @@ fn names_two_repositories_with_the_same_folder_name_by_their_paths() {
     init_repo(&theirs);
     fixture.idle_worktree(&mine, "one");
     fixture.idle_worktree(&theirs, "two");
-    fixture.write_config(&format!("roots = [{:?}, {other:?}]\n", fixture.projects()));
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}, {other:?}]\n",
+        fixture.projects()
+    ));
 
     let listing = fixture.listing();
 
@@ -2250,7 +2256,7 @@ fn keeps_the_fetch_failure_beside_an_open_pull_request() {
     );
 }
 
-/// Cloned repositories under the root, each with one landed idle worktree named after it.
+/// Cloned repositories under the scan folder, each with one landed idle worktree named after it.
 fn landed_in_each(fixture: &Fixture, names: &[&str]) -> Vec<PathBuf> {
     names
         .iter()
@@ -2356,7 +2362,7 @@ fn a_repo_value_that_matches_nothing_stops_before_any_fetch_with_exit_2() {
     let fixture = Fixture::new();
     landed_in_each(&fixture, &["alpha", "infra", "webapp"]);
     let log = fixture.log_git_calls();
-    let root = fixture.shown(&fixture.projects());
+    let scan_folder = fixture.shown(&fixture.projects());
 
     for (args, error) in [
         (
@@ -2374,7 +2380,7 @@ fn a_repo_value_that_matches_nothing_stops_before_any_fetch_with_exit_2() {
         assert_eq!(text(&output.stdout), "", "{args:?}");
         assert_eq!(
             text(&output.stderr),
-            format!("{error}\nhint: balai found these under {root}: alpha, infra, webapp\n"),
+            format!("{error}\nhint: balai found these under {scan_folder}: alpha, infra, webapp\n"),
             "{args:?}"
         );
     }
@@ -2386,7 +2392,7 @@ fn a_repo_value_that_matches_nothing_stops_before_any_fetch_with_exit_2() {
 #[test]
 fn the_no_match_hint_wraps_at_the_width_with_a_hanging_indent() {
     let fixture = Fixture::new();
-    let code = fixture.code_root();
+    let code = fixture.code_scan_folder();
     for name in [
         "alpha", "beta", "gamma", "delta", "epsilon", "infra", "webapp",
     ] {
@@ -2418,7 +2424,7 @@ fn a_repo_value_with_no_repository_found_points_to_where_balai_looks() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         text(&output.stderr),
-        "error: no repository matches webapp\nhint: balai looks one folder below each root\n"
+        "error: no repository matches webapp\nhint: balai looks one folder below each scan folder\n"
     );
 }
 
@@ -2502,7 +2508,7 @@ fn enabled_false_turns_the_worktrunk_trash_target_off() {
     let app = fixture.repo("app");
     trash_entry(&app, "feature-1733000000", A_DAY_AND_AN_HOUR);
     fixture.write_config(&format!(
-        "roots = [{:?}]\n\n[targets.worktrunk-trash]\nenabled = false\n",
+        "scan_folders = [{:?}]\n\n[targets.worktrunk-trash]\nenabled = false\n",
         fixture.projects()
     ));
 
@@ -2524,7 +2530,7 @@ fn enabled_false_turns_the_worktrunk_trash_target_off() {
 fn an_unknown_key_in_a_target_table_stops_with_an_error_that_names_it() {
     let fixture = Fixture::new();
     fixture.write_config(&format!(
-        "roots = [{:?}]\n\n[targets.worktrunk-trash]\nenable = false\n",
+        "scan_folders = [{:?}]\n\n[targets.worktrunk-trash]\nenable = false\n",
         fixture.projects()
     ));
 
@@ -2609,7 +2615,7 @@ fn a_path_target_from_the_config_has_its_own_section() {
     fixture.home_file("build/old.log", Duration::from_secs(2 * 24 * 60 * 60));
     fixture.home_file("build/new.log", AN_HOUR);
     fixture.write_config(&format!(
-        "roots = [{:?}]\n\n[targets.build-logs]\npaths = [\"~/build/*.log\"]\n\
+        "scan_folders = [{:?}]\n\n[targets.build-logs]\npaths = [\"~/build/*.log\"]\n\
          older_than = \"1d\"\n",
         fixture.projects()
     ));
@@ -2676,7 +2682,7 @@ fn repo_leaves_out_the_path_targets_and_names_them() {
 fn a_path_target_without_older_than_stops_with_an_error_that_names_it() {
     let fixture = Fixture::new();
     fixture.write_config(&format!(
-        "roots = [{:?}]\n\n[targets.build-logs]\npaths = [\"~/build/*.log\"]\n",
+        "scan_folders = [{:?}]\n\n[targets.build-logs]\npaths = [\"~/build/*.log\"]\n",
         fixture.projects()
     ));
 
@@ -2806,7 +2812,7 @@ fn enabled_false_turns_the_container_target_off() {
     fs::remove_file(fixture.root.join("bin/docker")).expect("no docker");
     fs::remove_file(fixture.root.join("bin/podman")).expect("no podman");
     fixture.write_config(&format!(
-        "roots = [{:?}]\n\n[targets.containers]\nenabled = false\n",
+        "scan_folders = [{:?}]\n\n[targets.containers]\nenabled = false\n",
         fixture.projects()
     ));
 
@@ -2825,7 +2831,7 @@ fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
     let fixture = Fixture::new();
     fixture.write_script("tool", "touch \"$HOME/ran\"\n");
     fixture.write_config(&format!(
-        "roots = [{:?}]\n\n[targets.tool-clean]\ncommand = [\"tool\", \"clean\", \"--all\"]\n\
+        "scan_folders = [{:?}]\n\n[targets.tool-clean]\ncommand = [\"tool\", \"clean\", \"--all\"]\n\
          requires = \"tool\"\n",
         fixture.projects()
     ));
@@ -2851,7 +2857,7 @@ fn a_command_target_runs_from_the_home_folder_whatever_folder_balai_starts_in() 
     let fixture = Fixture::new();
     fixture.write_script("tool", "pwd -P\n");
     fixture.write_config(&format!(
-        "roots = [{:?}]\n\n[targets.tool-clean]\ncommand = [\"tool\"]\nrequires = \"tool\"\n\
+        "scan_folders = [{:?}]\n\n[targets.tool-clean]\ncommand = [\"tool\"]\nrequires = \"tool\"\n\
          dry_run = [\"tool\"]\n",
         fixture.projects()
     ));

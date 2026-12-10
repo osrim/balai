@@ -14,22 +14,22 @@ use crate::error::Hinted;
 
 const CREATE_HINT: &str = r#"create it with the folders that hold your projects, for example:
 
-    roots = ["~/projects"]
+    scan_folders = ["~/projects"]
 
     [targets.worktrees]
     idle_days = 3"#;
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
-    pub roots: Vec<PathBuf>,
+    pub scan_folders: Vec<PathBuf>,
     pub targets: Targets,
 }
 
-/// The file as written, where a missing `roots` is an error balai words itself.
+/// The file as written, where a missing `scan_folders` is an error balai words itself.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    roots: Option<Vec<PathBuf>>,
+    scan_folders: Option<Vec<PathBuf>>,
     #[serde(default)]
     targets: TargetTables,
 }
@@ -231,19 +231,22 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
             "fix the line shown",
         )
     })?;
-    let Some(roots) = file.roots else {
+    let Some(scan_folders) = file.scan_folders else {
         bail!(Hinted::new(
-            format!("the config at {shown} has no roots key"),
-            r#"list the folders that hold your projects: roots = ["~/projects"]"#,
+            format!("the config at {shown} has no scan_folders key"),
+            r#"list the folders that hold your projects: scan_folders = ["~/projects"]"#,
         ));
     };
-    let roots = roots
+    let scan_folders = scan_folders
         .into_iter()
-        .map(|root| {
-            let expanded = expand_tilde(&root, home);
+        .map(|scan_folder| {
+            let expanded = expand_tilde(&scan_folder, home);
             if !expanded.is_absolute() {
                 bail!(Hinted::new(
-                    format!("a root in {shown} is not absolute: {}", root.display()),
+                    format!(
+                        "a scan folder in {shown} is not absolute: {}",
+                        scan_folder.display()
+                    ),
                     "start it with / or ~/",
                 ));
             }
@@ -253,7 +256,10 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     let targets = targets(file.targets, home).map_err(|(problem, hint)| {
         Hinted::new(format!("invalid config at {shown}\n{problem}"), hint)
     })?;
-    Ok(Config { roots, targets })
+    Ok(Config {
+        scan_folders,
+        targets,
+    })
 }
 
 /// The built-in targets with the user's tables over them, or the problem and its hint.
@@ -509,13 +515,13 @@ mod tests {
     }
 
     #[test]
-    fn read_expands_tilde_in_roots() {
-        let (_dir, path) = write_config(r#"roots = ["~", "~/projects", "/srv/code"]"#);
+    fn read_expands_tilde_in_scan_folders() {
+        let (_dir, path) = write_config(r#"scan_folders = ["~", "~/projects", "/srv/code"]"#);
 
         let config = read(&path, Path::new(HOME)).unwrap();
 
         assert_eq!(
-            config.roots,
+            config.scan_folders,
             [
                 PathBuf::from("/Users/someone"),
                 PathBuf::from("/Users/someone/projects"),
@@ -525,15 +531,20 @@ mod tests {
     }
 
     #[test]
-    fn read_rejects_a_relative_root() {
-        for root in ["projects", "~other/x", ""] {
-            let (_dir, path) = write_config(&format!("roots = [\"/srv/code\", \"{root}\"]"));
+    fn read_rejects_a_relative_scan_folder() {
+        for scan_folder in ["projects", "~other/x", ""] {
+            let (_dir, path) = write_config(&format!(
+                "scan_folders = [\"/srv/code\", \"{scan_folder}\"]"
+            ));
 
             let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
             assert_eq!(
                 error,
-                format!("a root in {} is not absolute: {root}", path.display())
+                format!(
+                    "a scan folder in {} is not absolute: {scan_folder}",
+                    path.display()
+                )
             );
         }
     }
@@ -561,7 +572,7 @@ mod tests {
     #[test]
     fn an_invalid_config_renders_as_screen_27() {
         let (home, path) = config_in_home(Some(
-            "roots = [\"~/projects\"]\n\n[targets.worktrees]\nidle_day = 3\n",
+            "scan_folders = [\"~/projects\"]\n\n[targets.worktrees]\nidle_day = 3\n",
         ));
 
         let error = read(&path, home.path()).unwrap_err();
@@ -572,7 +583,7 @@ mod tests {
     #[test]
     fn a_syntax_error_renders_as_screen_27() {
         let (home, path) = config_in_home(Some(
-            "roots = [\"~/projects\"\n\n[targets.worktrees]\nidle_days = 3\n",
+            "scan_folders = [\"~/projects\"\n\n[targets.worktrees]\nidle_days = 3\n",
         ));
 
         let error = read(&path, home.path()).unwrap_err();
@@ -596,39 +607,39 @@ mod tests {
     }
 
     #[test]
-    fn a_config_without_roots_renders_as_screen_28() {
+    fn a_config_without_scan_folders_renders_as_screen_28() {
         let (home, path) = config_in_home(Some("[targets.worktrees]\nidle_days = 3\n"));
 
         let error = read(&path, home.path()).unwrap_err();
 
-        assert_error_screen("error-28-no-roots.txt", &error);
+        assert_error_screen("error-28-no-scan-folders.txt", &error);
     }
 
     #[test]
-    fn a_relative_root_renders_as_screen_28() {
-        let (home, path) = config_in_home(Some("roots = [\"projects\"]\n"));
+    fn a_relative_scan_folder_renders_as_screen_28() {
+        let (home, path) = config_in_home(Some("scan_folders = [\"projects\"]\n"));
 
         let error = read(&path, home.path()).unwrap_err();
 
-        assert_error_screen("error-28-relative-root.txt", &error);
+        assert_error_screen("error-28-relative-scan-folder.txt", &error);
     }
 
     #[test]
-    fn a_relative_root_with_an_escape_sequence_is_escaped_in_the_error() {
-        let (home, path) = config_in_home(Some("roots = [\"projects\\u001b[2J\"]\n"));
+    fn a_relative_scan_folder_with_an_escape_sequence_is_escaped_in_the_error() {
+        let (home, path) = config_in_home(Some("scan_folders = [\"projects\\u001b[2J\"]\n"));
 
         let error = read(&path, home.path()).unwrap_err();
 
         assert_eq!(
             plain_report(&error),
-            "error: a root in ~/.config/balai/config.toml is not absolute: projects\\u{1b}[2J\n\
+            "error: a scan folder in ~/.config/balai/config.toml is not absolute: projects\\u{1b}[2J\n\
              hint: start it with / or ~/\n"
         );
     }
 
     #[test]
     fn a_syntax_error_on_a_line_with_an_escape_sequence_shows_it_escaped() {
-        let (home, path) = config_in_home(Some("roots = [\"~/projects\x1b[2J\"\n"));
+        let (home, path) = config_in_home(Some("scan_folders = [\"~/projects\x1b[2J\"\n"));
 
         let shown = plain_report(&read(&path, home.path()).unwrap_err());
 
@@ -657,7 +668,7 @@ mod tests {
 
     #[test]
     fn read_rejects_a_top_level_worktrees_table() {
-        let (_dir, path) = write_config("roots = []\n\n[worktrees]\nidle_days = 7\n");
+        let (_dir, path) = write_config("scan_folders = []\n\n[worktrees]\nidle_days = 7\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
@@ -667,7 +678,8 @@ mod tests {
 
     #[test]
     fn an_unknown_key_in_the_worktrees_table_is_an_error_that_names_it() {
-        let (_dir, path) = write_config("roots = []\n\n[targets.worktrees]\nenabled = false\n");
+        let (_dir, path) =
+            write_config("scan_folders = []\n\n[targets.worktrees]\nenabled = false\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
@@ -679,12 +691,12 @@ mod tests {
     }
 
     fn targets_of(text: &str) -> Targets {
-        let (_dir, path) = write_config(&format!("roots = []\n\n{text}"));
+        let (_dir, path) = write_config(&format!("scan_folders = []\n\n{text}"));
         read(&path, Path::new(HOME)).unwrap().targets
     }
 
     fn invalid_target(text: &str) -> String {
-        let (home, path) = config_in_home(Some(&format!("roots = []\n\n{text}")));
+        let (home, path) = config_in_home(Some(&format!("scan_folders = []\n\n{text}")));
         plain_report(&read(&path, home.path()).unwrap_err())
     }
 
@@ -1074,7 +1086,7 @@ mod tests {
     #[test]
     fn an_unknown_key_in_a_target_table_is_an_error_that_names_it() {
         let (_dir, path) =
-            write_config("roots = []\n\n[targets.worktrunk-trash]\nenable = false\n");
+            write_config("scan_folders = []\n\n[targets.worktrunk-trash]\nenable = false\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
@@ -1084,7 +1096,7 @@ mod tests {
 
     #[test]
     fn read_points_at_a_syntax_error() {
-        let (_dir, path) = write_config("roots = [\"~/projects\"\n");
+        let (_dir, path) = write_config("scan_folders = [\"~/projects\"\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
@@ -1095,7 +1107,7 @@ mod tests {
     #[test]
     fn read_points_at_a_wrong_type() {
         let (_dir, path) =
-            write_config("roots = []\n\n[targets.worktrees]\nidle_days = \"three\"\n");
+            write_config("scan_folders = []\n\n[targets.worktrees]\nidle_days = \"three\"\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
@@ -1105,7 +1117,7 @@ mod tests {
 
     #[test]
     fn read_rejects_an_unknown_key() {
-        let (_dir, path) = write_config("roots = []\nidle_days = 3\n");
+        let (_dir, path) = write_config("scan_folders = []\nidle_days = 3\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
@@ -1113,12 +1125,12 @@ mod tests {
     }
 
     #[test]
-    fn read_requires_roots() {
+    fn read_requires_scan_folders() {
         let (_dir, path) = write_config("[targets.worktrees]\nidle_days = 3\n");
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
-        assert!(error.ends_with("has no roots key"), "{error}");
+        assert!(error.ends_with("has no scan_folders key"), "{error}");
         assert!(!error.contains("TOML parse error"), "{error}");
     }
 }

@@ -42,7 +42,7 @@ impl Fixture {
             fixture.write_script(program, "");
         }
         fixture.write_config(&format!(
-            "roots = [{:?}]\n\n[targets.worktrees]\nidle_days = 3\n",
+            "scan_folders = [{:?}]\n\n[targets.worktrees]\nidle_days = 3\n",
             fixture.projects()
         ));
         fixture
@@ -249,11 +249,11 @@ exec \"{real}\" \"$@\"\n",
         path
     }
 
-    /// Makes `~/code` the only root, so worktrees under it can be removed.
-    pub fn code_root(&self) -> PathBuf {
+    /// Makes `~/code` the only scan folder, so worktrees under it can be removed.
+    pub fn code_scan_folder(&self) -> PathBuf {
         let code = self.root.join("home/code");
-        fs::create_dir_all(&code).expect("code root");
-        self.write_config(&format!("roots = [{code:?}]\n"));
+        fs::create_dir_all(&code).expect("code scan folder");
+        self.write_config(&format!("scan_folders = [{code:?}]\n"));
         code
     }
 

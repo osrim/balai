@@ -91,7 +91,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     };
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
         let width = env.width(stderr_columns());
-        screen.show_fatal(&Report(&no_match.error(&config.roots, &home, width)))?;
+        screen.show_fatal(&Report(&no_match.error(&config.scan_folders, &home, width)))?;
         anyhow::Ok(ExitCode::from(WRONG_ARGUMENTS))
     };
     let planner = Planner {
@@ -191,14 +191,14 @@ impl<'a> Planner<'a> {
     /// Plans every target the config turns on, with the live line on screen, which the first
     /// write after it clears.
     fn plan(&self, env: &term::Env, screen: &mut Screen) -> Result<Run<'a>, NoMatch> {
-        let roots = self
+        let scan_folders = self
             .config
-            .roots
+            .scan_folders
             .iter()
-            .map(|root| display::folder(root, self.home))
+            .map(|scan_folder| display::folder(scan_folder, self.home))
             .collect();
-        screen.start_progress(env, Phase::Discovery { roots });
-        let discovery = worktrees::discover(&self.config.roots, self.repos)?;
+        screen.start_progress(env, Phase::Discovery { scan_folders });
+        let discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
         let repositories = discovery.repositories.clone();
         let mut targets: Vec<Box<dyn Target + 'a>> = vec![Box::new(
             target::worktrees::Worktrees::new(self.config, self.config_path, self.home, discovery),

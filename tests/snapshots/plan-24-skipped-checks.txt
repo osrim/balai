@@ -8,7 +8,7 @@ Skipped checks
   pull request check: gh can't confirm a login to github.com
     2 worktrees stay under Review
     hint: run gh auth login, then run balai again
-  project root not found: ~/code
-    hint: fix roots in ~/.config/balai/config.toml
-  project root has no repositories one level down: ~/work
-    hint: balai looks one folder below each root
+  scan folder not found: ~/code
+    hint: fix scan_folders in ~/.config/balai/config.toml
+  scan folder has no repositories one level down: ~/work
+    hint: balai looks one folder below each scan folder

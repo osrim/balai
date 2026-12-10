@@ -111,7 +111,7 @@ balai clean --repo webapp --repo ~/projects/infra
 ```
 
 A folder name selects every repository with that name, under all your
-roots. To select only one of them, give its path. `--repo` limits the
+scan folders. To select only one of them, give its path. `--repo` limits the
 worktrees and the Worktrunk trash to the repositories you name, and leaves out
 the path, command, and container targets.
 
@@ -124,13 +124,13 @@ balai reads `~/.config/balai/config.toml`, or
 doesn't create the file. A minimal config:
 
 ```toml
-roots = ["~/projects"]
+scan_folders = ["~/projects"]
 ```
 
 The full config, with the default values:
 
 ```toml
-roots = ["~/projects"]
+scan_folders = ["~/projects"]
 
 [targets.worktrees]
 idle_days = 3
@@ -161,9 +161,9 @@ requires = "mise"
 dry_run = ["mise", "ls", "--prunable"]
 ```
 
-- `roots` (required): the folders that hold your projects. balai looks for
-  git repositories one level below each root. Each root starts with `/` or
-  `~/`.
+- `scan_folders` (required): the folders that hold your projects. balai looks
+  for git repositories one level below each scan folder. Each scan folder
+  starts with `/` or `~/`.
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees whose
   files and git state haven't changed for this many days.
 - `targets.worktrunk-trash.enabled` (default `true`): set it to `false` to

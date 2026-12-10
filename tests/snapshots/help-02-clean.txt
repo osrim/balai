@@ -15,7 +15,7 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 
-balai looks one folder below each root in its config file (by default
+balai looks one folder below each scan folder in its config file (by default
 ~/.config/balai/config.toml) for git repositories, and checks their linked
 worktrees. A worktree is idle when neither its files nor its git state changed
 for idle_days in [targets.worktrees] (3 by default). An idle worktree has
