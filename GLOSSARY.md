@@ -76,3 +76,13 @@ _Avoid_: state, status, history
 **Home screen**:
 What `balai` with no command opens: it starts Clean, Dry run or Setup.
 _Avoid_: menu, dashboard, launcher
+
+**Plan view**:
+The screen of an interactive run that shows the plan and asks every question
+before anything is removed.
+_Avoid_: picker, review screen
+
+**Review card**:
+What the plan view shows in place of the plan while it asks about one review:
+the worktree's folder, why it is a review, and what deleting it would lose.
+_Avoid_: review screen, details
