@@ -1258,3 +1258,92 @@ fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allo
     assert!(!checkout.parent().unwrap().exists(), "{screen}");
     assert!(log.exists(), "{screen}");
 }
+
+#[test]
+fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answers_allow() {
+    let (worktrees, _) = landed_and_trash();
+    let fixture = &worktrees.fixture;
+    let calls = fixture.root.join("calls");
+    for program in ["brew", "mise"] {
+        fixture.write_script(
+            program,
+            &format!(
+                "echo \"{program} $*\" >> {calls:?}\necho \"{program} would clean\"\n\
+                 [ \"$*\" = autoremove ] && echo \"==> Autoremoving 1 formula\"\nexit 0\n"
+            ),
+        );
+    }
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("n\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("n\r");
+    session.wait_for_question("? Run brew autoremove?");
+    session.send("y\r");
+    session.wait_for_question("? Run mise prune --yes?");
+    session.send("n\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert_eq!(
+        fs::read_to_string(&calls).expect("calls"),
+        "brew autoremove --dry-run\nmise ls --prunable\nbrew autoremove\n",
+        "{screen}"
+    );
+    let summary = lines_after(&ended, "? Run mise prune --yes?");
+    let ran = summary
+        .iter()
+        .position(|line| line == "Ran brew-autoremove.")
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert_eq!(
+        summary[ran + 1..ran + 3],
+        ["  brew would clean", "  ==> Autoremoving 1 formula"],
+        "{screen}"
+    );
+    assert_eq!(
+        summary.last().map(String::as_str),
+        Some("Didn't run mise-prune."),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_command_that_fails_is_a_failed_step_with_its_output_and_exits_1() {
+    let (worktrees, _) = landed_and_trash();
+    worktrees.fixture.write_script(
+        "brew",
+        "[ \"$*\" = autoremove ] || { echo would clean; exit 0; }\n\
+         echo \"Error: permission denied\" >&2\nexit 1\n",
+    );
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(LANDED_QUESTION);
+    session.send("n\r");
+    session.wait_for_question(TRASH_QUESTION);
+    session.send("n\r");
+    session.wait_for_question("? Run brew autoremove?");
+    session.send("y\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    let summary = lines_after(&ended, "? Run brew autoremove?");
+    let failed = summary
+        .iter()
+        .position(|line| line == "Failed")
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert_eq!(
+        summary[failed + 1..failed + 3],
+        [
+            "  ✗ brew-autoremove: brew autoremove exited with code 1",
+            "    Error: permission denied"
+        ],
+        "{screen}"
+    );
+}

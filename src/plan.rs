@@ -13,6 +13,7 @@ use crate::landed::{self, PullRequestSkip, UncheckedOrigin};
 use crate::scope::Scope;
 use crate::screen::Render;
 use crate::size::Size;
+use crate::target::command;
 use anstyle::Style;
 use console::measure_text_width;
 
@@ -170,6 +171,8 @@ pub enum Step {
     Worktree(Identity),
     /// A file or folder a target removes outside the worktree rules, such as a trash entry.
     Path(PathBuf),
+    /// A command target's command or dry run, by the target's name.
+    Command(String),
 }
 
 impl Failure {
@@ -177,17 +180,18 @@ impl Failure {
     fn message(&self) -> (String, Option<&str>) {
         let mut messages = Vec::new();
         for cause in self.error.chain() {
-            let failed = match (
-                cause.downcast_ref::<git::Failed>(),
-                cause.downcast_ref::<gh::Failed>(),
-            ) {
-                (Some(failed), _) => Some(("git failed", &failed.stderr)),
-                (None, Some(failed)) => Some(("gh failed", &failed.stderr)),
-                (None, None) => None,
+            let failed = if let Some(failed) = cause.downcast_ref::<git::Failed>() {
+                Some(("git failed".to_owned(), &failed.stderr))
+            } else if let Some(failed) = cause.downcast_ref::<gh::Failed>() {
+                Some(("gh failed".to_owned(), &failed.stderr))
+            } else {
+                cause
+                    .downcast_ref::<command::Failed>()
+                    .map(|failed| (failed.to_string(), &failed.output))
             };
             if let Some((tool_failed, output)) = failed {
                 if messages.is_empty() {
-                    messages.push(tool_failed.to_owned());
+                    messages.push(tool_failed);
                 }
                 return (messages.join(": "), Some(output));
             }
@@ -205,6 +209,7 @@ impl Step {
                 path
             }
             Self::Worktree(identity) => &identity.path,
+            Self::Command(name) => Path::new(name),
         }
     }
 }
@@ -381,7 +386,7 @@ impl Plan {
                 self.failures
                     .iter()
                     .filter_map(|failure| match &failure.step {
-                        Step::Root(_) | Step::Path(_) => None,
+                        Step::Root(_) | Step::Path(_) | Step::Command(_) => None,
                         Step::Repository(repo) | Step::Fetch(repo) => Some(repo),
                         Step::Worktree(identity) => Some(&identity.repo),
                     }),
@@ -753,7 +758,11 @@ impl Render for Failed<'_> {
             )?;
             let folder = match &failure.step {
                 Step::Worktree(identity) => Some(display::folder(&identity.path, self.home)),
-                Step::Root(_) | Step::Repository(_) | Step::Fetch(_) | Step::Path(_) => None,
+                Step::Root(_)
+                | Step::Repository(_)
+                | Step::Fetch(_)
+                | Step::Path(_)
+                | Step::Command(_) => None,
             };
             for line in message.chain(folder).chain(
                 output
@@ -771,7 +780,7 @@ impl Render for Failed<'_> {
     }
 }
 
-fn write_hint(f: &mut fmt::Formatter<'_>, decision: Decision, hint: &str) -> fmt::Result {
+pub fn write_hint(f: &mut fmt::Formatter<'_>, decision: Decision, hint: &str) -> fmt::Result {
     let muted = decision.style(style::MUTED);
     writeln!(f, "    {muted}hint:{muted:#} {hint}")
 }
@@ -872,7 +881,11 @@ impl Failure {
             Step::Fetch(_) => {
                 Some("check the URL of origin and your network, then run balai again")
             }
-            Step::Root(_) | Step::Repository(_) | Step::Worktree(_) | Step::Path(_) => None,
+            Step::Root(_)
+            | Step::Repository(_)
+            | Step::Worktree(_)
+            | Step::Path(_)
+            | Step::Command(_) => None,
         }
     }
 }
@@ -882,6 +895,7 @@ impl Failed<'_> {
         let repository = |repo| display::repository(repo, self.repositories, self.home);
         match step {
             Step::Root(path) | Step::Path(path) => display::folder(path, self.home),
+            Step::Command(name) => name.clone(),
             Step::Repository(repo) | Step::Fetch(repo) => repository(repo),
             Step::Worktree(identity) => format!(
                 "{} {}",

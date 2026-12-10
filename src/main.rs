@@ -48,6 +48,7 @@ use question::{Field, List, Pressed, YesNo};
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
+use target::command::{Cleanup, Deadlines};
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
 use target::{LeftOut, Target, View};
@@ -55,6 +56,9 @@ use term::Decision;
 
 const WRONG_ARGUMENTS: u8 = 2;
 const STOPPED_BY_CTRL_C: u8 = 130;
+/// A command target's command may take this many fetch deadlines, as it removes what its
+/// dry run only lists.
+const COMMAND_DEADLINES: u32 = 10;
 
 fn main() -> ExitCode {
     let env = term::Env::from_process();
@@ -200,6 +204,13 @@ impl<'a> Planner<'a> {
         }
         for path_target in &self.config.targets.paths {
             targets.push(Box::new(Paths::new(path_target, self.home)));
+        }
+        let deadlines = Deadlines {
+            dry_run: detached::deadline(),
+            command: COMMAND_DEADLINES * detached::deadline(),
+        };
+        for command_target in &self.config.targets.commands {
+            targets.push(Box::new(Cleanup::new(command_target, self.home, deadlines)));
         }
         let (mut targets, left_out) =
             target::limit_to_repositories(targets, !self.repos.is_empty());

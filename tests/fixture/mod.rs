@@ -10,6 +10,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tempfile::TempDir;
 
+/// The programs of the built-in command targets, on the test PATH with dry runs that find
+/// nothing to do.
+pub const BUILT_IN_COMMAND_PROGRAMS: [&str; 2] = ["brew", "mise"];
+
 pub const TEN_DAYS: Duration = Duration::from_secs(10 * 24 * 60 * 60);
 
 pub struct Fixture {
@@ -34,6 +38,9 @@ impl Fixture {
                 fixture.root.display()
             ),
         );
+        for program in BUILT_IN_COMMAND_PROGRAMS {
+            fixture.write_script(program, "");
+        }
         fixture.write_config(&format!(
             "roots = [{:?}]\n\n[worktrees]\nidle_days = 3\n",
             fixture.projects()

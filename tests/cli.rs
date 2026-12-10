@@ -29,10 +29,12 @@ impl Env {
         env
     }
 
+    /// balai with a `PATH` that holds no program, so no command target runs a real tool.
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_balai"));
         command
             .env("HOME", self.home())
+            .env("PATH", self.home().join("bin"))
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CLICOLOR_FORCE");
         command

@@ -1,3 +1,4 @@
+pub mod command;
 pub mod entries;
 pub mod paths;
 pub mod worktrees;
