@@ -59,3 +59,9 @@ A run with a person present, which asks about each review.
 **Unattended run**:
 A run with no person present, which never asks and keeps every review.
 _Avoid_: background run, cron run
+
+### Interface
+
+**Home screen**:
+What `balai` with no command opens: it starts Clean, Dry run or Setup.
+_Avoid_: menu, dashboard, launcher
