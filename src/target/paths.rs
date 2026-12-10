@@ -354,6 +354,7 @@ mod tests {
         fn target(&self, patterns: &[&str]) -> PathTarget {
             PathTarget {
                 name: "codex-tmp".to_owned(),
+                unattended: false,
                 patterns: patterns
                     .iter()
                     .map(|pattern| self.home.join(pattern))
@@ -594,6 +595,7 @@ mod tests {
         let home = Home::new();
         let target = PathTarget {
             name: "home".to_owned(),
+            unattended: false,
             patterns: vec![home.home.clone()],
             older_than: Duration::ZERO,
             files_only: false,

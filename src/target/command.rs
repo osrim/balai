@@ -395,6 +395,7 @@ mod tests {
     fn target(command: Vec<String>, dry_run: Option<Vec<String>>) -> CommandTarget {
         CommandTarget {
             name: "tool-clean".to_owned(),
+            unattended: false,
             requires: command[0].clone(),
             command,
             dry_run,

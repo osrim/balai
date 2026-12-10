@@ -513,7 +513,8 @@ impl Plan {
     }
 
     /// What `balai clean` would do with this plan, as clauses; empty when it would do nothing.
-    pub fn dry_run_work(&self) -> Vec<String> {
+    /// Without `asks_reviews`, as for an unattended run, the reviews add no clause.
+    pub fn dry_run_work(&self, asks_reviews: bool) -> Vec<String> {
         let mut parts = Vec::new();
         if !self.to_remove.is_empty() {
             parts.push(format!(
@@ -524,6 +525,7 @@ impl Plan {
         parts.extend(self.prune_clause());
         match self.reviews.len() {
             0 => {}
+            _ if !asks_reviews => {}
             n if self.to_remove.is_empty() => {
                 parts.push(format!("review {}", count(n, "worktree")))
             }
@@ -561,6 +563,8 @@ pub struct DryRunFooter<'a> {
     pub work: &'a [String],
     /// The `--repo` values, which the command it suggests repeats.
     pub repos: &'a [OsString],
+    /// Suggests `--unattended` too.
+    pub unattended: bool,
     pub verbose: bool,
     pub width: usize,
 }
@@ -656,24 +660,7 @@ impl Render for Listing<'_> {
         }
         if !plan.skipped_checks.is_empty() {
             sections.start(f)?;
-            let heading = decision.style(style::HEADING);
-            writeln!(f, "{heading}Skipped checks{heading:#}")?;
-            let (pull_requests, others): (Vec<_>, Vec<_>) = plan
-                .skipped_checks
-                .iter()
-                .partition(|check| matches!(check, SkippedCheck::PullRequests { .. }));
-            for check in pull_requests.into_iter().chain(others) {
-                writeln!(f, "  {}", check.cause(self.home))?;
-                if let SkippedCheck::PullRequests { worktrees, .. } = check {
-                    let stay = if *worktrees == 1 { "stays" } else { "stay" };
-                    writeln!(
-                        f,
-                        "    {} {stay} under Review",
-                        count(*worktrees, "worktree")
-                    )?;
-                }
-                write_hint(f, decision, &check.hint(self.home, self.config))?;
-            }
+            write_skipped_checks(f, decision, &plan.skipped_checks, self.home, self.config)?;
         }
         if plan.has_failed_steps() {
             sections.start(f)?;
@@ -688,6 +675,34 @@ impl Render for Listing<'_> {
         }
         Ok(())
     }
+}
+
+/// The Skipped checks section: each check with its effect and its hint, pull request checks first.
+pub fn write_skipped_checks(
+    f: &mut fmt::Formatter<'_>,
+    decision: Decision,
+    checks: &[SkippedCheck],
+    home: &Path,
+    config: &Path,
+) -> fmt::Result {
+    let heading = decision.style(style::HEADING);
+    writeln!(f, "{heading}Skipped checks{heading:#}")?;
+    let (pull_requests, others): (Vec<_>, Vec<_>) = checks
+        .iter()
+        .partition(|check| matches!(check, SkippedCheck::PullRequests { .. }));
+    for check in pull_requests.into_iter().chain(others) {
+        writeln!(f, "  {}", check.cause(home))?;
+        if let SkippedCheck::PullRequests { worktrees, .. } = check {
+            let stay = if *worktrees == 1 { "stays" } else { "stay" };
+            writeln!(
+                f,
+                "    {} {stay} under Review",
+                count(*worktrees, "worktree")
+            )?;
+        }
+        write_hint(f, decision, &check.hint(home, config))?;
+    }
+    Ok(())
 }
 
 /// A section's first line: its mark, its bold heading, and faint details after it.
@@ -1262,6 +1277,9 @@ impl Render for DryRunFooter<'_> {
         let command_style = decision.style(style::COMMAND);
         let muted = decision.style(style::MUTED);
         let mut command = String::from("balai clean");
+        if self.unattended {
+            command.push_str(" --unattended");
+        }
         for repo in self.repos {
             let value = display::shell_word(&repo.to_string_lossy());
             command.push_str(&format!(" --repo {}", display::escaped(&value)));
@@ -1546,8 +1564,9 @@ correct access rights\nand the repository exists."
 
     fn footer(plan: &Plan) -> String {
         let footer = DryRunFooter {
-            work: &plan.dry_run_work(),
+            work: &plan.dry_run_work(true),
             repos: &[],
+            unattended: false,
             verbose: false,
             width: 80,
         };
@@ -2757,8 +2776,9 @@ none idle for 1 day.\n"
         let repos = [OsString::from("my app"), OsString::from("infra")];
         let footer = |width| {
             let footer = DryRunFooter {
-                work: &plan.dry_run_work(),
+                work: &plan.dry_run_work(true),
                 repos: &repos,
+                unattended: false,
                 verbose: false,
                 width,
             };

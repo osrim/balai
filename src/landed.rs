@@ -363,6 +363,7 @@ impl Comparison {
         };
         let compared_with = match failed {
             None => default_branch.clone().ok_or("default branch not found"),
+            Some(failed) if failed.error.is::<LastFetchedGone>() => Err("default branch not found"),
             Some(failed) => {
                 match failed.error.downcast_ref::<NoAnswer>() {
                     Some(NoAnswer {
@@ -454,7 +455,8 @@ pub struct DefaultBranch {
 enum Source {
     /// A local branch, in a repository without `origin`: nothing to fetch.
     Local,
-    /// `fetched` stays `None` until `fetch_default_branches` records a result.
+    /// `fetched` stays `None` until `fetch_default_branches` or `use_last_fetched` records a
+    /// result.
     Origin {
         branch: String,
         url: Option<String>,
@@ -586,6 +588,38 @@ pub fn fetch_default_branches<'b>(
         *slot = fetched;
     }
 }
+
+/// Compares each default branch with its last fetched ref, for a run that doesn't fetch.
+pub fn use_last_fetched<'b>(branches: impl IntoIterator<Item = &'b mut DefaultBranch>) {
+    for DefaultBranch {
+        repo,
+        reference,
+        source,
+    } in branches
+    {
+        if let Source::Origin { fetched, .. } = source {
+            let found =
+                git::query(git::at(repo).args(["show-ref", "--verify", "--quiet", reference]));
+            *fetched = Some(match found {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err(LastFetchedGone.into()),
+                Err(error) => Err(error),
+            });
+        }
+    }
+}
+
+/// The last fetched ref of the default branch is gone, as after `origin` renames that branch.
+#[derive(Debug)]
+struct LastFetchedGone;
+
+impl std::fmt::Display for LastFetchedGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the last fetched ref is gone")
+    }
+}
+
+impl std::error::Error for LastFetchedGone {}
 
 fn commit_is_in(worktree: &Path, commit: &str, reference: &str) -> Result<bool> {
     let answer =
@@ -1256,6 +1290,37 @@ mod tests {
         let check = check(&fixture, &mut github, &[&worktree]);
 
         assert_eq!(check.failures.len(), 1);
+        assert_eq!(
+            check.verdicts[0].as_ref().unwrap(),
+            &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
+        );
+    }
+
+    #[test]
+    fn a_merged_pull_request_lands_a_worktree_whose_last_fetched_default_branch_is_gone() {
+        let fixture = github_fixture();
+        let worktree = ahead(&fixture, "feature");
+        git(
+            &fixture.repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/renamed",
+            ],
+        );
+        let mut resolution = resolve_default_branch(&fixture.repo);
+        use_last_fetched(resolution.default_branch_to_fetch());
+        let mut github = GitHub::default().with("feature", State::Merged, &head(&worktree));
+
+        let identity = fixture.identity(&worktree);
+        let check = check_with(
+            &mut Rule::new(&mut github),
+            &fixture.repo,
+            resolution,
+            [&identity],
+        );
+
+        assert!(check.failures.is_empty(), "{:?}", check.failures);
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
             &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))

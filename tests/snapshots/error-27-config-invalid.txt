@@ -3,5 +3,5 @@ error: invalid config at ~/.config/balai/config.toml
     |
   4 | idle_day = 3
     | ^^^^^^^^
-  unknown field `idle_day`, expected `idle_days`
+  unknown field `idle_day`, expected `idle_days` or `unattended`
 hint: fix the line shown
