@@ -335,7 +335,7 @@ struct Card {
     reason: String,
     /// `None` for a branch with no commits.
     last_commit: Option<String>,
-    ahead: Option<(String, usize)>,
+    ahead: Option<(String, Vec<Commit>)>,
     pull_request: Option<String>,
     uncommitted: Vec<Change>,
     only_here: usize,
@@ -388,8 +388,8 @@ fn card(
     if let Some(tip) = &identity.head {
         card.last_commit = Some(last_commit(worktree, tip)?);
         if let Some(default_branch) = &review.default_branch {
-            let ahead = git::commits(worktree, &[&format!("{default_branch}..{tip}")])?;
-            if ahead > 0 || !review.is_landed() {
+            let ahead = commits(worktree, &format!("{default_branch}..{tip}"))?;
+            if !ahead.is_empty() || !review.is_landed() {
                 card.ahead = Some((short_name(default_branch).to_owned(), ahead));
             }
         }
@@ -401,6 +401,27 @@ fn card(
         card.only_here = worktree_removal::only_here(worktree, tip, &excluded)?;
     }
     Ok(card)
+}
+
+struct Commit {
+    hash: String,
+    subject: String,
+}
+
+fn commits(worktree: &Path, range: &str) -> Result<Vec<Commit>> {
+    let output = git::output(git::at(worktree).args(["log", "--format=%h%x00%s", range, "--"]))?;
+    String::from_utf8_lossy(&output)
+        .lines()
+        .map(|line| {
+            let (hash, subject) = line
+                .split_once('\0')
+                .context("unexpected output from git log")?;
+            Ok(Commit {
+                hash: hash.to_owned(),
+                subject: display::escaped(subject),
+            })
+        })
+        .collect()
 }
 
 fn short_name(reference: &str) -> &str {
@@ -436,38 +457,47 @@ impl Render for Card {
             "\n{heading}Review {number} of {total}: {repository} {branch}{heading:#}"
         )?;
         writeln!(f, "  {}", self.folder)?;
-        let mut details = vec![("Reason".to_owned(), self.reason.clone())];
+        let mut details: Vec<(String, String, &[Commit])> =
+            vec![("Reason".to_owned(), self.reason.clone(), &[])];
         if !self.changed {
             let last_commit = self.last_commit.as_deref().unwrap_or("no commits");
-            details.push(("Last commit".to_owned(), last_commit.to_owned()));
+            details.push(("Last commit".to_owned(), last_commit.to_owned(), &[]));
         }
         if let Some((default_branch, ahead)) = &self.ahead {
             details.push((
                 format!("Ahead of {default_branch}"),
-                count(*ahead, "commit"),
+                count(ahead.len(), "commit"),
+                ahead,
             ));
         }
         if let Some(pull_request) = &self.pull_request {
-            details.push(("Pull request".to_owned(), pull_request.clone()));
+            details.push(("Pull request".to_owned(), pull_request.clone(), &[]));
         }
         if !self.uncommitted.is_empty() {
             let files = count(self.uncommitted.len(), "file");
             details.push((
                 "Uncommitted".to_owned(),
                 format!("{files}, lost if you delete"),
+                &[],
             ));
         }
         let label_width = details
             .iter()
-            .map(|(label, _)| measure_text_width(label) + 2)
+            .map(|(label, ..)| measure_text_width(label) + 2)
             .max()
             .unwrap_or_default();
-        for (label, value) in &details {
+        let rows_column = 2 + label_width + 2;
+        for (label, value, commits) in &details {
             let padding = label_width - measure_text_width(label);
             let lead = format!("  {label}{:padding$}", "");
             in_column(f, &lead, 2 + label_width, value, self.width)?;
+            for Commit { hash, subject } in *commits {
+                let lead = format!("{:rows_column$}{hash}  ", "");
+                let column = rows_column + measure_text_width(hash) + 2;
+                in_column(f, &lead, column, subject, self.width)?;
+            }
         }
-        file_rows(f, &" ".repeat(2 + label_width + 2), self.uncommitted.iter())?;
+        file_rows(f, &" ".repeat(rows_column), self.uncommitted.iter())?;
         let warning = format!("  {warn}! Warning:{warn:#} ");
         let warning_column = "  ! Warning: ".len();
         if let Some(text) = self.warning() {
@@ -698,6 +728,13 @@ mod tests {
             }
         }
 
+        fn ahead(hash: &str, subject: &str) -> Commit {
+            Commit {
+                hash: hash.to_owned(),
+                subject: subject.to_owned(),
+            }
+        }
+
         fn start_balai_cli() -> Card {
             Card {
                 heading: heading(1, "balai", "feat/start-balai-cli"),
@@ -724,7 +761,13 @@ mod tests {
                 folder: "~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54".to_owned(),
                 reason: "pull request #67 open".to_owned(),
                 last_commit: Some("Bound the size walk (2026-12-08)".to_owned()),
-                ahead: Some(("main".to_owned(), 2)),
+                ahead: Some((
+                    "main".to_owned(),
+                    vec![
+                        ahead("b81f0d4", "Bound the size walk"),
+                        ahead("3a7c92e", "Count sizes as a lower bound"),
+                    ],
+                )),
                 pull_request: Some(pull_request(&PullRequest {
                     state: State::Open,
                     head: String::new(),
@@ -744,7 +787,10 @@ mod tests {
                 folder: "~/.codex/worktrees/8c1e/webapp".to_owned(),
                 reason: "not in the default branch".to_owned(),
                 last_commit: Some("Try the new checkout flow (2026-12-04)".to_owned()),
-                ahead: Some(("main".to_owned(), 1)),
+                ahead: Some((
+                    "main".to_owned(),
+                    vec![ahead("d4e8a17", "Try the new checkout flow")],
+                )),
                 pull_request: None,
                 uncommitted: Vec::new(),
                 only_here: 1,
@@ -947,9 +993,50 @@ mod tests {
         }
 
         #[test]
+        fn the_card_wraps_a_long_commit_subject_in_the_subject_column() {
+            let mut card = detached_webapp();
+            card.ahead = Some((
+                "main".to_owned(),
+                vec![ahead(
+                    "d4e8a17",
+                    "Try the new checkout flow behind a flag for the beta testers",
+                )],
+            ));
+            card.width = 48;
+
+            let shown = Styled::new(&card, Decision::PLAIN).to_string();
+
+            assert!(
+                shown.contains(
+                    "\n                   d4e8a17  Try the new checkout\n                            flow behind a flag\n                            for the beta testers\n"
+                ),
+                "{shown}"
+            );
+            assert!(
+                shown.lines().all(|line| line.chars().count() <= 48),
+                "{shown}"
+            );
+        }
+
+        #[test]
+        fn a_card_with_no_commits_ahead_lists_none_under_the_count() {
+            let mut card = size_lower_bound();
+            card.ahead = Some(("main".to_owned(), Vec::new()));
+
+            let shown = Styled::new(&card, Decision::PLAIN).to_string();
+
+            assert!(
+                shown.contains("\n  Ahead of main  0 commits\n  Pull request   #67"),
+                "{shown}"
+            );
+        }
+
+        #[test]
         fn the_card_lines_up_values_after_a_wide_default_branch_name() {
             let mut card = size_lower_bound();
-            card.ahead = Some(("主要開発".to_owned(), 2));
+            card.ahead = card
+                .ahead
+                .map(|(_, commits)| ("主要開発".to_owned(), commits));
 
             let shown = Styled::new(&card, Decision::PLAIN).to_string();
 
@@ -1181,15 +1268,20 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
         let worktree = feature_with_two_commits(&fixture);
         let plan = fixture.plan();
         let date = git(&worktree, &["log", "-1", "--format=%cs"]);
+        let second = git(&worktree, &["rev-parse", "--short", "HEAD"]);
+        let first = git(&worktree, &["rev-parse", "--short", "HEAD~"]);
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
 
         run_script(&fixture, &plan, &mut script);
 
         let expected = format!(
             "\nReview 1 of 1: app feature\n  ~/worktrees/feature\n  Reason         not in the \
-default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\n  ! Warning: \
+default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\n                   \
+{}  second change\n                   {}  first change\n  ! Warning: \
 2 commits exist only in this worktree's branch\n",
-            date.trim()
+            date.trim(),
+            second.trim(),
+            first.trim()
         );
         assert_eq!(script.shown, expected);
     }
@@ -1209,6 +1301,23 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             "{}",
             script.shown
         );
+        assert!(!script.shown.contains('\x1b'), "{:?}", script.shown);
+    }
+
+    #[test]
+    fn control_characters_in_the_subjects_of_commits_ahead_are_escaped() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        commit(&worktree, "clear.txt", "clear\x1b[2J the screen");
+        commit(&worktree, "after.txt", "after");
+        let hash = git(&worktree, &["rev-parse", "--short", "HEAD~"]);
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        let row = format!("   {}  clear\\u{{1b}}[2J the screen\n", hash.trim());
+        assert!(script.shown.contains(&row), "{}", script.shown);
         assert!(!script.shown.contains('\x1b'), "{:?}", script.shown);
     }
 
