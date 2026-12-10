@@ -1,5 +1,5 @@
 {
-  "lockfileVersion": 1,
+  "lockfileVersion": 2,
   "skills": {
     "docs-writer": {
       "source": "https://github.com/tech-leads-club/agent-skills",
@@ -9,6 +9,16 @@
       "integrity": "sha256-jjeJFem3QAypF1KcTWW8BCa/V4bh2PKBoni1mEOaCxc=",
       "track": "auto",
       "tag": "v1.6.1"
+    },
+    "start-release": {
+      "source": "local:.",
+      "path": "skills/start-release",
+      "root": "skills/start-release",
+      "integrity": "sha256-VuhiDhXkG7ezoGwuozYotkHYy7agn4dA4fchch2pk4A=",
+      "track": "auto",
+      "agents": [
+        "claude"
+      ]
     }
   }
 }
