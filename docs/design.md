@@ -42,10 +42,10 @@ balai leaves these out:
 
 Built so far: the worktree, Worktrunk trash, path, command, and container
 targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`),
-`--repo` and `--unattended`, `unattended_fetch`, and the Homebrew tap. The
-other decisions on this page are settled and come later: scan folder depths,
-the reviews of worktrees outside every scan folder, the weekly check for
-suggested scan folders, the unattended run's log, `balai setup`, the known tools, the schedule, the log, the home screen,
+`--repo` and `--unattended`, `unattended_fetch`, the unattended run's log, and
+the Homebrew tap. The other decisions on this page are settled and come later:
+scan folder depths, the reviews of worktrees outside every scan folder, the
+weekly check for suggested scan folders, `balai setup`, the known tools, the schedule, the log, the home screen,
 the plan view, the run record, and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
@@ -482,7 +482,13 @@ inferred and needs a source before it's built.
   isn't installed. A repository whose `origin` isn't on GitHub has no pull
   request check: its line in the Review section says so, with the host.
 - An unattended run writes its plan and its outcome to
-  `~/Library/Logs/balai/balai.log`. It sends no macOS notification.
+  `~/Library/Logs/balai/balai.log`. It sends no macOS notification. Each run
+  appends one block: a header with the time in UTC, `unattended run`, and
+  balai's version, then what the run prints on stdout without colour, and an
+  error that stops it, then the exit code. A run that finds the lock held
+  appends one line. When a run starts, balai trims the log to the last 30
+  runs. A dry run and an interactive run write nothing. A log balai can't
+  write is a failed step, and the run continues.
 - A finished interactive run, a finished unattended run, and a run stopped by
   a setup error write the run record to
   `~/Library/Application Support/balai/last-run.toml`, replacing the last one.
