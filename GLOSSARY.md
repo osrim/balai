@@ -66,6 +66,11 @@ _Avoid_: inactive, stale
 A repository's record of a worktree whose folder is gone. `git worktree prune`
 removes every stale record of a repository at once, and keeps the locked ones.
 
+**Known tool**:
+A developer tool whose repositories or worktrees folder balai can find, from
+the tool's config or its default folder, such as T3 Code or `ghq`.
+_Avoid_: integration, provider, source
+
 ### Runs
 
 **Interactive run**:

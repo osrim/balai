@@ -30,7 +30,7 @@ targets, and `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) an
 decisions on this page are settled and come later: root depths, the reviews
 of worktrees outside every root, the weekly check for suggested roots,
 unattended runs,
-`balai setup`, the schedule, the log, the Homebrew tap,
+`balai setup`, the known tools, the schedule, the log, the Homebrew tap,
 and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
@@ -108,6 +108,50 @@ attached, so an unattended run never waits for input.
   other form, such as `projects` or `~other/projects`, balai stops with an
   error that names the root and the config file, and exits with code 1. It
   doesn't resolve such a root against the current folder.
+
+### Known tools
+
+- Setup and the weekly check suggest the folders of the known tools as roots.
+  The list of known tools is part of balai's code: each tool names its
+  repositories folder, its worktrees folder, or both, each with a default and
+  a depth. When you use a tool balai doesn't know, add its folder as a root.
+- A tool qualifies when it names one folder that can be a root. Tools that
+  place worktrees relative to each repository, such as Worktrunk, Claude Code,
+  Zed, and VS Code's worktrees, don't qualify: a repository under a root
+  already brings in its linked worktrees.
+- balai counts a known tool when its config or one of its folders exists, and
+  never checks that the app is installed. It honors the tools' environment
+  variables, such as `T3CODE_HOME`, `CODEX_HOME`, and `GHQ_ROOT`.
+- To find a folder, balai asks the tool's own CLI when it prints the folder,
+  such as `ghq root --all`. Otherwise it reads the tool's config with programs
+  macOS ships: `plutil -extract` for JSON, with or without comments, `sqlite3`
+  with `immutable=1` for SQLite, and `git config` for git config. It reads
+  TOML with the `toml` crate. A folder the config names replaces the default,
+  and a tool's previous worktrees folders count while they exist.
+- balai never suggests the home folder itself as a tool's folder, such as
+  VS Code's `git.defaultCloneDirectory = "~"`. The scan of the home folder
+  covers it.
+
+The first list of known tools. Each depth is the number of levels from the
+folder down to a repository or worktree. A depth marked _to verify_ is
+inferred and needs a source before it's built.
+
+| Known tool | Folder | Read from | Default | Depth |
+| --- | --- | --- | --- | --- |
+| T3 Code | Worktrees | `worktreesDirectory`, `previousWorktreesDirectories` in `~/.t3/userdata/settings.json` | `~/.t3/worktrees` | 2 |
+| T3 Code | Repositories | `addProjectBaseDirectory` in the same file | None | 1, or 3 with `ghqCloneLayout` |
+| Orca | Worktrees | `workspaceDir`, `workspaceDirHistory` in `profile-state.db` | `~/orca/workspaces` | 2 with `nestWorkspaces`, else 1 |
+| Orca | Repositories | Default only | `~/orca/projects` | 1 |
+| `ghq` | Repositories | `ghq root --all`, else `git config --get-all ghq.root` | `~/ghq` | 3 |
+| `gwq` | Worktrees | `gwq config get worktree.basedir`, else `~/.config/gwq/config.toml` | `~/worktrees` | 4, _to verify_ |
+| VS Code | Repositories | `git.defaultCloneDirectory` in its user `settings.json` | None | 1 |
+| Conductor | Worktrees | Default only | `~/conductor/workspaces` | 2 |
+| Codex app | Worktrees | Default only | `$CODEX_HOME/worktrees` | 2, _to verify_ |
+| Claude Squad | Worktrees | Default only | `~/.claude-squad/worktrees` | 1 |
+| Windsurf | Worktrees | Default only | `~/.windsurf/worktrees` | 2 |
+| Cursor | Worktrees | Default only | `~/.cursor/worktrees` | 2, _to verify_ |
+| GitHub Desktop | Repositories | Default only, its setting is in LevelDB | `~/Documents/GitHub` | 1 |
+| JetBrains IDEs | Repositories | Default only, their settings are in XML per product and version | `~/IdeaProjects` and the other `~/<Product>Projects` | 1 |
 
 ### Targets
 
