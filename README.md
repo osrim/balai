@@ -252,7 +252,7 @@ balai is written in Rust. To learn what balai must and must not remove, read
 the [design](docs/design.md). For cleanup behavior that already works in
 practice, read the [reference script](docs/reference-script.md).
 
-The project pins its tools in `mise.toml`, and CI runs `mise run ci`.
+The project pins its tools in `mise.toml`, and CI runs `mise run ci` on macOS.
 
 ## License
 
