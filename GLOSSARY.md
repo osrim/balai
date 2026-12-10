@@ -42,6 +42,11 @@ installed, which it reports to the user.
 
 ### Worktrees
 
+**Root**:
+A folder balai looks in for repositories and worktrees, such as a projects
+folder or a tool's worktrees folder.
+_Avoid_: project folder, search folder
+
 **Landed**:
 A worktree has landed when its HEAD is in the default branch, or is the exact
 commit of a merged pull request.
