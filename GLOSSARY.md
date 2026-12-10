@@ -47,6 +47,11 @@ A folder balai looks in for repositories and worktrees, such as a projects
 folder or a tool's worktrees folder.
 _Avoid_: project folder, search folder
 
+**Suggested root**:
+A folder balai found, in a tool's config or under the home folder, that it
+offers to add to the roots.
+_Avoid_: candidate, found folder
+
 **Landed**:
 A worktree has landed when its HEAD is in the default branch, or is the exact
 commit of a merged pull request.
@@ -60,6 +65,11 @@ _Avoid_: inactive, stale
 **Stale record**:
 A repository's record of a worktree whose folder is gone. `git worktree prune`
 removes every stale record of a repository at once, and keeps the locked ones.
+
+**Known tool**:
+A developer tool whose repositories or worktrees folder balai can find, from
+the tool's config or its default folder, such as T3 Code or `ghq`.
+_Avoid_: integration, provider, source
 
 ### Runs
 
