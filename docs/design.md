@@ -25,6 +25,9 @@ balai leaves these out:
 - Claude Code's sessions, including those of deleted folders. Claude Code
   deletes them after `cleanupPeriodDays`, 30 days by default, and
   `claude --resume` still opens a session whose folder is gone.
+- Toolchain versions of version managers other than mise, such as rustup or
+  uv. The `mise-prune` target removes mise's. When such a tool ships its own
+  prune command, add it as a command target.
 
 ## Product decisions
 
