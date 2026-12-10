@@ -4,6 +4,7 @@ use std::io::{self, IsTerminal, Stderr, Stdout, Write};
 use rustix::termios;
 
 use crate::progress::{LiveLine, Phase, Progress, Silent};
+use crate::run_log::RunLog;
 use crate::term::{self, Decision, Env};
 
 /// Output that writes its styles only when the decision turns colour on.
@@ -50,12 +51,14 @@ impl<W: Write> Write for Stream<W> {
     }
 }
 
-/// stdout and stderr with their decisions, and the live line while planning. Switching streams
-/// flushes the one written last; any write ends the live line first.
+/// stdout and stderr with their decisions, the live line while planning, and the run log that
+/// takes a copy of stdout and of the error that stops the run. Switching streams flushes the one written last; any write ends
+/// the live line first.
 pub struct Screen<O = Stdout, E = Stderr> {
     out: Stream<O>,
     err: Stream<E>,
     live: Option<LiveLine>,
+    log: Option<RunLog>,
 }
 
 impl Screen {
@@ -64,6 +67,7 @@ impl Screen {
             out: stream(io::stdout(), env),
             err: stream(io::stderr(), env),
             live: None,
+            log: None,
         }
     }
 
@@ -103,6 +107,11 @@ impl<O, E> Screen<O, E> {
         self.out.is_terminal
     }
 
+    /// Copies every later write to stdout, and the error that stops the run, to `log`.
+    pub fn log_to(&mut self, log: RunLog) {
+        self.log = Some(log);
+    }
+
     fn show_live_line(&mut self, live: LiveLine) {
         self.live = Some(live);
     }
@@ -130,6 +139,7 @@ impl<O: Write, E: Write> Screen<O, E> {
     }
 
     pub fn print(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
+        self.copy_to_log(value);
         let out = self.out()?;
         let decision = out.decision;
         write!(out, "{}", Styled::new(value, decision))
@@ -137,6 +147,7 @@ impl<O: Write, E: Write> Screen<O, E> {
 
     /// Writes `value` on stdout above the live line, which stays, and flushes it.
     pub fn record(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
+        self.copy_to_log(value);
         self.err.flush()?;
         let out = &mut self.out;
         let mut write = || {
@@ -157,10 +168,32 @@ impl<O: Write, E: Write> Screen<O, E> {
 
     /// Like `show`, but still writes when stdout can no longer be flushed, such as a closed pipe.
     pub fn show_fatal(&mut self, value: &(impl Render + ?Sized)) -> io::Result<()> {
+        self.copy_to_log(value);
         self.live = None;
         let _ = self.out.flush();
         let decision = self.err.decision;
         write!(self.err, "{}", Styled::new(value, decision))
+    }
+
+    fn copy_to_log(&mut self, value: &(impl Render + ?Sized)) {
+        if let Some(log) = &mut self.log {
+            log.write(value);
+        }
+    }
+
+    /// Ends the run log with `exit_code`, and shows a log balai couldn't write as a failed step,
+    /// which turns a run that succeeded into one that failed.
+    pub fn finish_log(&mut self, exit_code: u8) -> u8 {
+        let Some(log) = self.log.take() else {
+            return exit_code;
+        };
+        match log.finish(exit_code) {
+            Ok(()) => exit_code,
+            Err(failed) => {
+                let _ = self.show_fatal(&failed);
+                exit_code.max(1)
+            }
+        }
     }
 }
 
@@ -216,6 +249,7 @@ mod tests {
             out: stream("out"),
             err: stream("err"),
             live: None,
+            log: None,
         }
     }
 

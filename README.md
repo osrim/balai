@@ -189,7 +189,9 @@ the rules and keeps every review. Unless you set `unattended_fetch = true`, it
 doesn't fetch, so the landed check uses the default branch as last fetched,
 and a worktree that landed since then waits for a later run. It runs only the
 targets whose table sets `unattended = true` (see [Config](#config)). When
-another run holds the lock, it says so and exits with 0. To see what it would do, add `--dry-run`:
+another run holds the lock, it says so and exits with 0. Each unattended run
+appends what it did to `~/Library/Logs/balai/balai.log`, which keeps the last
+30 runs. To see what it would do, add `--dry-run`:
 
 ```sh
 balai clean --unattended --dry-run

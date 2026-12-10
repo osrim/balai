@@ -17,6 +17,7 @@ mod prompt;
 mod question;
 mod removal;
 mod review;
+mod run_log;
 mod safety;
 mod scope;
 mod screen;
@@ -45,6 +46,7 @@ use plan::DryRunFooter;
 use progress::{Phase, Progress};
 use prompt::{Choice, Interrupted, Prompt};
 use question::{Field, List, Pressed, YesNo};
+use run_log::RunLog;
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
@@ -55,6 +57,8 @@ use target::worktrunk_trash::WorktrunkTrash;
 use target::{FreedTotal, LeftOut, PlanTotal, Target, View};
 use term::Decision;
 
+const SUCCEEDED: u8 = 0;
+const FAILED: u8 = 1;
 const WRONG_ARGUMENTS: u8 = 2;
 const STOPPED_BY_CTRL_C: u8 = 130;
 /// A command target's command may take this many fetch deadlines, as it removes what its
@@ -69,18 +73,19 @@ fn main() -> ExitCode {
         Command::Clean(args) => clean(&args, &env, &mut screen),
         Command::Completion { shell } => print_completion(shell),
     };
-    ran.unwrap_or_else(|error| {
+    let exit_code = ran.unwrap_or_else(|error| {
         let _ = screen.show_fatal(&Report(&error));
-        ExitCode::FAILURE
-    })
+        FAILED
+    });
+    ExitCode::from(screen.finish_log(exit_code))
 }
 
-fn print_completion(shell: cli::Shell) -> anyhow::Result<ExitCode> {
+fn print_completion(shell: cli::Shell) -> anyhow::Result<u8> {
     io::stdout().write_all(&cli::completion(shell))?;
-    Ok(ExitCode::SUCCESS)
+    Ok(SUCCEEDED)
 }
 
-fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<ExitCode> {
+fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<u8> {
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
     let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
@@ -98,7 +103,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
         let width = env.width(stderr_columns());
         screen.show_fatal(&Report(&no_match.error(&config.scan_folders, &home, width)))?;
-        anyhow::Ok(ExitCode::from(WRONG_ARGUMENTS))
+        anyhow::Ok(WRONG_ARGUMENTS)
     };
     let planner = Planner {
         config: &config,
@@ -132,12 +137,19 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     }
     let Some(_lock) = lock::acquire(&home)? else {
         if args.unattended {
-            let held = format!("{}, so this unattended run removes nothing\n", lock::HELD);
-            screen.show(&held)?;
-            return Ok(ExitCode::SUCCESS);
+            let held = format!("{}, so this unattended run removes nothing", lock::HELD);
+            screen.show(&format!("{held}\n"))?;
+            if let Err(failed) = RunLog::one_line(&home, &held) {
+                screen.show(&failed)?;
+                return Ok(FAILED);
+            }
+            return Ok(SUCCEEDED);
         }
         bail!(lock::held());
     };
+    if args.unattended {
+        screen.log_to(RunLog::start(&home));
+    }
     let mut run = match planner.plan(env, screen) {
         Ok(run) => run,
         Err(no_match) => return wrong_repos(no_match, screen),
@@ -161,7 +173,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         screen.print(&*target.outcome(view))?;
     }
     if stopped {
-        return Ok(ExitCode::from(STOPPED_BY_CTRL_C));
+        return Ok(STOPPED_BY_CTRL_C);
     }
     screen.print(&FreedTotal(target::run_total(
         run.targets.iter().map(|target| target.freed()),
@@ -300,12 +312,8 @@ fn stderr_columns() -> Option<u16> {
         .map(|size| size.ws_col)
 }
 
-fn exit_code(succeeded: bool) -> ExitCode {
-    if succeeded {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+fn exit_code(succeeded: bool) -> u8 {
+    if succeeded { SUCCEEDED } else { FAILED }
 }
 
 struct Terminal<'a> {
