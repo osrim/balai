@@ -98,9 +98,11 @@ fish. To load it in each new shell, set it up for yours:
   eval "$(balai completion bash)"
   ```
 
-  Terminal on macOS starts bash as a login shell, which reads
-  `~/.bash_profile` and not `~/.bashrc`. If `~/.bash_profile` does not load
-  `~/.bashrc` yet, add this line to it:
+  Terminal on macOS starts bash as a login shell, which reads only the first
+  of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, and not
+  `~/.bashrc`. If that file does not load `~/.bashrc` yet, add this line to
+  it. Create `~/.bash_profile` only when none of the three exists, because it
+  would hide the other two:
 
   ```sh
   [ -f ~/.bashrc ] && . ~/.bashrc
