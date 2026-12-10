@@ -2387,7 +2387,7 @@ fn a_limited_run_with_nothing_to_clean_names_its_repositories() {
         assert_eq!(output.status.code(), Some(0), "{args:?}");
         assert_eq!(
             text(&output.stdout),
-            format!("{TITLE}\n{expected}"),
+            format!("{TITLE}\n{expected}\nLeft out by --repo: codex-tmp and t3-logs.\n"),
             "{args:?}"
         );
         assert_eq!(text(&output.stderr), "", "{args:?}");
@@ -2496,4 +2496,137 @@ fn repo_limits_the_worktrunk_trash_to_the_repositories_it_names() {
         "{stdout}"
     );
     assert!(!stdout.contains("infra-1733000000"), "{stdout}");
+}
+
+const FIFTEEN_DAYS: Duration = Duration::from_secs(15 * 24 * 60 * 60);
+
+#[test]
+fn lists_each_built_in_path_target_in_its_own_section() {
+    let fixture = Fixture::new();
+    fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+    fixture.home_file(".codex/.tmp/git-new/HEAD", AN_HOUR);
+    fixture.home_file(".codex/.tmp/plugins/x", FIFTEEN_DAYS);
+    fixture.home_file(".t3/userdata/logs/server.trace.ndjson.1", FIFTEEN_DAYS);
+    fixture.home_file(".t3/userdata/logs/server.trace.ndjson", AN_HOUR);
+    fixture.home_file(".t3/userdata/logs/provider/events.old.log", FIFTEEN_DAYS);
+    fixture.home_file(".t3/userdata/logs/provider/events.new.log", AN_HOUR);
+    fixture.home_file(".t3/userdata/logs/terminals/.keep", FIFTEEN_DAYS);
+    fixture.home_file(".t3/userdata/logs/terminals/terminal_a.log", FIFTEEN_DAYS);
+    fixture.home_file(".t3/userdata/logs/provider.old/.keep", FIFTEEN_DAYS);
+    fixture.home_file(".t3/userdata/logs/provider.old/events.log", FIFTEEN_DAYS);
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = without_sizes(&text(&output.stdout));
+    assert!(
+        stdout.contains("\n+ Remove 1 codex-tmp path  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "\n+ Remove 4 t3-logs paths  <size>\n  \
+             ~/.t3/userdata/logs/provider/events.old.log  <size>\n  \
+             ~/.t3/userdata/logs/provider.old/events.log  <size>\n  \
+             ~/.t3/userdata/logs/server.trace.ndjson.1  <size>\n  \
+             ~/.t3/userdata/logs/terminals/terminal_a.log  <size>\n"
+        ),
+        "{stdout}"
+    );
+    let stderr = text(&output.stderr).replace('\n', " ");
+    assert!(
+        stderr.contains("Run balai clean to remove 1 codex-tmp path and remove 4 t3-logs paths."),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_path_target_from_the_config_has_its_own_section() {
+    let fixture = Fixture::new();
+    fixture.home_file("build/old.log", Duration::from_secs(2 * 24 * 60 * 60));
+    fixture.home_file("build/new.log", AN_HOUR);
+    fixture.write_config(&format!(
+        "roots = [{:?}]\n\n[targets.build-logs]\npaths = [\"~/build/*.log\"]\n\
+         older_than = \"1d\"\n",
+        fixture.projects()
+    ));
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        without_sizes(section(&stdout, "Remove")),
+        "  ~/build/old.log  <size>\n",
+        "{stdout}"
+    );
+    assert!(stdout.contains("+ Remove 1 build-logs path  "), "{stdout}");
+}
+
+#[test]
+fn a_path_target_match_outside_the_home_folder_is_skipped_in_the_plan() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("elsewhere");
+    fs::create_dir_all(outside.join(".tmp/git-old")).expect("outside checkout");
+    std::os::unix::fs::symlink(&outside, fixture.root.join("home/.codex")).expect("link");
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains(
+            "\n- Skip 1 codex-tmp path\n  \
+             ~/.codex/.tmp/git-old  refused to remove a path outside your home folder\n"
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Remove"), "{stdout}");
+}
+
+#[test]
+fn repo_leaves_out_the_path_targets_and_names_them() {
+    let fixture = Fixture::new();
+    fixture.repo("app");
+    fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+
+    let output = dry_run_with(&fixture, &["--repo", "app"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(!stdout.contains("git-old"), "{stdout}");
+    assert!(
+        stdout.ends_with("\nLeft out by --repo: codex-tmp and t3-logs.\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_path_target_without_older_than_stops_with_an_error_that_names_it() {
+    let fixture = Fixture::new();
+    fixture.write_config(&format!(
+        "roots = [{:?}]\n\n[targets.build-logs]\npaths = [\"~/build/*.log\"]\n",
+        fixture.projects()
+    ));
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("[targets.build-logs] has no older_than"),
+        "{stderr}"
+    );
 }

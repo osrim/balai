@@ -4,9 +4,9 @@ balai cleans up what software development and AI coding agents leave on your
 Mac.
 
 > [!NOTE]
-> balai is in early development and has no release yet. Today it cleans two
-> targets: git worktrees and Worktrunk trash. See [Planned](#planned) for the
-> rest.
+> balai is in early development and has no release yet. Today it cleans git
+> worktrees, Worktrunk trash, and old paths, such as Codex temporary checkouts
+> and T3 Code logs. See [Planned](#planned) for the rest.
 
 ## Features
 
@@ -18,6 +18,9 @@ Mac.
   browser, its branch on GitHub, or its folder in Finder, or delete only the
   worktree after a second question.
 - Prunes the records of worktrees whose folders are gone.
+- Removes paths that match a pattern once nothing in them changed for a set
+  age: Codex temporary checkouts and T3 Code logs older than 14 days, and the
+  paths you add to the config.
 - Removes the worktrees that [Worktrunk](https://github.com/max-sixty/worktrunk)
   staged in its trash more than 24 hours ago.
 - Shows the plan, with sizes, before it removes anything. It sorts the
@@ -107,7 +110,8 @@ balai clean --repo webapp --repo ~/projects/infra
 
 A folder name selects every repository with that name, under all your
 roots. To select only one of them, give its path. `--repo` limits the
-worktrees and the Worktrunk trash to the repositories you name.
+worktrees and the Worktrunk trash to the repositories you name, and leaves out
+the path targets.
 
 For the rules and the exit codes, run `balai clean --help`.
 
@@ -131,6 +135,15 @@ idle_days = 3
 
 [targets.worktrunk-trash]
 enabled = true
+
+[targets.codex-tmp]
+paths = ["~/.codex/.tmp/git-*"]
+older_than = "14d"
+
+[targets.t3-logs]
+paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
+older_than = "14d"
+type = "file"
 ```
 
 - `roots` (required): the folders that hold your projects. balai looks for
@@ -140,8 +153,33 @@ enabled = true
   files and git state haven't changed for this many days.
 - `targets.worktrunk-trash.enabled` (default `true`): set it to `false` to
   leave the Worktrunk trash in place.
+- `targets.<name>`: a path target. balai removes each path that matches one
+  of its `paths` once nothing in it changed for `older_than`. Set
+  `enabled = false` to turn a target off. To change a built-in path target,
+  set only the keys you change, such as `older_than = "30d"` in
+  `[targets.codex-tmp]`.
+  - `paths`: patterns that start with `/` or `~/`. In each part of a pattern,
+    `*` matches any part of a name and `?` matches one character. Neither
+    matches the `.` that starts a hidden name, so write `.*` to match one.
+  - `older_than`: an age in days, such as `"14d"`.
+  - `type` (optional): set it to `"file"` to remove only regular files, so a
+    folder or a symlink that matches stays. Without it, a match of any type
+    goes.
 
-balai stops with an error when the config has a key it doesn't know.
+To add a path target, give it a table of its own:
+
+```toml
+[targets.project-logs]
+paths = ["~/projects/*/logs/*.log"]
+older_than = "30d"
+```
+
+balai asks once for each path target that has paths to remove. It never
+removes a path outside your home folder, after it resolves symlinks, and lists
+such a match as skipped in the plan.
+
+balai stops with an error when the config has a key it doesn't know, or when
+a path target lacks `paths` or `older_than`.
 
 ## Planned
 
@@ -149,7 +187,6 @@ These targets and commands are designed and not built yet. The
 [design](docs/design.md) describes them.
 
 - Pruning old container data.
-- Removing temporary files and logs that AI coding agents leave behind.
 - Unattended runs on a schedule, and a setup command that writes the config
   and the schedule.
 

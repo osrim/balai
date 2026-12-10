@@ -25,8 +25,8 @@ balai leaves these out:
 
 ## Product decisions
 
-Built so far: the worktree and Worktrunk trash targets, and `balai clean`,
-with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
+Built so far: the worktree, Worktrunk trash, and path targets, and
+`balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
 decisions on this page are settled and come later: unattended runs,
 `balai setup`, the schedule, the log and the notification, the Homebrew tap,
 and every other target.
@@ -80,10 +80,12 @@ attached, so an unattended run never waits for input.
   and skips pruning for that repository.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
-  `[targets.worktrunk-trash]`. Path targets add `paths` and `older_than`, and
-  command targets add `command`, `requires` and `dry_run`. balai stops with a
-  config error that names an unknown target or an unknown key in a target's
-  table.
+  `[targets.worktrunk-trash]`. A user's table for a built-in target overrides
+  only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
+  command targets add `command`, `requires` and `dry_run`. A table with any
+  other name adds a target. balai stops with a config error that names the
+  target and the key when a table has an unknown key, lacks `paths` or
+  `older_than`, has an invalid one, or mixes path keys with command keys.
 - Each root starts with `/` or `~/`, or is `~` alone. When a root has any
   other form, such as `projects` or `~other/projects`, balai stops with an
   error that names the root and the config file, and exits with code 1. It
@@ -95,6 +97,19 @@ attached, so an unattended run never waits for input.
   format as the built-in ones. A path target removes matching paths older than
   an age. A command target runs a tool's cleanup command when the tool is
   installed.
+- A path target's `paths` are patterns that start with `/` or `~/`. In each
+  part of a pattern, `*` matches any part of a name and `?` one character,
+  and neither matches the `.` that starts a hidden name. `older_than` is a
+  number of days, such as `"14d"`. A match is old when nothing in it, down
+  to the last file of a folder, changed within that age. balai lists a match
+  inside another old match once, as part of it. `type = "file"` limits the
+  target to regular files: the plan leaves out a match of another type, such
+  as a folder or a symlink. Without `type`, a match of any type goes.
+- Two path targets are built in and on by default: `codex-tmp` removes
+  Codex's temporary checkouts, `~/.codex/.tmp/git-*`, and `t3-logs` removes
+  the log files in T3 Code's logs folder, `~/.t3/userdata/logs/*`, and in its
+  subfolders, `~/.t3/userdata/logs/*/*`, with `type = "file"`, so the
+  subfolders stay, each after 14 days. A run plans path targets in the order of their names.
 - Worktrees are built into the code, because their rules need git.
 - The Worktrunk trash target is built in and on by default. In each
   repository, it removes the entries that
@@ -162,6 +177,12 @@ attached, so an unattended run never waits for input.
   it lists a clean landed worktree outside `$HOME` as skipped, which keeps
   exit code 0. Right before each removal, including a review's Delete, it
   checks again and keeps a worktree that fails the rule as a failed step.
+  A path target checks each match the same way: the plan lists a match that
+  fails the rule as skipped, whatever its age or type, including a symlink
+  that points outside `$HOME`. In a target without `type`, a match that is a
+  symlink inside `$HOME` goes as the link itself, never what it points at.
+  Right before each removal, balai checks the match against the rule, its
+  type and its age again, and keeps a match that changed since the plan.
 - balai deletes permanently. It doesn't move files to the Trash.
 - balai never forces the removal of a landed worktree. A landed worktree that
   has submodules becomes a review with the reason `has submodules`, because

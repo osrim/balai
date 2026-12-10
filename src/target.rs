@@ -1,3 +1,5 @@
+pub mod entries;
+pub mod paths;
 pub mod worktrees;
 pub mod worktrunk_trash;
 
@@ -24,7 +26,7 @@ pub struct View {
 /// sums up the outcome; a dry run stops after the listing.
 pub trait Target {
     /// How the plan names the target when `--repo` leaves it out.
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
     /// Whether the target cleans inside repositories, which `--repo` limits; `--repo` leaves out
     /// every other target.
     fn in_repositories(&self) -> bool;
@@ -49,17 +51,20 @@ pub trait Target {
 pub fn limit_to_repositories<'a>(
     targets: Vec<Box<dyn Target + 'a>>,
     limited: bool,
-) -> (Vec<Box<dyn Target + 'a>>, Vec<&'static str>) {
+) -> (Vec<Box<dyn Target + 'a>>, Vec<String>) {
     let (kept, left_out): (Vec<_>, Vec<_>) = targets
         .into_iter()
         .partition(|target| !limited || target.in_repositories());
-    let names = left_out.iter().map(|target| target.name()).collect();
+    let names = left_out
+        .iter()
+        .map(|target| target.name().to_owned())
+        .collect();
     (kept, names)
 }
 
 /// The plan's line that names the targets `--repo` left out; empty when it left out none.
 pub struct LeftOut<'a> {
-    pub names: &'a [&'static str],
+    pub names: &'a [String],
     pub width: usize,
 }
 
@@ -68,10 +73,9 @@ impl Render for LeftOut<'_> {
         if self.names.is_empty() {
             return Ok(());
         }
-        let names: Vec<String> = self.names.iter().map(|&name| name.to_owned()).collect();
         let muted = decision.style(style::MUTED);
         writeln!(f)?;
-        let line = format!("Left out by --repo: {}.", join_and(&names));
+        let line = format!("Left out by --repo: {}.", join_and(self.names));
         for line in display::wrap(&line, self.width) {
             writeln!(f, "{muted}{line}{muted:#}")?;
         }
@@ -90,7 +94,7 @@ mod tests {
     }
 
     impl Target for Fake {
-        fn name(&self) -> &'static str {
+        fn name(&self) -> &str {
             self.name
         }
 
@@ -138,11 +142,11 @@ mod tests {
         .collect()
     }
 
-    fn names(targets: &[Box<dyn Target>]) -> Vec<&'static str> {
+    fn names(targets: &[Box<dyn Target>]) -> Vec<&str> {
         targets.iter().map(|target| target.name()).collect()
     }
 
-    fn line(names: &[&'static str], width: usize) -> String {
+    fn line(names: &[String], width: usize) -> String {
         Styled::new(&LeftOut { names, width }, Decision::PLAIN).to_string()
     }
 

@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::display;
 use crate::error::Hinted;
@@ -31,7 +34,7 @@ struct File {
     #[serde(default)]
     worktrees: Worktrees,
     #[serde(default)]
-    targets: Targets,
+    targets: BTreeMap<String, Table>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -46,24 +49,91 @@ impl Default for Worktrees {
     }
 }
 
-/// The `[targets.<name>]` tables, one per target.
-#[derive(Debug, Default, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// The targets the config turns on.
+#[derive(Debug, PartialEq)]
 pub struct Targets {
-    #[serde(rename = "worktrunk-trash")]
-    pub worktrunk_trash: Switch,
+    pub worktrunk_trash: bool,
+    /// In the order of their names.
+    pub paths: Vec<PathTarget>,
 }
 
-/// A built-in target's table, where `enabled = false` turns the target off.
-#[derive(Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Switch {
-    pub enabled: bool,
+/// A target that removes the paths matching its patterns once they are older than an age.
+#[derive(Debug, PartialEq)]
+pub struct PathTarget {
+    pub name: String,
+    /// Absolute, with `~` expanded.
+    pub patterns: Vec<PathBuf>,
+    pub older_than: Duration,
+    /// Set by `type = "file"`: a match of another type, such as a folder or a symlink, stays.
+    pub files_only: bool,
 }
 
-impl Default for Switch {
-    fn default() -> Self {
-        Self { enabled: true }
+/// The targets balai ships, in the format users write. A user's table overrides the keys it sets.
+const BUILT_IN_TARGETS: &str = r#"
+[worktrunk-trash]
+enabled = true
+
+[codex-tmp]
+paths = ["~/.codex/.tmp/git-*"]
+older_than = "14d"
+
+[t3-logs]
+paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
+older_than = "14d"
+type = "file"
+"#;
+
+const WORKTRUNK_TRASH: &str = "worktrunk-trash";
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// One `[targets.<name>]` table, with every key any kind of target takes. `path_target` checks
+/// the types of the path keys, so its errors name the target.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Table {
+    enabled: Option<bool>,
+    paths: Option<toml::Value>,
+    older_than: Option<toml::Value>,
+    #[serde(rename = "type")]
+    entry_type: Option<toml::Value>,
+    command: Option<IgnoredAny>,
+    requires: Option<IgnoredAny>,
+    dry_run: Option<IgnoredAny>,
+}
+
+impl Table {
+    fn overridden_by(self, user: Self) -> Self {
+        Self {
+            enabled: user.enabled.or(self.enabled),
+            paths: user.paths.or(self.paths),
+            older_than: user.older_than.or(self.older_than),
+            entry_type: user.entry_type.or(self.entry_type),
+            command: user.command.or(self.command),
+            requires: user.requires.or(self.requires),
+            dry_run: user.dry_run.or(self.dry_run),
+        }
+    }
+
+    fn path_keys(&self) -> Vec<&'static str> {
+        [
+            ("paths", self.paths.is_some()),
+            ("older_than", self.older_than.is_some()),
+            ("type", self.entry_type.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, set)| set.then_some(key))
+        .collect()
+    }
+
+    fn command_keys(&self) -> Vec<&'static str> {
+        [
+            ("command", self.command.is_some()),
+            ("requires", self.requires.is_some()),
+            ("dry_run", self.dry_run.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, set)| set.then_some(key))
+        .collect()
     }
 }
 
@@ -117,11 +187,145 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
             Ok(expanded)
         })
         .collect::<Result<_>>()?;
+    let targets = targets(file.targets, home).map_err(|(problem, hint)| {
+        Hinted::new(format!("invalid config at {shown}\n{problem}"), hint)
+    })?;
     Ok(Config {
         roots,
         worktrees: file.worktrees,
-        targets: file.targets,
+        targets,
     })
+}
+
+/// The built-in targets with the user's tables over them, or the problem and its hint.
+fn targets(user: BTreeMap<String, Table>, home: &Path) -> Result<Targets, (String, &'static str)> {
+    let mut tables: BTreeMap<String, Table> =
+        toml::from_str(BUILT_IN_TARGETS).expect("the built-in targets parse");
+    for (name, table) in user {
+        let built_in = tables.remove(&name).unwrap_or_default();
+        tables.insert(name, built_in.overridden_by(table));
+    }
+    let mut targets = Targets {
+        worktrunk_trash: true,
+        paths: Vec::new(),
+    };
+    for (name, table) in tables {
+        let enabled = table.enabled.unwrap_or(true);
+        if name == WORKTRUNK_TRASH {
+            if let Some(key) = table
+                .path_keys()
+                .into_iter()
+                .chain(table.command_keys())
+                .next()
+            {
+                return Err((
+                    format!("[targets.{name}] has {key}, which it doesn't take"),
+                    "the only key it takes is enabled",
+                ));
+            }
+            targets.worktrunk_trash = enabled;
+            continue;
+        }
+        let target = path_target(name, table, home)?;
+        if enabled {
+            targets.paths.push(target);
+        }
+    }
+    Ok(targets)
+}
+
+fn path_target(
+    name: String,
+    table: Table,
+    home: &Path,
+) -> Result<PathTarget, (String, &'static str)> {
+    let (path_keys, command_keys) = (table.path_keys(), table.command_keys());
+    if !command_keys.is_empty() {
+        if path_keys.is_empty() {
+            return Err((
+                format!("[targets.{name}] is a command target, which balai doesn't run yet"),
+                "remove the table",
+            ));
+        }
+        return Err((
+            format!(
+                "[targets.{name}] mixes path keys ({}) with command keys ({})",
+                path_keys.join(", "),
+                command_keys.join(", ")
+            ),
+            "a path target takes paths, older_than and type; a command target takes command, \
+             requires and dry_run",
+        ));
+    }
+    let Some(paths) = table.paths else {
+        return Err((
+            format!("[targets.{name}] has no paths"),
+            r#"list what it removes, such as paths = ["~/.cache/tool/*"]"#,
+        ));
+    };
+    let Some(older_than) = table.older_than else {
+        return Err((
+            format!("[targets.{name}] has no older_than"),
+            r#"give an age in days, such as older_than = "14d""#,
+        ));
+    };
+    let paths: Vec<PathBuf> = paths.try_into().map_err(|error| {
+        (
+            format!("[targets.{name}] has an invalid paths: {error}"),
+            r#"list what it removes, such as paths = ["~/.cache/tool/*"]"#,
+        )
+    })?;
+    let older_than = match older_than.try_into::<String>() {
+        Ok(text) => days(&text).ok_or_else(|| format!("{text:?}")),
+        Err(error) => Err(error.to_string()),
+    }
+    .map_err(|shown| {
+        (
+            format!("[targets.{name}] has an invalid older_than: {shown}"),
+            r#"give an age in days, such as older_than = "14d""#,
+        )
+    })?;
+    let files_only = match table.entry_type.map(toml::Value::try_into::<String>) {
+        None => Ok(false),
+        Some(Ok(text)) if text == "file" => Ok(true),
+        Some(Ok(text)) => Err(format!("{text:?}")),
+        Some(Err(error)) => Err(error.to_string()),
+    }
+    .map_err(|shown| {
+        (
+            format!("[targets.{name}] has an invalid type: {shown}"),
+            r#"set type = "file" to match files only, or leave type out to match any path"#,
+        )
+    })?;
+    let patterns = paths
+        .into_iter()
+        .map(|path| {
+            let expanded = expand_tilde(&path, home);
+            if expanded.is_absolute() {
+                Ok(expanded)
+            } else {
+                Err((
+                    format!(
+                        "[targets.{name}] has a paths entry that is not absolute: {}",
+                        path.display()
+                    ),
+                    "start it with / or ~/",
+                ))
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(PathTarget {
+        name,
+        patterns,
+        older_than,
+        files_only,
+    })
+}
+
+/// An age written as a number of days, such as `14d`.
+fn days(age: &str) -> Option<Duration> {
+    let days: u32 = age.strip_suffix('d')?.parse().ok()?;
+    Some(DAY * days)
 }
 
 fn expand_tilde(path: &Path, home: &Path) -> PathBuf {
@@ -331,31 +535,251 @@ mod tests {
         assert_eq!(read(&path, Path::new(HOME)).unwrap().worktrees.idle_days, 7);
     }
 
-    #[test]
-    fn the_worktrunk_trash_target_is_on_by_default() {
-        let (_dir, path) = write_config("roots = []\n");
+    fn targets_of(text: &str) -> Targets {
+        let (_dir, path) = write_config(&format!("roots = []\n\n{text}"));
+        read(&path, Path::new(HOME)).unwrap().targets
+    }
 
-        assert!(
-            read(&path, Path::new(HOME))
-                .unwrap()
-                .targets
-                .worktrunk_trash
-                .enabled
+    fn invalid_target(text: &str) -> String {
+        let (home, path) = config_in_home(Some(&format!("roots = []\n\n{text}")));
+        plain_report(&read(&path, home.path()).unwrap_err())
+    }
+
+    fn path_target(name: &str, patterns: &[&str], days: u32) -> PathTarget {
+        PathTarget {
+            name: name.to_owned(),
+            patterns: patterns.iter().map(PathBuf::from).collect(),
+            older_than: DAY * days,
+            files_only: false,
+        }
+    }
+
+    #[test]
+    fn the_built_in_targets_are_on_by_default() {
+        assert_eq!(
+            targets_of(""),
+            Targets {
+                worktrunk_trash: true,
+                paths: vec![
+                    path_target("codex-tmp", &["/Users/someone/.codex/.tmp/git-*"], 14),
+                    PathTarget {
+                        files_only: true,
+                        ..path_target(
+                            "t3-logs",
+                            &[
+                                "/Users/someone/.t3/userdata/logs/*",
+                                "/Users/someone/.t3/userdata/logs/*/*",
+                            ],
+                            14,
+                        )
+                    },
+                ],
+            }
         );
     }
 
     #[test]
     fn enabled_false_turns_the_worktrunk_trash_target_off() {
-        let (_dir, path) =
-            write_config("roots = []\n\n[targets.worktrunk-trash]\nenabled = false\n");
+        assert!(!targets_of("[targets.worktrunk-trash]\nenabled = false\n").worktrunk_trash);
+    }
+
+    #[test]
+    fn a_table_overrides_the_keys_it_sets_on_a_built_in_target() {
+        let targets = targets_of("[targets.codex-tmp]\nolder_than = \"30d\"\n");
+
+        assert_eq!(
+            targets.paths[0],
+            path_target("codex-tmp", &["/Users/someone/.codex/.tmp/git-*"], 30)
+        );
+    }
+
+    #[test]
+    fn enabled_false_turns_a_built_in_path_target_off() {
+        let targets = targets_of("[targets.t3-logs]\nenabled = false\n");
+
+        let names: Vec<&str> = targets.paths.iter().map(|target| &*target.name).collect();
+        assert_eq!(names, ["codex-tmp"]);
+    }
+
+    #[test]
+    fn a_new_table_adds_a_path_target_in_name_order() {
+        let targets = targets_of(
+            "[targets.old-cache]\npaths = [\"~/.cache/tool/*\", \"/srv/tmp/*.log\"]\n\
+             older_than = \"7d\"\n",
+        );
+
+        let names: Vec<&str> = targets.paths.iter().map(|target| &*target.name).collect();
+        assert_eq!(names, ["codex-tmp", "old-cache", "t3-logs"]);
+        assert_eq!(
+            targets.paths[1],
+            path_target(
+                "old-cache",
+                &["/Users/someone/.cache/tool/*", "/srv/tmp/*.log"],
+                7
+            )
+        );
+    }
+
+    #[test]
+    fn type_file_limits_a_path_target_to_files() {
+        let targets = targets_of(
+            "[targets.old-cache]\npaths = [\"~/.cache/tool/*\"]\nolder_than = \"7d\"\n\
+             type = \"file\"\n",
+        );
+
+        assert!(targets.paths[1].files_only, "{:?}", targets.paths[1]);
+    }
+
+    #[test]
+    fn a_type_other_than_file_is_an_error_that_names_the_target_and_the_key() {
+        assert_eq!(
+            invalid_target("[targets.t3-logs]\ntype = \"dir\"\n"),
+            "error: invalid config at ~/.config/balai/config.toml\n  \
+             [targets.t3-logs] has an invalid type: \"dir\"\n\
+             hint: set type = \"file\" to match files only, or leave type out to match any \
+             path\n"
+        );
+    }
+
+    #[test]
+    fn a_type_that_is_not_a_string_is_an_error_that_names_the_target_and_the_key() {
+        let shown = invalid_target("[targets.t3-logs]\ntype = 1\n");
 
         assert!(
-            !read(&path, Path::new(HOME))
-                .unwrap()
-                .targets
-                .worktrunk_trash
-                .enabled
+            shown.contains("[targets.t3-logs] has an invalid type: "),
+            "{shown}"
         );
+    }
+
+    #[test]
+    fn a_path_target_without_paths_is_an_error_that_names_it_and_the_key() {
+        assert_eq!(
+            invalid_target("[targets.old-cache]\nolder_than = \"7d\"\n"),
+            "error: invalid config at ~/.config/balai/config.toml\n  \
+             [targets.old-cache] has no paths\n\
+             hint: list what it removes, such as paths = [\"~/.cache/tool/*\"]\n"
+        );
+    }
+
+    #[test]
+    fn a_table_for_no_built_in_target_needs_paths() {
+        let shown = invalid_target("[targets.trash]\nenabled = false\n");
+
+        assert!(shown.contains("[targets.trash] has no paths"), "{shown}");
+    }
+
+    #[test]
+    fn a_path_target_without_older_than_is_an_error_that_names_it_and_the_key() {
+        assert_eq!(
+            invalid_target("[targets.old-cache]\npaths = [\"~/.cache/tool/*\"]\n"),
+            "error: invalid config at ~/.config/balai/config.toml\n  \
+             [targets.old-cache] has no older_than\n\
+             hint: give an age in days, such as older_than = \"14d\"\n"
+        );
+    }
+
+    #[test]
+    fn an_older_than_that_is_not_a_number_of_days_is_an_error_that_names_it() {
+        for age in ["2w", "14", "d", "-1d", "14 d", ""] {
+            let shown = invalid_target(&format!("[targets.codex-tmp]\nolder_than = \"{age}\"\n"));
+
+            assert!(
+                shown.contains(&format!(
+                    "[targets.codex-tmp] has an invalid older_than: \"{age}\""
+                )),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relative_path_is_an_error_that_names_the_target_and_the_key() {
+        let shown =
+            invalid_target("[targets.old-cache]\npaths = [\"cache/*\"]\nolder_than = \"7d\"\n");
+
+        assert_eq!(
+            shown,
+            "error: invalid config at ~/.config/balai/config.toml\n  \
+             [targets.old-cache] has a paths entry that is not absolute: cache/*\n\
+             hint: start it with / or ~/\n"
+        );
+    }
+
+    #[test]
+    fn paths_that_are_not_a_list_of_strings_is_an_error_that_names_the_target_and_the_key() {
+        for paths in ["\"~/.cache/tool/*\"", "[1]"] {
+            let shown = invalid_target(&format!(
+                "[targets.example]\npaths = {paths}\nolder_than = \"7d\"\n"
+            ));
+
+            assert!(
+                shown.contains("[targets.example] has an invalid paths: "),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_than_that_is_not_a_string_is_an_error_that_names_the_target_and_the_key() {
+        let shown = invalid_target("[targets.example]\npaths = [\"~/x\"]\nolder_than = 14\n");
+
+        assert!(
+            shown.contains("[targets.example] has an invalid older_than: "),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_table_that_mixes_path_and_command_keys_is_an_error_that_names_them() {
+        let shown = invalid_target(
+            "[targets.mise]\npaths = [\"~/x\"]\nolder_than = \"7d\"\n\
+             command = [\"mise\", \"prune\"]\n",
+        );
+
+        assert!(
+            shown.contains(
+                "[targets.mise] mixes path keys (paths, older_than) with command keys (command)"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_command_key_on_a_built_in_path_target_mixes_keys() {
+        let shown = invalid_target("[targets.codex-tmp]\nrequires = \"codex\"\n");
+
+        assert!(
+            shown.contains(
+                "[targets.codex-tmp] mixes path keys (paths, older_than) with command keys \
+                 (requires)"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_command_target_is_an_error_until_balai_runs_them() {
+        let shown = invalid_target("[targets.mise]\ncommand = [\"mise\", \"prune\"]\n");
+
+        assert!(
+            shown.contains("[targets.mise] is a command target, which balai doesn't run yet"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_worktrunk_trash_target_takes_no_path_keys() {
+        for key in ["older_than = \"7d\"", "type = \"file\""] {
+            let shown = invalid_target(&format!("[targets.worktrunk-trash]\n{key}\n"));
+            let name = key.split(' ').next().unwrap();
+
+            assert!(
+                shown.contains(&format!(
+                    "[targets.worktrunk-trash] has {name}, which it doesn't take"
+                )),
+                "{shown}"
+            );
+        }
     }
 
     #[test]
@@ -367,15 +791,6 @@ mod tests {
 
         assert!(error.contains("line 4"), "{error}");
         assert!(error.contains("unknown field `enable`"), "{error}");
-    }
-
-    #[test]
-    fn an_unknown_target_is_an_error_that_names_it() {
-        let (_dir, path) = write_config("roots = []\n\n[targets.trash]\nenabled = false\n");
-
-        let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
-
-        assert!(error.contains("unknown field `trash`"), "{error}");
     }
 
     #[test]

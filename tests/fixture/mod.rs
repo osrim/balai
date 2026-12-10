@@ -250,6 +250,22 @@ exec \"{real}\" \"$@\"\n",
         code
     }
 
+    /// A file at `relative` under the home folder, with it and each folder above it up to the
+    /// home folder last changed `age` ago.
+    pub fn home_file(&self, relative: &str, age: Duration) -> PathBuf {
+        let home = self.root.join("home");
+        let path = home.join(relative);
+        fs::create_dir_all(path.parent().expect("a folder above")).expect("folders");
+        fs::write(&path, "log\n").expect("file");
+        for changed in path.ancestors().take_while(|folder| *folder != home) {
+            File::open(changed)
+                .expect("open to age")
+                .set_modified(SystemTime::now() - age)
+                .expect("set modified");
+        }
+        path
+    }
+
     pub fn dry_run_command(&self) -> Command {
         self.command(&["clean", "--dry-run", "--verbose"])
     }
