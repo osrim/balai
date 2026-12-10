@@ -127,7 +127,7 @@ impl Target for Cleanup<'_> {
             activity: DRY_RUN,
             items: vec![self.name.clone()],
         });
-        match execute(dry_run, self.deadlines.dry_run).map(Written::joined) {
+        match execute(dry_run, Some(self.home), self.deadlines.dry_run).map(Written::joined) {
             Ok(output) if display::lines(&output).next().is_none() => {}
             Ok(output) => self.plan = Planned::Run(output),
             Err(error) => self.plan_failures.push(self.failure(error)),
@@ -172,8 +172,12 @@ impl Target for Cleanup<'_> {
             items: vec![self.name.clone()],
         });
         prompt.progress().started(0);
-        self.ran = match execute(&self.target.command, self.deadlines.command).map(Written::joined)
-        {
+        let command = execute(
+            &self.target.command,
+            Some(self.home),
+            self.deadlines.command,
+        );
+        self.ran = match command.map(Written::joined) {
             Ok(output) => Ran::Succeeded(output),
             Err(error) => Ran::Failed(vec![self.failure(error)]),
         };
@@ -226,14 +230,20 @@ impl Written {
     }
 }
 
-/// Runs a program and its arguments without a shell, within `deadline`, and returns what it
-/// wrote; a non-zero exit fails with `Failed`, which holds stdout, then stderr.
-pub fn execute(arguments: &[String], deadline: Duration) -> Result<Written> {
+/// Runs a program and its arguments without a shell, in `folder` or else balai's own working
+/// folder, within `deadline`, and returns what it wrote; a non-zero exit fails with `Failed`,
+/// which holds stdout, then stderr.
+pub fn execute(arguments: &[String], folder: Option<&Path>, deadline: Duration) -> Result<Written> {
     let shown = shown(arguments);
     let (program, rest) = arguments
         .split_first()
         .expect("the config refuses an empty command");
-    let output = detached::run(Command::new(program).args(rest), deadline, || false)
+    let mut command = Command::new(program);
+    command.args(rest);
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
+    let output = detached::run(&mut command, deadline, || false)
         .with_context(|| format!("can't run {shown}"))?
         .ok_or_else(|| {
             anyhow!(
@@ -363,7 +373,7 @@ mod tests {
         dry_run: Duration::from_secs(20),
         command: Duration::from_secs(20),
     };
-    const HOME: &str = "/Users/someone";
+    const HOME: &str = "/";
 
     fn words(arguments: &[&str]) -> Vec<String> {
         arguments.iter().map(|&word| word.to_owned()).collect()
@@ -600,6 +610,29 @@ mod tests {
             "\nFailed\n  x tool-clean: sh -c 'sleep 20' didn't finish within 1 s\n"
         );
         assert!(cleanup.has_failed_steps());
+    }
+
+    #[test]
+    fn the_dry_run_and_the_command_run_from_the_home_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        assert_ne!(env::current_dir().unwrap(), home);
+        let target = target(sh("pwd -P"), Some(sh("pwd -P")));
+        let mut cleanup = Cleanup::new(&target, &home, DEADLINES);
+        cleanup.plan(&Silent);
+
+        let (_, applied) = apply(&mut cleanup, vec![Reply::Yes]);
+
+        applied.unwrap();
+        let shown = home.display();
+        assert_eq!(
+            render(&*cleanup.listing(VIEW)),
+            format!("\n+ Run tool-clean  size unknown\n  {shown}\n")
+        );
+        assert_eq!(
+            render(&*cleanup.outcome(VIEW)),
+            format!("\nRan tool-clean.\n  {shown}\n")
+        );
     }
 
     #[test]

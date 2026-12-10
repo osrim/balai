@@ -2786,6 +2786,33 @@ fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
 }
 
 #[test]
+fn a_command_target_runs_from_the_home_folder_whatever_folder_balai_starts_in() {
+    let fixture = Fixture::new();
+    fixture.write_script("tool", "pwd -P\n");
+    fixture.write_config(&format!(
+        "roots = [{:?}]\n\n[targets.tool-clean]\ncommand = [\"tool\"]\nrequires = \"tool\"\n\
+         dry_run = [\"tool\"]\n",
+        fixture.projects()
+    ));
+
+    let output = fixture
+        .command(&["clean", "--dry-run"])
+        .current_dir(fixture.projects())
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with(&format!(
+            "\n+ Run tool-clean  size unknown\n  {}\n",
+            fixture.root.join("home").display()
+        )),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn a_dry_run_that_fails_is_a_failed_step_and_exits_1() {
     let fixture = Fixture::new();
     fixture.write_script(

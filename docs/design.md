@@ -263,12 +263,14 @@ inferred and needs a source before it's built.
   wait. `$TMPDIR` stays with macOS, because running apps keep live state
   there.
 - A command target's `command` and optional `dry_run` are argument lists that
-  balai runs without a shell, and `requires` names the program that must be
-  on `PATH`. When that program isn't installed, balai skips the target and
-  reports a skipped check. The plan shows the dry run's output, stdout then
-  stderr, or the command when the target has no dry run. A dry run without
-  output plans nothing, and a dry run that fails is a failed step. A dry run
-  has 30 seconds and a command 5 minutes.
+  balai runs without a shell. They run from the home folder, whatever folder
+  balai started in, so an unattended run plans the same as an interactive one.
+  `requires` names the program that must be on `PATH`. When that program isn't
+  installed, balai skips the target and reports a skipped check. The plan
+  shows the dry run's output, stdout then stderr, or the command when the
+  target has no dry run. A dry run without output plans nothing, and a dry run
+  that fails is a failed step. A dry run has 30 seconds and a command 5
+  minutes.
 - Two command targets are built in and on by default: `brew-autoremove` runs
   `brew autoremove`, with `brew autoremove --dry-run` as its dry run, and
   `mise-prune` runs `mise prune --yes`, with `mise ls --prunable`, which
