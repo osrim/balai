@@ -28,7 +28,8 @@ balai leaves these out:
 Built so far: the worktree, Worktrunk trash, path, command, and container
 targets, and `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
 decisions on this page are settled and come later: root depths, the reviews
-of worktrees outside every root, unattended runs,
+of worktrees outside every root, the weekly check for suggested roots,
+unattended runs,
 `balai setup`, the schedule, the log, the Homebrew tap,
 and every other target.
 
@@ -70,8 +71,15 @@ attached, so an unattended run never waits for input.
   [ADR 0002](adr/0002-config-in-xdg-config-home.md).
 - The config lists the roots, the folders balai looks in for repositories and
   worktrees, such as a projects folder or a tool's worktrees folder. balai
-  looks for git repositories one level below each root, and setup suggests
-  roots by finding repositories under your home folder.
+  looks for git repositories one level below each root. Setup suggests roots
+  by reading the configs of the developer tools it knows and by finding
+  repositories under your home folder. A run reads only `config.toml`, apart
+  from the weekly check (see [Runs](#runs)).
+- The `[discovery]` table controls the weekly check. `tools = false` stops it
+  from reading the tools' configs, and `home = false` stops it from scanning
+  the home folder. Both default to `true`, and neither changes what setup
+  suggests. `never_suggest` lists the folders you answered "Never ask again"
+  to, such as `never_suggest = ["~/Desktop"]`.
 - A root can set a depth for a tool that nests its worktrees, such as
   `{ path = "~/worktrees", depth = 2 }` for `<folder>/<repo>/<name>`. balai
   then looks up to that many levels below the root, and never inside a
@@ -160,6 +168,18 @@ attached, so an unattended run never waits for input.
 - Scheduling is off by default. Setup turns it on, writes a LaunchAgent, and
   suggests weekdays at 12:00. For each target, you choose whether it runs
   unattended.
+- Once every 7 days, an interactive run checks for suggested roots before it
+  builds the plan. It reads the configs of the tools it knows and scans the
+  home folder for up to 10 seconds, as setup does. A dry run, a `--repo` run
+  and an unattended run never check. balai stores the date of the last check
+  with the run record.
+- A folder is a suggested root unless it is already a root, is in
+  `never_suggest`, or holds only repositories that balai already finds through
+  the roots. For each one, tool folders first, the run asks, such as "T3 Code
+  keeps worktrees in `~/wt`. Add it to your roots?" Yes adds the root and
+  plans it in this run. No asks again at the next weekly check. Never ask
+  again adds the folder to `never_suggest`. balai writes each answer to the
+  config right away, keeping its comments and order.
 - An interactive run lists the landed worktrees and asks once to remove all of
   them. Then it asks about each review.
 - After the worktree questions, an interactive run asks once for each other

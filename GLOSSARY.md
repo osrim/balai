@@ -47,6 +47,11 @@ A folder balai looks in for repositories and worktrees, such as a projects
 folder or a tool's worktrees folder.
 _Avoid_: project folder, search folder
 
+**Suggested root**:
+A folder balai found, in a tool's config or under the home folder, that it
+offers to add to the roots.
+_Avoid_: candidate, found folder
+
 **Landed**:
 A worktree has landed when its HEAD is in the default branch, or is the exact
 commit of a merged pull request.
