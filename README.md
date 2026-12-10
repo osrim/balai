@@ -304,6 +304,7 @@ the [design](docs/design.md). For cleanup behavior that already works in
 practice, read the [reference script](docs/reference-script.md).
 
 The project pins its tools in `mise.toml`, and CI runs `mise run ci` on macOS.
+To cut a release, read [Releasing](docs/releasing.md).
 
 ## License
 
