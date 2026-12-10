@@ -15,14 +15,51 @@ struct Checkout {
 
 impl Checkout {
     fn new(changelog: &str) -> Self {
-        let dir = tempfile::tempdir().expect("temp dir");
-        fs::write(dir.path().join("CHANGELOG.md"), changelog).expect("changelog");
-        Self { dir }
+        let checkout = Self {
+            dir: tempfile::tempdir().expect("temp dir"),
+        };
+        fs::write(checkout.dir.path().join("CHANGELOG.md"), changelog).expect("changelog");
+        checkout.git(&["init", "--quiet"]);
+        checkout.commit();
+        checkout
     }
 
     fn with_draft(self, draft: &str) -> Self {
-        fs::write(self.draft_path(), draft).expect("draft");
+        let head = self.git(&["rev-parse", "HEAD"]);
+        fs::write(
+            self.draft_path(),
+            format!("<!-- drafted from {} -->\n{draft}", head.trim()),
+        )
+        .expect("draft");
         self
+    }
+
+    fn commit(&self) {
+        self.git(&[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--message",
+            "A change",
+        ]);
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Maintainer",
+                "-c",
+                "user.email=maintainer@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(self.dir.path())
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("git output")
     }
 
     fn draft_path(&self) -> PathBuf {
@@ -70,18 +107,34 @@ fn release_moves_the_draft_under_the_version_heading() {
 fn dry_run_writes_nothing() {
     let changelog = changelog_with_unreleased("");
     let checkout = Checkout::new(&changelog).with_draft(DRAFT);
+    let draft = fs::read_to_string(checkout.draft_path()).unwrap();
 
     let output = checkout.release("0.1.0", true);
 
     assert!(output.status.success(), "{output:?}");
     assert_eq!(checkout.changelog(), changelog);
-    assert_eq!(fs::read_to_string(checkout.draft_path()).unwrap(), DRAFT);
+    assert_eq!(fs::read_to_string(checkout.draft_path()).unwrap(), draft);
 }
 
 #[test]
 fn missing_draft_stops_the_release_even_in_a_dry_run() {
     let changelog = changelog_with_unreleased("");
     let checkout = Checkout::new(&changelog);
+
+    let output = checkout.release("0.1.0", true);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("/start-release 0.1.0"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn draft_from_an_earlier_commit_stops_the_release_even_in_a_dry_run() {
+    let changelog = changelog_with_unreleased("");
+    let checkout = Checkout::new(&changelog).with_draft(DRAFT);
+    checkout.commit();
 
     let output = checkout.release("0.1.0", true);
 

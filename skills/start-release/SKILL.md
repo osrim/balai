@@ -43,12 +43,14 @@ The version scheme, alphas, and the release command are in
    or drop it: the release replaces that section. Leave `CHANGELOG.md` as it
    is, since `cargo release` refuses to run with an uncommitted change.
 6. Write the entry, without a heading, to `CHANGELOG.draft.md` at the
-   repository root. The file is gitignored. The release adds the heading and
-   the date.
+   repository root, below a first line `<!-- drafted from <sha> -->` with the
+   output of `git rev-parse HEAD`. The file is gitignored. The release adds
+   the heading and the date, and stops when `HEAD` has moved since the draft.
 7. Reply with the entry, the dropped commits and `Unreleased` bullets one per
    line, and these steps with the version filled in:
    1. Read the entry in `CHANGELOG.draft.md`, not in this reply: the file is
-      what ships as the release notes. Edit it or ask the agent to.
+      what ships as the release notes. Edit it or ask the agent to, and keep
+      its first line.
    2. Run `cargo release X.Y.Z` for a dry run. It changes nothing, and stops
       when it finds a problem.
    3. Run `cargo release X.Y.Z --execute`. It moves the draft into

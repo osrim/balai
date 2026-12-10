@@ -47,7 +47,9 @@ cargo release X.Y.Z
 ```
 
 The dry run changes nothing. It stops when the branch isn't `main`, the
-working tree has a change, or the draft is missing or empty. Then release:
+working tree has a change, or the draft is missing, empty, or drafted from
+another commit than `HEAD`. After a pull, run `/start-release X.Y.Z` again.
+Then release:
 
 ```sh
 cargo release X.Y.Z --execute
