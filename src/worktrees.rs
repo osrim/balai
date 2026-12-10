@@ -1001,7 +1001,7 @@ mod tests {
     use crate::progress::{self, Silent};
     use crate::removal::{self, Summary};
     use crate::test_support::{
-        DEADLINE, Fixture, GitHub, Recorder, Reply, SUBMODULE, Script, commit, git, init_submodules,
+        DEADLINE, Fixture, GitHub, Recorder, SUBMODULE, Script, commit, git, init_submodules,
     };
 
     fn plan_from(fixture: &Fixture, entries: Vec<Entry>) -> Plan {
@@ -1038,7 +1038,7 @@ mod tests {
 
     fn remove_all(plan: &Plan, home: &Path) -> Summary {
         let mut summary = Summary::default();
-        removal::run(plan, home, &mut Script::new([Reply::Yes]), &mut summary).unwrap();
+        removal::run(plan, home, &mut Script::default(), &mut summary);
         summary
     }
 
@@ -1507,13 +1507,7 @@ mod tests {
         assert_eq!(plan.to_remove.len(), 1, "{plan}");
         let mut summary = Summary::default();
 
-        removal::run(
-            &plan,
-            &fixture.home,
-            &mut Script::new([Reply::Yes]),
-            &mut summary,
-        )
-        .unwrap();
+        removal::run(&plan, &fixture.home, &mut Script::default(), &mut summary);
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));

@@ -21,6 +21,7 @@ use crate::progress::{self, Phase, Progress, Silent};
 use crate::prompt::{Choice, Interrupted, Launch, LaunchError, Prompt};
 use crate::removal::{Report, Summary};
 use crate::screen::{Render, Styled};
+use crate::target::Target;
 use crate::term::Decision;
 use crate::worktrees;
 
@@ -167,6 +168,17 @@ impl Prompt for Script {
             other => panic!("asked {question:?}, but the script replies {other:?}"),
         }
     }
+}
+
+/// Asks every question of `target` with `replies`, then applies the answers unless a question
+/// failed, as a run does.
+pub fn answer_then_apply(target: &mut dyn Target, replies: Vec<Reply>) -> (Script, Result<()>) {
+    let mut script = Script::new(replies);
+    let asked = target.ask(&mut script, &mut Launched::default());
+    if asked.is_ok() {
+        target.apply(&mut script);
+    }
+    (script, asked)
 }
 
 /// Records each command instead of running it.

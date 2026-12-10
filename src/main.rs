@@ -171,19 +171,24 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         Err(no_match) => return wrong_repos(no_match, screen),
     };
     run.print_plan(view, screen)?;
+    let mut terminal = Terminal {
+        screen,
+        env,
+        unattended: args.unattended,
+    };
     let mut stopped = false;
     for target in &mut run.targets {
-        let mut terminal = Terminal {
-            screen,
-            env,
-            unattended: args.unattended,
-        };
-        let applied = target.apply(&mut terminal, &mut prompt::System);
-        if matches!(&applied, Err(error) if error.is::<Interrupted>()) {
+        let asked = target.ask(&mut terminal, &mut prompt::System);
+        if matches!(&asked, Err(error) if error.is::<Interrupted>()) {
             stopped = true;
             break;
         }
-        applied?;
+        asked?;
+    }
+    if !stopped {
+        for target in &mut run.targets {
+            target.apply(&mut terminal);
+        }
     }
     for target in &run.targets {
         screen.print(&*target.outcome(view))?;

@@ -39,18 +39,22 @@ pub struct DeletedBranch {
     pub name: String,
 }
 
-pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<()> {
-    let repositories_to_prune = plan.repositories_with_stale_records();
-    if let Some(heading) = plan.remove_heading() {
-        summary.asked = true;
-        prompt.show(&"\n".to_owned());
-        if prompt.confirm(&format!("{heading}?"))? {
-            summary.kept_landed = 0;
-            remove_landed(plan, home, prompt, summary);
-            prune_records(&repositories_to_prune, summary);
-        }
-    }
-    Ok(())
+/// Asks the landed question; false when the plan has none to ask.
+pub fn ask(plan: &Plan, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<bool> {
+    let Some(heading) = plan.remove_heading() else {
+        return Ok(false);
+    };
+    summary.asked = true;
+    prompt.show(&"\n".to_owned());
+    prompt.confirm(&format!("{heading}?"))
+}
+
+/// Removes the landed worktrees and prunes the stale records, as a yes to the landed question
+/// allows.
+pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) {
+    summary.kept_landed = 0;
+    remove_landed(plan, home, prompt, summary);
+    prune_records(&plan.repositories_with_stale_records(), summary);
 }
 
 /// Removes each landed worktree in plan order, reporting each one as it starts and ends.
@@ -709,13 +713,12 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         let plan = fixture.plan();
         let mut summary = Summary::for_plan(&plan);
 
-        super::run(
+        answer_then_run(
             &plan,
             &fixture.home,
             &mut Script::new([Reply::No]),
             &mut summary,
-        )
-        .unwrap();
+        );
 
         assert_eq!(summary.kept_landed, 2);
         assert_eq!(
@@ -731,13 +734,12 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         let plan = fixture.plan();
         let mut summary = Summary::for_plan(&plan);
 
-        super::run(
+        answer_then_run(
             &plan,
             &fixture.home,
             &mut Script::new([Reply::Yes]),
             &mut summary,
-        )
-        .unwrap();
+        );
 
         assert_eq!(summary.kept_landed, 0);
         assert!(!report(&summary).contains("Kept"), "{}", report(&summary));
@@ -1053,9 +1055,15 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
 
     fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
         let mut summary = Summary::default();
-        super::run(plan, home, script, &mut summary).unwrap();
+        answer_then_run(plan, home, script, &mut summary);
         assert!(script.is_done(), "the script has replies left");
         summary
+    }
+
+    fn answer_then_run(plan: &Plan, home: &Path, script: &mut Script, summary: &mut Summary) {
+        if super::ask(plan, script, summary).unwrap() {
+            super::run(plan, home, script, summary);
+        }
     }
 
     #[test]

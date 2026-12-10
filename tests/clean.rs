@@ -254,7 +254,7 @@ fn ctrl_c_at_the_landed_question_stops_and_removes_nothing() {
 }
 
 #[test]
-fn ctrl_c_at_a_review_stops_with_the_summary_so_far() {
+fn ctrl_c_at_a_review_after_a_yes_removes_nothing() {
     let worktrees = Worktrees::new(true, true);
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
@@ -273,24 +273,18 @@ fn ctrl_c_at_a_review_stops_with_the_summary_so_far() {
         format!("{REVIEW_QUESTION} stopped"),
         "{screen}"
     );
-    let summary = lines_after(&ended, REVIEW_QUESTION);
-    assert_eq!(summary.len(), 4, "{screen}");
-    assert!(
-        summary[0].starts_with("Removed 1 landed worktree. Freed "),
-        "{screen}"
-    );
     assert_eq!(
-        summary[1..],
+        lines_after(&ended, REVIEW_QUESTION),
         [
-            "Deleted 1 branch: app landed",
-            "Kept 1 unreviewed worktree.",
+            "Nothing removed.",
+            "Kept 1 landed worktree and 1 unreviewed worktree.",
             "Stopped."
         ],
         "{screen}"
     );
     assert!(!screen.contains("up/down"), "{screen}");
     assert!(ended.screen.cursor_visible, "{:?}", ended.output);
-    assert!(!worktrees.landed().exists());
+    assert!(worktrees.landed().exists());
     assert!(worktrees.review().exists());
 }
 
@@ -1426,11 +1420,15 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
     );
     let summary = lines_after(&ended, question);
     assert!(
-        summary[0].starts_with("Removed 1 landed worktree. Freed "),
+        summary[0].starts_with("  ✓ removed  app  landed"),
+        "{screen}"
+    );
+    assert!(
+        summary[1].starts_with("Removed 1 landed worktree. Freed "),
         "{screen}"
     );
     assert_eq!(
-        summary[1..],
+        summary[2..],
         [
             "Deleted 1 branch: app landed",
             "Kept 1 Worktrunk trash entry.",

@@ -32,6 +32,7 @@ impl Noun {
 #[derive(Debug, Default)]
 pub struct Removal {
     asked: bool,
+    approved: bool,
     interrupted: bool,
     removed: usize,
     kept: usize,
@@ -41,7 +42,6 @@ pub struct Removal {
 
 /// What one run of the removals works through.
 pub struct Batch<'a> {
-    pub noun: &'a Noun,
     pub entries: Vec<(&'a Path, Size)>,
     /// How the live line names each entry while it goes.
     pub activity: &'static str,
@@ -54,27 +54,38 @@ pub struct Batch<'a> {
 }
 
 impl Removal {
-    /// Asks once to remove every entry and removes them on yes; asks nothing without entries.
-    pub fn ask(&mut self, prompt: &mut dyn Prompt, batch: Batch) -> Result<()> {
-        if batch.entries.is_empty() {
+    /// Asks once to remove the `entries`, which weigh `total`; asks nothing without entries.
+    pub fn ask(
+        &mut self,
+        prompt: &mut dyn Prompt,
+        noun: &Noun,
+        entries: usize,
+        total: Size,
+    ) -> Result<()> {
+        if entries == 0 {
             return Ok(());
         }
         self.asked = true;
-        self.kept = batch.entries.len();
+        self.kept = entries;
         prompt.show(&"\n".to_owned());
-        let total: Size = batch.entries.iter().map(|(_, size)| *size).sum();
-        let question = format!("Remove {} ({total})?", batch.noun.count(self.kept));
+        let question = format!("Remove {} ({total})?", noun.count(entries));
         match prompt.confirm(&question) {
-            Ok(true) => {
-                self.kept = 0;
-                self.remove_each(prompt, batch);
+            Ok(yes) => {
+                self.approved = yes;
                 Ok(())
             }
-            Ok(false) => Ok(()),
             Err(error) => {
                 self.interrupted = error.is::<Interrupted>();
                 Err(error)
             }
+        }
+    }
+
+    /// Removes every entry when the question was answered yes.
+    pub fn apply(&mut self, prompt: &mut dyn Prompt, batch: Batch) {
+        if self.approved {
+            self.kept = 0;
+            self.remove_each(prompt, batch);
         }
     }
 

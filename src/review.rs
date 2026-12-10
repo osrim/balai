@@ -1,6 +1,5 @@
 use std::ffi::OsStr;
 use std::fmt;
-use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 
@@ -24,15 +23,43 @@ const DELETE_QUESTION: &str = "Delete it?";
 const SHOWN_FILES: usize = 5;
 const CANT_READ_LOSSES: &str = "can't read what deleting would discard";
 
+/// The answers to the reviews, which `apply` carries out.
+#[derive(Default)]
+pub struct Answers {
+    kept: usize,
+    deletions: Vec<Deletion>,
+}
+
+/// A review answered Delete, with what the person confirmed deleting discards.
+struct Deletion {
+    review: usize,
+    losses: Losses,
+    repository: String,
+    branch: String,
+}
+
+/// How one review was answered.
+enum Answer {
+    Keep,
+    /// Keeps this review and every one after it.
+    KeepRest,
+    /// Confirmed, with what deleting discards.
+    Delete(Losses),
+    /// Reading what deleting discards failed, so the review stays, listed under Failed.
+    Failed,
+}
+
+/// Asks about each review in plan order, removing nothing; opens what the person asks to see.
 pub fn ask_each(
     plan: &Plan,
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
     summary: &mut Summary,
-) -> Result<()> {
+) -> Result<Answers> {
     let repositories = plan.repositories();
     let total = plan.reviews.len();
+    let mut answers = Answers::default();
     for (index, review) in plan.reviews.iter().enumerate() {
         summary.asked = true;
         let heading = Heading {
@@ -54,16 +81,56 @@ pub fn ask_each(
         };
         prompt.show(&card);
         let choices = choices(review, &card, total - index - 1, plan.gh_answer);
-        let flow = ask(review, &card, &choices, home, prompt, launch, summary)?;
-        summary.unreviewed -= 1;
-        if flow.is_break() {
-            break;
+        match ask(review, &card, &choices, home, prompt, launch, summary)? {
+            Answer::Keep => answers.kept += 1,
+            Answer::KeepRest => {
+                answers.kept += 1;
+                break;
+            }
+            Answer::Delete(losses) => answers.deletions.push(Deletion {
+                review: index,
+                losses,
+                repository: card.heading.repository,
+                branch: card.heading.branch,
+            }),
+            Answer::Failed => summary.unreviewed -= 1,
         }
     }
-    Ok(())
+    Ok(answers)
 }
 
-/// Asks about one review until it is answered; breaks when the reviews after it are kept unseen.
+/// Deletes the reviews answered Delete, each only if it still holds what the person confirmed.
+pub fn apply(
+    plan: &Plan,
+    home: &Path,
+    answers: Answers,
+    prompt: &mut dyn Prompt,
+    summary: &mut Summary,
+) {
+    summary.kept_reviews += answers.kept;
+    summary.unreviewed -= answers.kept + answers.deletions.len();
+    for deletion in answers.deletions {
+        let candidate = &plan.reviews[deletion.review].candidate;
+        let reviewed = Authorization::Reviewed {
+            confirmed: &deletion.losses,
+        };
+        let outcome = worktree_removal::remove(&candidate.identity, reviewed, home);
+        let result = match &outcome {
+            Outcome::Kept(error) => Err(removal::reason(error)),
+            Outcome::Removed { .. } | Outcome::RemovedWithBranchError(_) => Ok(candidate.size),
+        };
+        if summary.record_removal(candidate, outcome) {
+            summary.removed_reviews += 1;
+        }
+        prompt.report(&DeleteEnded {
+            repository: &deletion.repository,
+            branch: &deletion.branch,
+            result,
+        });
+    }
+}
+
+/// Asks about one review until it is answered.
 fn ask(
     review: &Review,
     card: &Card,
@@ -72,20 +139,14 @@ fn ask(
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
     summary: &mut Summary,
-) -> Result<ControlFlow<()>> {
+) -> Result<Answer> {
     loop {
         match prompt.choose(QUESTION, choices)? {
-            Choice::Keep => {
-                summary.kept_reviews += 1;
-                return Ok(ControlFlow::Continue(()));
-            }
-            Choice::KeepWithNext(_) => {
-                summary.kept_reviews += 1;
-                return Ok(ControlFlow::Break(()));
-            }
+            Choice::Keep => return Ok(Answer::Keep),
+            Choice::KeepWithNext(_) => return Ok(Answer::KeepRest),
             Choice::Delete => {
-                if delete(review, card, home, prompt, summary)? {
-                    return Ok(ControlFlow::Continue(()));
+                if let Some(answer) = delete(review, card, prompt, summary)? {
+                    return Ok(answer);
                 }
             }
             choice => {
@@ -174,29 +235,28 @@ fn open(target: &OsStr) -> Command {
     command
 }
 
+/// Shows what deleting discards and asks to confirm; `None` when the answer is no, which goes
+/// back to the choices.
 fn delete(
     review: &Review,
     card: &Card,
-    home: &Path,
     prompt: &mut dyn Prompt,
     summary: &mut Summary,
-) -> Result<bool> {
-    let candidate = &review.candidate;
-    let identity = &candidate.identity;
-    let ended = |result| DeleteEnded {
-        repository: &card.heading.repository,
-        branch: &card.heading.branch,
-        result,
-    };
+) -> Result<Option<Answer>> {
+    let identity = &review.candidate.identity;
     let losses = match Losses::read(identity) {
         Ok(losses) => losses,
         Err(error) => {
-            prompt.report(&ended(Err(CANT_READ_LOSSES.to_owned())));
+            prompt.report(&DeleteEnded {
+                repository: &card.heading.repository,
+                branch: &card.heading.branch,
+                result: Err(CANT_READ_LOSSES.to_owned()),
+            });
             summary.failures.push(Failure {
                 step: Step::Worktree(identity.clone()),
                 error: error.context(format!("{CANT_READ_LOSSES}, so it was kept")),
             });
-            return Ok(true);
+            return Ok(Some(Answer::Failed));
         }
     };
     let uncommitted = changes(losses.status());
@@ -218,19 +278,9 @@ fn delete(
         width: prompt.width(),
     });
     if !prompt.confirm(DELETE_QUESTION)? {
-        return Ok(false);
+        return Ok(None);
     }
-    let reviewed = Authorization::Reviewed { confirmed: &losses };
-    let outcome = worktree_removal::remove(identity, reviewed, home);
-    let result = match &outcome {
-        Outcome::Kept(error) => Err(removal::reason(error)),
-        Outcome::Removed { .. } | Outcome::RemovedWithBranchError(_) => Ok(candidate.size),
-    };
-    if summary.record_removal(candidate, outcome) {
-        summary.removed_reviews += 1;
-    }
-    prompt.report(&ended(result));
-    Ok(true)
+    Ok(Some(Answer::Delete(losses)))
 }
 
 #[derive(Debug, PartialEq)]
@@ -587,8 +637,9 @@ mod tests {
 
     use crate::gh::State;
     use crate::progress::{Phase, Progress};
+    use crate::prompt::{Interrupted, Launch};
     use crate::screen::Styled;
-    use crate::target::worktrees::remove_then_review;
+    use crate::target::worktrees;
     use crate::test_support::{
         DEADLINE, Fixture, Launched, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN,
         assert_snapshot, commit, git, init_submodules, report, strip, text,
@@ -1052,8 +1103,25 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
         })
     }
 
+    /// Asks every question, then removes what the answers allow unless Ctrl-C stopped a
+    /// question, as a run does.
+    fn answer_then_remove(
+        plan: &Plan,
+        home: &Path,
+        prompt: &mut dyn Prompt,
+        launch: &mut dyn Launch,
+    ) -> Result<Summary> {
+        let mut summary = Summary::for_plan(plan);
+        match worktrees::ask(plan, home, prompt, launch, &mut summary) {
+            Ok(answers) => worktrees::remove(plan, home, answers, prompt, &mut summary),
+            Err(error) if error.is::<Interrupted>() => summary.interrupted = true,
+            Err(error) => return Err(error),
+        }
+        Ok(summary)
+    }
+
     fn run(fixture: &Fixture, plan: &Plan, prompt: &mut dyn Prompt) -> Summary {
-        remove_then_review(plan, &fixture.home, prompt, &mut Launched::default()).unwrap()
+        answer_then_remove(plan, &fixture.home, prompt, &mut Launched::default()).unwrap()
     }
 
     fn run_script(fixture: &Fixture, plan: &Plan, script: &mut Script) -> (Summary, Launched) {
@@ -1068,7 +1136,7 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
         script: &mut Script,
         launched: &mut Launched,
     ) -> Summary {
-        let summary = remove_then_review(plan, &fixture.home, script, launched).unwrap();
+        let summary = answer_then_remove(plan, &fixture.home, script, launched).unwrap();
         assert!(script.is_done(), "the script has replies left");
         summary
     }
@@ -1252,12 +1320,12 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
             ),
             (
                 vec![Reply::Yes, keep(), Reply::Interrupt],
-                "Kept 1 reviewed worktree and 2 unreviewed worktrees.\nStopped.",
+                "Nothing removed.\nKept 2 landed worktrees and 3 unreviewed worktrees.\nStopped.",
                 true,
             ),
             (
                 vec![Reply::Yes, Reply::Interrupt],
-                "Kept 3 unreviewed worktrees.\nStopped.",
+                "Nothing removed.\nKept 2 landed worktrees and 3 unreviewed worktrees.\nStopped.",
                 true,
             ),
         ];
@@ -1278,6 +1346,68 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
         let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         assert_eq!((summary.kept_reviews, summary.unreviewed), (0, 3));
+    }
+
+    #[test]
+    fn ctrl_c_after_a_yes_and_a_delete_removes_nothing() {
+        let fixture = Fixture::new();
+        let plan = landed_and_three_reviews(&fixture);
+        let mut script = Script::new([
+            Reply::Yes,
+            Reply::Pick(Choice::Delete),
+            Reply::Yes,
+            Reply::Interrupt,
+        ]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert!(summary.interrupted);
+        let planned = plan.to_remove.iter();
+        for candidate in planned.chain(plan.reviews.iter().map(|review| &review.candidate)) {
+            assert!(candidate.identity.path.exists(), "{candidate:?}");
+        }
+        assert_eq!(script.reported, "");
+        assert_eq!(
+            report(&summary),
+            "\nNothing removed.\nKept 2 landed worktrees and 3 unreviewed worktrees.\nStopped.\n"
+        );
+    }
+
+    #[test]
+    fn removal_applies_only_the_answers_given() {
+        let fixture = Fixture::new();
+        let plan = landed_and_three_reviews(&fixture);
+        let mut script = Script::new([
+            Reply::No,
+            Reply::Pick(Choice::Delete),
+            Reply::Yes,
+            Reply::Pick(Choice::Delete),
+            Reply::No,
+            Reply::Pick(Choice::Keep),
+            Reply::Pick(Choice::Keep),
+        ]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert!(
+            plan.to_remove
+                .iter()
+                .all(|landed| landed.identity.path.exists())
+        );
+        let exists: Vec<bool> = plan
+            .reviews
+            .iter()
+            .map(|review| review.candidate.identity.path.exists())
+            .collect();
+        assert_eq!(exists, [false, true, true]);
+        assert_eq!(
+            (
+                summary.removed_reviews,
+                summary.kept_reviews,
+                summary.kept_landed
+            ),
+            (1, 2, 2)
+        );
     }
 
     #[test]
@@ -1515,7 +1645,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
         let mut first_commit = OnLaunch(|| commit(&worktree, "first.txt", "first commit"));
 
         let summary =
-            remove_then_review(&plan, &fixture.home, &mut script, &mut first_commit).unwrap();
+            answer_then_remove(&plan, &fixture.home, &mut script, &mut first_commit).unwrap();
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("empty"));
@@ -1537,7 +1667,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
             git(&worktree, &["switch", "-q", "--orphan", "other"]);
         });
 
-        let summary = remove_then_review(&plan, &fixture.home, &mut script, &mut switch).unwrap();
+        let summary = answer_then_remove(&plan, &fixture.home, &mut script, &mut switch).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -1931,7 +2061,7 @@ uncommitted file. The branch is kept.\n"
             git(&fixture.repo, &["branch", "-q", "-D", "holder"]);
         });
 
-        remove_then_review(&plan, &fixture.home, &mut script, &mut delete_holder).unwrap();
+        answer_then_remove(&plan, &fixture.home, &mut script, &mut delete_holder).unwrap();
 
         let shown = &script.shown;
         assert!(!shown.contains("Warning"), "{shown}");
@@ -1973,7 +2103,7 @@ uncommitted file. The branch is kept.\n"
         ]);
         let mut add_file = OnLaunch(|| fs::write(worktree.join("late.txt"), "late\n").unwrap());
 
-        remove_then_review(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
+        answer_then_remove(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
 
         let shown = &script.shown;
         assert!(
@@ -1999,7 +2129,7 @@ the card above:\n    untracked  late.txt\n"
         ]);
         let mut add_file = OnLaunch(|| fs::write(worktree.join("late.txt"), "late\n").unwrap());
 
-        let summary = remove_then_review(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
+        let summary = answer_then_remove(&plan, &fixture.home, &mut script, &mut add_file).unwrap();
 
         assert!(!script.shown.contains("Uncommitted"), "{}", script.shown);
         assert!(
@@ -2024,7 +2154,7 @@ the card above:\n    untracked  late.txt\n"
         let mut break_index = OnLaunch(|| fs::write(&index, "not an index").unwrap());
 
         let summary =
-            remove_then_review(&plan, &fixture.home, &mut script, &mut break_index).unwrap();
+            answer_then_remove(&plan, &fixture.home, &mut script, &mut break_index).unwrap();
 
         assert!(script.is_done());
         assert_eq!(script.questions, [QUESTION, QUESTION]);
@@ -2100,7 +2230,7 @@ the card above:\n    untracked  late.txt\n"
         });
 
         let summary =
-            remove_then_review(&plan, &fixture.home, &mut script, &mut commit_detached).unwrap();
+            answer_then_remove(&plan, &fixture.home, &mut script, &mut commit_detached).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -2120,7 +2250,7 @@ the card above:\n    untracked  late.txt\n"
             Script::new([Reply::Pick(Choice::OpenFolder), Reply::Pick(Choice::Delete)]);
         let mut vanish = OnLaunch(|| fs::remove_dir_all(&worktree).unwrap());
 
-        let summary = remove_then_review(&plan, &fixture.home, &mut script, &mut vanish).unwrap();
+        let summary = answer_then_remove(&plan, &fixture.home, &mut script, &mut vanish).unwrap();
 
         assert_eq!(
             script.reported,
@@ -2148,7 +2278,7 @@ the card above:\n    untracked  late.txt\n"
         });
 
         let summary =
-            remove_then_review(&plan, &fixture.home, &mut script, &mut commit_twice).unwrap();
+            answer_then_remove(&plan, &fixture.home, &mut script, &mut commit_twice).unwrap();
 
         let shown = &script.shown;
         assert!(
@@ -2178,7 +2308,7 @@ the card above:\n    untracked  late.txt\n"
             git(&worktree, &["switch", "-q", "-c", "other"]);
         });
 
-        let summary = remove_then_review(&plan, &fixture.home, &mut script, &mut switch).unwrap();
+        let summary = answer_then_remove(&plan, &fixture.home, &mut script, &mut switch).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
@@ -2312,7 +2442,7 @@ branch\n{CHANGED}"
         let mut launched = Launched::default();
 
         let summary =
-            remove_then_review(&plan, elsewhere.path(), &mut script, &mut launched).unwrap();
+            answer_then_remove(&plan, elsewhere.path(), &mut script, &mut launched).unwrap();
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);

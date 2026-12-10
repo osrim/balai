@@ -33,6 +33,7 @@ pub struct Worktrees<'a> {
     /// Taken by the plan.
     discovery: Discovery,
     plan: Plan,
+    answers: Answers,
     summary: Summary,
     /// Removes the landed worktrees and keeps every review unasked.
     unattended: bool,
@@ -54,6 +55,7 @@ impl<'a> Worktrees<'a> {
             home,
             discovery,
             plan: Plan::default(),
+            answers: Answers::default(),
             summary: Summary::default(),
             unattended,
         }
@@ -102,18 +104,31 @@ impl Target for Worktrees<'_> {
         self.plan.dry_run_work(!self.unattended)
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
-        self.summary = if self.unattended {
-            let mut summary = Summary::for_plan(&self.plan);
-            removal::run(&self.plan, self.home, prompt, &mut summary)?;
-            summary
+    fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
+        self.summary = Summary::for_plan(&self.plan);
+        let asked = if self.unattended {
+            removal::ask(&self.plan, prompt, &mut self.summary).map(|remove_landed| Answers {
+                remove_landed,
+                reviews: review::Answers::default(),
+            })
         } else {
-            remove_then_review(&self.plan, self.home, prompt, launch)?
+            ask(&self.plan, self.home, prompt, launch, &mut self.summary)
         };
-        if self.summary.interrupted {
-            return Err(Interrupted.into());
+        match asked {
+            Ok(answers) => {
+                self.answers = answers;
+                Ok(())
+            }
+            Err(error) => {
+                self.summary.interrupted = error.is::<Interrupted>();
+                Err(error)
+            }
         }
-        Ok(())
+    }
+
+    fn apply(&mut self, prompt: &mut dyn Prompt) {
+        let answers = mem::take(&mut self.answers);
+        remove(&self.plan, self.home, answers, prompt, &mut self.summary);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
@@ -141,22 +156,41 @@ impl Target for Worktrees<'_> {
     }
 }
 
-/// Removes the landed worktrees once the landed question is answered yes, then asks about each
-/// review; Ctrl-C at a question ends the run as `interrupted`.
-pub fn remove_then_review(
+/// The answers to the landed question and to the reviews.
+#[derive(Default)]
+pub struct Answers {
+    remove_landed: bool,
+    reviews: review::Answers,
+}
+
+/// Asks the landed question, then about each review; removes nothing.
+pub fn ask(
     plan: &Plan,
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
-) -> Result<Summary> {
-    let mut summary = Summary::for_plan(plan);
-    let answered = removal::run(plan, home, prompt, &mut summary)
-        .and_then(|()| review::ask_each(plan, home, prompt, launch, &mut summary));
-    match answered {
-        Err(error) if error.is::<Interrupted>() => summary.interrupted = true,
-        answered => answered?,
+    summary: &mut Summary,
+) -> Result<Answers> {
+    let remove_landed = removal::ask(plan, prompt, summary)?;
+    let reviews = review::ask_each(plan, home, prompt, launch, summary)?;
+    Ok(Answers {
+        remove_landed,
+        reviews,
+    })
+}
+
+/// Removes what the answers allow: the landed worktrees, then the reviews answered Delete.
+pub fn remove(
+    plan: &Plan,
+    home: &Path,
+    answers: Answers,
+    prompt: &mut dyn Prompt,
+    summary: &mut Summary,
+) {
+    if answers.remove_landed {
+        removal::run(plan, home, prompt, summary);
     }
-    Ok(summary)
+    review::apply(plan, home, answers.reviews, prompt, summary);
 }
 
 struct Outcome<'a> {

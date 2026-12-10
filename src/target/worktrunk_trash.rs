@@ -154,9 +154,13 @@ impl Target for WorktrunkTrash<'_> {
         vec![format!("remove {}", self.noun.count(self.entries.len()))]
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+    fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+        let entries = self.entries.len();
+        self.removal.ask(prompt, &self.noun, entries, self.total())
+    }
+
+    fn apply(&mut self, prompt: &mut dyn Prompt) {
         let batch = Batch {
-            noun: &self.noun,
             entries: self
                 .entries
                 .iter()
@@ -168,7 +172,7 @@ impl Target for WorktrunkTrash<'_> {
             tmp: None,
             recheck: &|_| Ok(true),
         };
-        self.removal.ask(prompt, batch)
+        self.removal.apply(prompt, batch);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
@@ -298,7 +302,7 @@ mod tests {
     use crate::progress::Silent;
     use crate::prompt::Interrupted;
     use crate::screen::Styled;
-    use crate::test_support::{Launched, Reply, Script};
+    use crate::test_support::{Reply, Script, answer_then_apply};
 
     const CONFIG: &str = "/config.toml";
 
@@ -375,9 +379,7 @@ mod tests {
     }
 
     fn apply(trash: &mut WorktrunkTrash, replies: Vec<Reply>) -> (Script, Result<()>) {
-        let mut script = Script::new(replies);
-        let applied = trash.apply(&mut script, &mut Launched::default());
-        (script, applied)
+        answer_then_apply(trash, replies)
     }
 
     #[test]
