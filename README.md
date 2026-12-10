@@ -178,6 +178,23 @@ scan folders. To select only one of them, give its path. `--repo` limits the
 worktrees and the Worktrunk trash to the repositories you name, and leaves out
 the path, command, and container targets.
 
+For a scheduler, such as a LaunchAgent or cron, run an unattended run:
+
+```sh
+balai clean --unattended
+```
+
+An unattended run needs no terminal and asks nothing. It removes what meets
+the rules and keeps every review. It doesn't fetch, so the landed check uses
+the default branch as last fetched, and a worktree that landed since then
+waits for a later run. It runs only the targets whose table sets
+`unattended = true` (see [Config](#config)). When another run holds the lock,
+it says so and exits with 0. To see what it would do, add `--dry-run`:
+
+```sh
+balai clean --unattended --dry-run
+```
+
 For the rules and the exit codes, run `balai clean --help`.
 
 ## Config
@@ -197,31 +214,38 @@ scan_folders = ["~/projects"]
 
 [targets.worktrees]
 idle_days = 3
+unattended = true
 
 [targets.worktrunk-trash]
 enabled = true
+unattended = true
 
 [targets.containers]
 enabled = true
+unattended = false
 
 [targets.codex-tmp]
 paths = ["~/.codex/.tmp/git-*"]
 older_than = "14d"
+unattended = true
 
 [targets.t3-logs]
 paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
 older_than = "14d"
 type = "file"
+unattended = true
 
 [targets.brew-autoremove]
 command = ["brew", "autoremove"]
 requires = "brew"
 dry_run = ["brew", "autoremove", "--dry-run"]
+unattended = true
 
 [targets.mise-prune]
 command = ["mise", "prune", "--yes"]
 requires = "mise"
 dry_run = ["mise", "ls", "--prunable"]
+unattended = true
 ```
 
 - `scan_folders` (required): the folders that hold your projects. balai looks
@@ -236,6 +260,9 @@ dry_run = ["mise", "ls", "--prunable"]
 - `targets.<name>`: a path target or a command target. Set `enabled = false`
   to turn a target off. To change a built-in target, set only the keys you
   change, such as `older_than = "30d"` in `[targets.codex-tmp]`.
+- `targets.<name>.unattended`: whether an unattended run runs the target. Every
+  table takes it. It defaults to `true` for the built-in targets except
+  `containers`, and to `false` for `containers` and for every target you add.
 
 A path target removes each path that matches one of its `paths` once nothing
 in it changed for `older_than`:
@@ -300,7 +327,7 @@ path target lacks `paths` or `older_than`, when a command target lacks
 These targets and commands are designed and not built yet. The
 [design](docs/design.md) describes them.
 
-- Unattended runs on a schedule, and a setup command that writes the config
+- A schedule for unattended runs, and a setup command that writes the config
   and the schedule.
 
 ## balai and Mole

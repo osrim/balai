@@ -41,11 +41,11 @@ balai leaves these out:
 ## Product decisions
 
 Built so far: the worktree, Worktrunk trash, path, command, and container
-targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`)
-and `--repo`, and the Homebrew tap. The other decisions on this page are
-settled and come later: scan folder depths, the reviews of worktrees outside
-every scan folder, the weekly check for suggested scan folders, unattended
-runs, `balai setup`, the known tools, the schedule, the log, the home screen,
+targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`),
+`--repo` and `--unattended`, and the Homebrew tap. The other decisions on this
+page are settled and come later: scan folder depths, the reviews of worktrees
+outside every scan folder, the weekly check for suggested scan folders,
+`unattended_fetch`, the unattended run's log, `balai setup`, the known tools, the schedule, the log, the home screen,
 the plan view, the run record, and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
@@ -167,8 +167,11 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
   inside a scan folder under Skipped, and skips pruning.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
-  `[targets.worktrunk-trash]`. The worktrees table takes only `idle_days`. The
-  Worktrunk trash, git temporary files and container tables take only
+  `[targets.worktrunk-trash]`. Every table takes `unattended`, which defaults
+  to `true` for the built-in targets except `containers`, and to `false` for
+  `containers` and for every target a user adds. An unattended run runs only
+  the targets where it is `true`. The worktrees table also takes `idle_days`,
+  and the Worktrunk trash, git temporary files and container tables also take
   `enabled`. A user's table for a built-in target overrides
   only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
   command targets add `command`, `requires` and `dry_run`. A table with any
@@ -447,14 +450,15 @@ inferred and needs a source before it's built.
   command started from the home screen gives its own code.
   - `0`: the run finished, found nothing to do, or you quit. Answering no,
     keeping a review, and a skipped check don't change the code. Quitting the
-    home screen with `q`, Esc or Ctrl-C gives 0 too.
+    home screen with `q`, Esc or Ctrl-C gives 0 too, and so does an
+    unattended run that finds the lock held: it says so and removes nothing.
   - `1`: a step failed, such as a failed fetch, a fetch or `gh` call that
     didn't answer in time, or a removal that balai refused. balai also exits
     with 1 when it stops before the plan on a setup error: no config, a config
     it can't read or parse, no `scan_folders`, or an invalid scan folder. With
     no config, the error's hint says to run `balai setup`. Outside a dry run,
-    a held lock or no terminal that can move the cursor also gives 1, and so
-    does bare `balai` without a terminal.
+    a held lock (except in an unattended run) or no terminal that can move
+    the cursor also gives 1, and so does bare `balai` without a terminal.
   - `2`: the arguments are wrong, or a `--repo` value matches no repository.
     balai stops before any fetch.
   - `130`: you pressed Ctrl-C in the plan view, in setup, or at a question of

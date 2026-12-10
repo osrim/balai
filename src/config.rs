@@ -73,11 +73,15 @@ impl<'de> Deserialize<'de> for TargetTables {
 #[serde(default, deny_unknown_fields)]
 pub struct Worktrees {
     pub idle_days: u32,
+    pub unattended: bool,
 }
 
 impl Default for Worktrees {
     fn default() -> Self {
-        Self { idle_days: 3 }
+        Self {
+            idle_days: 3,
+            unattended: true,
+        }
     }
 }
 
@@ -85,18 +89,26 @@ impl Default for Worktrees {
 #[derive(Debug, PartialEq)]
 pub struct Targets {
     pub worktrees: Worktrees,
-    pub worktrunk_trash: bool,
-    pub containers: bool,
+    pub worktrunk_trash: Switch,
+    pub containers: Switch,
     /// In the order of their names.
     pub paths: Vec<PathTarget>,
     /// In the order of their names.
     pub commands: Vec<CommandTarget>,
 }
 
+/// A built-in target whose table takes only `enabled` and `unattended`.
+#[derive(Debug, PartialEq)]
+pub struct Switch {
+    pub enabled: bool,
+    pub unattended: bool,
+}
+
 /// A target that removes the paths matching its patterns once they are older than an age.
 #[derive(Debug, PartialEq)]
 pub struct PathTarget {
     pub name: String,
+    pub unattended: bool,
     /// Absolute, with `~` expanded.
     pub patterns: Vec<PathBuf>,
     pub older_than: Duration,
@@ -108,6 +120,7 @@ pub struct PathTarget {
 #[derive(Debug, PartialEq)]
 pub struct CommandTarget {
     pub name: String,
+    pub unattended: bool,
     /// The program and its arguments, never empty.
     pub command: Vec<String>,
     /// The program that must be on `PATH`.
@@ -120,28 +133,34 @@ pub struct CommandTarget {
 const BUILT_IN_TARGETS: &str = r#"
 [worktrunk-trash]
 enabled = true
+unattended = true
 
 [containers]
 enabled = true
+unattended = false
 
 [brew-autoremove]
 command = ["brew", "autoremove"]
 requires = "brew"
 dry_run = ["brew", "autoremove", "--dry-run"]
+unattended = true
 
 [codex-tmp]
 paths = ["~/.codex/.tmp/git-*"]
 older_than = "14d"
+unattended = true
 
 [t3-logs]
 paths = ["~/.t3/userdata/logs/*", "~/.t3/userdata/logs/*/*"]
 older_than = "14d"
 type = "file"
+unattended = true
 
 [mise-prune]
 command = ["mise", "prune", "--yes"]
 requires = "mise"
 dry_run = ["mise", "ls", "--prunable"]
+unattended = true
 "#;
 
 const WORKTREES: &str = "worktrees";
@@ -155,6 +174,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 #[serde(deny_unknown_fields)]
 struct Table {
     enabled: Option<bool>,
+    unattended: Option<bool>,
     paths: Option<toml::Value>,
     older_than: Option<toml::Value>,
     #[serde(rename = "type")]
@@ -168,6 +188,7 @@ impl Table {
     fn overridden_by(self, user: Self) -> Self {
         Self {
             enabled: user.enabled.or(self.enabled),
+            unattended: user.unattended.or(self.unattended),
             paths: user.paths.or(self.paths),
             older_than: user.older_than.or(self.older_than),
             entry_type: user.entry_type.or(self.entry_type),
@@ -270,15 +291,20 @@ fn targets(user: TargetTables, home: &Path) -> Result<Targets, (String, &'static
         let built_in = tables.remove(&name).unwrap_or_default();
         tables.insert(name, built_in.overridden_by(table));
     }
+    let on = || Switch {
+        enabled: true,
+        unattended: true,
+    };
     let mut targets = Targets {
         worktrees: user.worktrees,
-        worktrunk_trash: true,
-        containers: true,
+        worktrunk_trash: on(),
+        containers: on(),
         paths: Vec::new(),
         commands: Vec::new(),
     };
     for (name, table) in tables {
         let enabled = table.enabled.unwrap_or(true);
+        let unattended = table.unattended.unwrap_or(false);
         let switch = match name.as_str() {
             WORKTRUNK_TRASH => Some(&mut targets.worktrunk_trash),
             CONTAINERS => Some(&mut targets.containers),
@@ -293,20 +319,23 @@ fn targets(user: TargetTables, home: &Path) -> Result<Targets, (String, &'static
             {
                 return Err((
                     format!("[targets.{name}] has {key}, which it doesn't take"),
-                    "the only key it takes is enabled",
+                    "the keys it takes are enabled and unattended",
                 ));
             }
-            *switch = enabled;
+            *switch = Switch {
+                enabled,
+                unattended,
+            };
             continue;
         }
         let (path_keys, command_keys) = (table.path_keys(), table.command_keys());
         if command_keys.is_empty() {
-            let target = path_target(name, table, home)?;
+            let target = path_target(name, unattended, table, home)?;
             if enabled {
                 targets.paths.push(target);
             }
         } else if path_keys.is_empty() {
-            let target = command_target(name, table)?;
+            let target = command_target(name, unattended, table)?;
             if enabled {
                 targets.commands.push(target);
             }
@@ -327,6 +356,7 @@ fn targets(user: TargetTables, home: &Path) -> Result<Targets, (String, &'static
 
 fn path_target(
     name: String,
+    unattended: bool,
     table: Table,
     home: &Path,
 ) -> Result<PathTarget, (String, &'static str)> {
@@ -389,6 +419,7 @@ fn path_target(
         .collect::<Result<_, _>>()?;
     Ok(PathTarget {
         name,
+        unattended,
         patterns,
         older_than,
         files_only,
@@ -400,7 +431,11 @@ const COMMAND_HINT: &str =
 const ARGUMENTS_HINT: &str = r#"give the program and its arguments, such as ["tool", "clean"]"#;
 const REQUIRES_HINT: &str = r#"name the program that must be on PATH, such as requires = "tool""#;
 
-fn command_target(name: String, table: Table) -> Result<CommandTarget, (String, &'static str)> {
+fn command_target(
+    name: String,
+    unattended: bool,
+    table: Table,
+) -> Result<CommandTarget, (String, &'static str)> {
     let Some(command) = table.command else {
         return Err((format!("[targets.{name}] has no command"), COMMAND_HINT));
     };
@@ -425,6 +460,7 @@ fn command_target(name: String, table: Table) -> Result<CommandTarget, (String, 
         .transpose()?;
     Ok(CommandTarget {
         name,
+        unattended,
         command,
         requires,
         dry_run,
@@ -685,7 +721,7 @@ mod tests {
 
         assert!(error.contains("line 4"), "{error}");
         assert!(
-            error.contains("unknown field `enabled`, expected `idle_days`"),
+            error.contains("unknown field `enabled`, expected `idle_days` or `unattended`"),
             "{error}"
         );
     }
@@ -703,6 +739,7 @@ mod tests {
     fn path_target(name: &str, patterns: &[&str], days: u32) -> PathTarget {
         PathTarget {
             name: name.to_owned(),
+            unattended: false,
             patterns: patterns.iter().map(PathBuf::from).collect(),
             older_than: DAY * days,
             files_only: false,
@@ -712,9 +749,17 @@ mod tests {
     fn command_target(name: &str, command: &[&str], requires: &str) -> CommandTarget {
         CommandTarget {
             name: name.to_owned(),
+            unattended: false,
             command: command.iter().map(|&word| word.to_owned()).collect(),
             requires: requires.to_owned(),
             dry_run: None,
+        }
+    }
+
+    fn built_in_path_target(name: &str, patterns: &[&str], days: u32) -> PathTarget {
+        PathTarget {
+            unattended: true,
+            ..path_target(name, patterns, days)
         }
     }
 
@@ -726,17 +771,23 @@ mod tests {
     }
 
     fn brew_autoremove() -> CommandTarget {
-        with_dry_run(
-            command_target("brew-autoremove", &["brew", "autoremove"], "brew"),
-            &["brew", "autoremove", "--dry-run"],
-        )
+        CommandTarget {
+            unattended: true,
+            ..with_dry_run(
+                command_target("brew-autoremove", &["brew", "autoremove"], "brew"),
+                &["brew", "autoremove", "--dry-run"],
+            )
+        }
     }
 
     fn mise_prune() -> CommandTarget {
-        with_dry_run(
-            command_target("mise-prune", &["mise", "prune", "--yes"], "mise"),
-            &["mise", "ls", "--prunable"],
-        )
+        CommandTarget {
+            unattended: true,
+            ..with_dry_run(
+                command_target("mise-prune", &["mise", "prune", "--yes"], "mise"),
+                &["mise", "ls", "--prunable"],
+            )
+        }
     }
 
     #[test]
@@ -744,14 +795,23 @@ mod tests {
         assert_eq!(
             targets_of(""),
             Targets {
-                worktrees: Worktrees { idle_days: 3 },
-                worktrunk_trash: true,
-                containers: true,
+                worktrees: Worktrees {
+                    idle_days: 3,
+                    unattended: true,
+                },
+                worktrunk_trash: Switch {
+                    enabled: true,
+                    unattended: true,
+                },
+                containers: Switch {
+                    enabled: true,
+                    unattended: false,
+                },
                 paths: vec![
-                    path_target("codex-tmp", &["/Users/someone/.codex/.tmp/git-*"], 14),
+                    built_in_path_target("codex-tmp", &["/Users/someone/.codex/.tmp/git-*"], 14),
                     PathTarget {
                         files_only: true,
-                        ..path_target(
+                        ..built_in_path_target(
                             "t3-logs",
                             &[
                                 "/Users/someone/.t3/userdata/logs/*",
@@ -768,12 +828,50 @@ mod tests {
 
     #[test]
     fn enabled_false_turns_the_worktrunk_trash_target_off() {
-        assert!(!targets_of("[targets.worktrunk-trash]\nenabled = false\n").worktrunk_trash);
+        let targets = targets_of("[targets.worktrunk-trash]\nenabled = false\n");
+
+        assert!(!targets.worktrunk_trash.enabled);
     }
 
     #[test]
     fn enabled_false_turns_the_container_target_off() {
-        assert!(!targets_of("[targets.containers]\nenabled = false\n").containers);
+        assert!(
+            !targets_of("[targets.containers]\nenabled = false\n")
+                .containers
+                .enabled
+        );
+    }
+
+    #[test]
+    fn every_target_table_takes_unattended() {
+        let targets = targets_of(
+            "[targets.worktrees]\nunattended = false\n\n\
+             [targets.worktrunk-trash]\nunattended = false\n\n\
+             [targets.containers]\nunattended = true\n\n\
+             [targets.codex-tmp]\nunattended = false\n\n\
+             [targets.mise-prune]\nunattended = false\n\n\
+             [targets.old-cache]\npaths = [\"~/.cache/tool/*\"]\nolder_than = \"7d\"\n\
+             unattended = true\n",
+        );
+
+        assert!(!targets.worktrees.unattended);
+        assert!(!targets.worktrunk_trash.unattended);
+        assert!(targets.containers.unattended);
+        let paths: Vec<(&str, bool)> = targets
+            .paths
+            .iter()
+            .map(|target| (&*target.name, target.unattended))
+            .collect();
+        assert_eq!(
+            paths,
+            [("codex-tmp", false), ("old-cache", true), ("t3-logs", true)]
+        );
+        let commands: Vec<(&str, bool)> = targets
+            .commands
+            .iter()
+            .map(|target| (&*target.name, target.unattended))
+            .collect();
+        assert_eq!(commands, [("brew-autoremove", true), ("mise-prune", false)]);
     }
 
     #[test]
@@ -792,7 +890,7 @@ mod tests {
 
         assert_eq!(
             targets.paths[0],
-            path_target("codex-tmp", &["/Users/someone/.codex/.tmp/git-*"], 30)
+            built_in_path_target("codex-tmp", &["/Users/someone/.codex/.tmp/git-*"], 30)
         );
     }
 
@@ -987,10 +1085,10 @@ mod tests {
 
         assert_eq!(
             targets.commands[1],
-            with_dry_run(
-                command_target("mise-prune", &["mise", "prune", "-y"], "mise"),
-                &["mise", "ls", "--prunable"],
-            )
+            CommandTarget {
+                command: vec!["mise".to_owned(), "prune".to_owned(), "-y".to_owned()],
+                ..mise_prune()
+            }
         );
     }
 

@@ -62,13 +62,14 @@ pub fn discover(scan_folders: &[PathBuf], repos: &[OsString]) -> Result<Discover
 }
 
 /// Plans the worktrees of the repositories discovery found; a worktree untouched since `cutoff`
-/// is idle.
+/// is idle. Each fetch has `fetch_deadline`; without one, the landed check compares with the
+/// last fetched default branch.
 pub fn plan(
     discovery: Discovery,
     scan_folders: &[PathBuf],
     cutoff: SystemTime,
     home: &Path,
-    deadline: Duration,
+    fetch_deadline: Option<Duration>,
     pull_requests: &mut dyn PullRequests,
     progress: &dyn Progress,
 ) -> Plan {
@@ -88,7 +89,7 @@ pub fn plan(
         listings,
         cutoff,
         home,
-        deadline,
+        fetch_deadline,
         pull_requests,
         progress,
         &mut plan,
@@ -103,7 +104,7 @@ fn plan_listings(
     listings: Vec<Listing>,
     cutoff: SystemTime,
     home: &Path,
-    deadline: Duration,
+    fetch_deadline: Option<Duration>,
     pull_requests: &mut dyn PullRequests,
     progress: &dyn Progress,
     plan: &mut Plan,
@@ -118,17 +119,18 @@ fn plan_listings(
             .iter()
             .filter_map(|repository| repository.default_branch.as_ref())
     };
-    let asks_during_fetch = resolutions().any(Resolution::fetches_from_origin)
+    let asks_during_fetch = fetch_deadline.is_some()
+        && resolutions().any(Resolution::fetches_from_origin)
         && resolutions().any(Resolution::has_github_origin);
     let mut landed_rule = landed::Rule::new(pull_requests);
     let fetch_and_compare = || {
-        landed::fetch_default_branches(
-            repositories
-                .iter_mut()
-                .filter_map(Repository::default_branch_to_fetch),
-            deadline,
-            progress,
-        );
+        let branches = repositories
+            .iter_mut()
+            .filter_map(Repository::default_branch_to_fetch);
+        match fetch_deadline {
+            Some(deadline) => landed::fetch_default_branches(branches, deadline, progress),
+            None => landed::use_last_fetched(branches),
+        }
         compare_commits(repositories, progress)
     };
     let compared = if asks_during_fetch {
@@ -948,7 +950,7 @@ mod tests {
             vec![listing],
             SystemTime::now() + Duration::from_secs(60),
             &fixture.home,
-            DEADLINE,
+            Some(DEADLINE),
             &mut GitHub::default(),
             &Silent,
             &mut plan,
@@ -963,7 +965,7 @@ mod tests {
             &scan_folders,
             SystemTime::now() + Duration::from_secs(60),
             home,
-            DEADLINE,
+            Some(DEADLINE),
             &mut GitHub::default(),
             &Silent,
         )
@@ -1244,7 +1246,7 @@ mod tests {
             &scan_folders,
             SystemTime::now() + Duration::from_secs(60),
             &fixture.home,
-            DEADLINE,
+            Some(DEADLINE),
             &mut &timeline,
             &timeline,
         );

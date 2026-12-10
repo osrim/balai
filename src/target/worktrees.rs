@@ -33,6 +33,8 @@ pub struct Worktrees<'a> {
     discovery: Discovery,
     plan: Plan,
     summary: Summary,
+    /// Removes the landed worktrees and keeps every review unasked.
+    unattended: bool,
 }
 
 impl<'a> Worktrees<'a> {
@@ -41,6 +43,7 @@ impl<'a> Worktrees<'a> {
         config_path: &'a Path,
         home: &'a Path,
         discovery: Discovery,
+        unattended: bool,
     ) -> Self {
         Self {
             scan_folders: &config.scan_folders,
@@ -50,6 +53,7 @@ impl<'a> Worktrees<'a> {
             discovery,
             plan: Plan::default(),
             summary: Summary::default(),
+            unattended,
         }
     }
 }
@@ -73,7 +77,7 @@ impl Target for Worktrees<'_> {
             self.scan_folders,
             cutoff,
             self.home,
-            deadline,
+            (!self.unattended).then_some(deadline),
             &mut gh::Cli { deadline },
             progress,
         );
@@ -93,11 +97,17 @@ impl Target for Worktrees<'_> {
     }
 
     fn dry_run_work(&self) -> Vec<String> {
-        self.plan.dry_run_work()
+        self.plan.dry_run_work(!self.unattended)
     }
 
     fn apply(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
-        self.summary = remove_then_review(&self.plan, self.home, prompt, launch)?;
+        self.summary = if self.unattended {
+            let mut summary = Summary::for_plan(&self.plan);
+            removal::run(&self.plan, self.home, prompt, &mut summary)?;
+            summary
+        } else {
+            remove_then_review(&self.plan, self.home, prompt, launch)?
+        };
         if self.summary.interrupted {
             return Err(Interrupted.into());
         }

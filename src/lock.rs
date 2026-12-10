@@ -1,11 +1,14 @@
 use std::fs::{self, File, TryLockError};
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::error::Hinted;
 
-pub fn acquire(home: &Path) -> Result<File> {
+pub const HELD: &str = "another balai run is in progress";
+
+/// Takes the run lock; `None` when another run holds it.
+pub fn acquire(home: &Path) -> Result<Option<File>> {
     let dir = home.join("Library/Caches/balai");
     fs::create_dir_all(&dir).with_context(|| format!("can't create {}", dir.display()))?;
     let path = dir.join("run.lock");
@@ -16,17 +19,17 @@ pub fn acquire(home: &Path) -> Result<File> {
         .open(&path)
         .with_context(|| format!("can't open the lock file {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => {
-            bail!(Hinted::new(
-                "another balai run is in progress",
-                "wait for it to finish, then run balai clean again",
-            ))
-        }
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => {
             Err(error).with_context(|| format!("can't lock {}", path.display()))
         }
     }
+}
+
+/// Why a run that asks stops while another run holds the lock.
+pub fn held() -> Hinted {
+    Hinted::new(HELD, "wait for it to finish, then run balai clean again")
 }
 
 #[cfg(test)]
@@ -58,30 +61,23 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _first = acquire(home.path()).unwrap();
 
-        let error = format!("{:#}", acquire(home.path()).unwrap_err());
-
-        assert!(error.contains("another balai run"), "{error}");
+        assert!(acquire(home.path()).unwrap().is_none());
     }
 
     #[test]
     fn a_held_lock_renders_as_screen_29() {
-        let home = tempfile::tempdir().unwrap();
-        let _first = acquire(home.path()).unwrap();
-
-        let error = acquire(home.path()).unwrap_err();
-
-        assert_error_screen("error-29-lock.txt", &error);
+        assert_error_screen("error-29-lock.txt", &held().into());
     }
 
     #[test]
     fn the_lock_is_free_again_once_the_first_run_ends() {
         let home = tempfile::tempdir().unwrap();
-        let first = acquire(home.path()).unwrap();
+        let first = acquire(home.path()).unwrap().unwrap();
         // A parallel test forking git shares this descriptor until exec, so drop alone may not release the lock.
         first.unlock().unwrap();
         drop(first);
 
-        assert!(acquire(home.path()).is_ok());
+        assert!(acquire(home.path()).unwrap().is_some());
     }
 
     #[test]

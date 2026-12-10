@@ -454,7 +454,8 @@ pub struct DefaultBranch {
 enum Source {
     /// A local branch, in a repository without `origin`: nothing to fetch.
     Local,
-    /// `fetched` stays `None` until `fetch_default_branches` records a result.
+    /// `fetched` stays `None` until `fetch_default_branches` or `use_last_fetched` records a
+    /// result.
     Origin {
         branch: String,
         url: Option<String>,
@@ -584,6 +585,15 @@ pub fn fetch_default_branches<'b>(
         .zip(fetch::run_all(&fetches, deadline, progress))
     {
         *slot = fetched;
+    }
+}
+
+/// Compares each default branch with its last fetched ref, for a run that doesn't fetch.
+pub fn use_last_fetched<'b>(branches: impl IntoIterator<Item = &'b mut DefaultBranch>) {
+    for branch in branches {
+        if let Source::Origin { fetched, .. } = &mut branch.source {
+            *fetched = Some(Ok(()));
+        }
     }
 }
 
