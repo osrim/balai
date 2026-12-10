@@ -5,7 +5,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use console::measure_text_width;
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
@@ -41,16 +41,16 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     let home = env::home_dir().context("can't find your home folder")?;
     let path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     let shown = display::folder(&path, &home);
-    let (config, text) = if path.exists() {
-        let config = config::read(&path, &home)?;
-        (config, fs::read_to_string(&path)?)
+    let text = read_text(&path)?;
+    let config = if path.exists() {
+        config::read(&path, &home)?
     } else {
         screen.show(&format!(
             "Setup  first run\n\
              No config yet. Answers go to {shown}.\n\
              Setup removes nothing. Each run asks before it removes.\n\n"
         ))?;
-        (config::defaults(&home), String::new())
+        config::defaults(&home)
     };
     let mut document: DocumentMut = text.parse().context("can't edit the config")?;
     let mut terminal = Terminal {
@@ -70,6 +70,11 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         }
         Err(error) => return Err(error),
     };
+    if read_text(&path)? != text {
+        bail!(
+            "{shown} changed while setup was open, so setup saved nothing: run balai setup again"
+        );
+    }
     answers.write_to(&mut document, &config);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
@@ -80,6 +85,14 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
          Run balai clean --unattended --dry-run to see what an unattended run would do.\n"
     ))?;
     Ok(SUCCEEDED)
+}
+
+/// The config's text, empty when there is no config yet.
+fn read_text(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        text => text.with_context(|| format!("can't read {}", path.display())),
+    }
 }
 
 struct Answers {

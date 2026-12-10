@@ -314,3 +314,37 @@ fn setup_without_a_terminal_stops_with_an_error_and_writes_nothing() {
     );
     assert!(!config_path(&fixture).exists());
 }
+
+#[test]
+fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
+    let fixture = Fixture::new();
+    fixture.write_config("scan_folders = []\n\n[targets.worktrees]\nidle_days = 7\n");
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDER_FIELD);
+    let edited = "scan_folders = []\n\n[targets.worktrees]\nidle_days = 14\n";
+    fixture.write_config(edited);
+    session.send(ESCAPE);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        ended.output.contains(
+            "~/.config/balai/config.toml changed while setup was open, so setup saved nothing: \
+             run balai setup again"
+        ),
+        "{:?}",
+        ended.output
+    );
+    assert_eq!(
+        fs::read_to_string(config_path(&fixture)).expect("the config"),
+        edited
+    );
+}
