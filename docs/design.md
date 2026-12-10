@@ -27,7 +27,8 @@ balai leaves these out:
 
 Built so far: the worktree, Worktrunk trash, path, command, and container
 targets, and `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`) and `--repo`. The other
-decisions on this page are settled and come later: unattended runs,
+decisions on this page are settled and come later: root depths, the reviews
+of worktrees outside every root, unattended runs,
 `balai setup`, the schedule, the log, the Homebrew tap,
 and every other target.
 
@@ -67,17 +68,25 @@ attached, so an unattended run never waits for input.
 - balai reads TOML from `$XDG_CONFIG_HOME/balai/config.toml`, which defaults
   to `~/.config/balai/config.toml`. See
   [ADR 0002](adr/0002-config-in-xdg-config-home.md).
-- The config lists the project roots. balai looks for git repositories one
-  level below each root, and setup suggests roots by finding repositories
-  under your home folder.
+- The config lists the roots, the folders balai looks in for repositories and
+  worktrees, such as a projects folder or a tool's worktrees folder. balai
+  looks for git repositories one level below each root, and setup suggests
+  roots by finding repositories under your home folder.
+- A root can set a depth for a tool that nests its worktrees, such as
+  `{ path = "~/worktrees", depth = 2 }` for `<folder>/<repo>/<name>`. balai
+  then looks up to that many levels below the root, and never inside a
+  repository or worktree it found. The depth defaults to 1.
 - balai runs the git calls that act on a whole repository, such as the fetch,
   `git worktree list`, `git worktree prune`, and `git worktree remove`, from
   its main checkout, which it resolves through git's common directory.
 - balai resolves symlinks before comparing paths to the configured roots.
   A main checkout or bare repository under a root brings all its linked
-  worktrees into scope. Otherwise balai considers only linked worktrees under
-  a root, reports unresolvable paths and in-root stale records under Skipped,
-  and skips pruning for that repository.
+  worktrees into scope. A linked worktree under a root brings in its
+  repository even when the main checkout is outside every root. balai then
+  checks the repository's linked worktrees outside every root by the usual
+  rules, and makes each one it would remove a review with the reason
+  `outside your roots`. For such a repository, balai reports unresolvable
+  paths and in-root stale records under Skipped, and skips pruning.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
   `[targets.worktrunk-trash]`. The Worktrunk trash and container tables take
@@ -279,7 +288,8 @@ For each idle linked worktree, balai does one of these:
 - **Skips it** when it's locked.
 - **Makes it a review** in every other case. Examples are an open pull
   request, a pull request closed without merging, no pull request, a landed
-  worktree with changes or submodules. An interactive run asks about each
+  worktree with changes or submodules, or a worktree outside every root (see
+  [Config](#config)). An interactive run asks about each
   review. An unattended run keeps it.
 
 For a review, an interactive run shows the last commit, the commits ahead of
