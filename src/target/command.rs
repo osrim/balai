@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 
 use super::entries;
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::config::CommandTarget;
 use crate::detached;
 use crate::display;
@@ -158,6 +158,7 @@ impl Target for Cleanup<'_> {
             cleanup: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -213,6 +214,7 @@ impl Target for Cleanup<'_> {
             },
             cleanup: self,
             width: view.width,
+            lists_output: view.detail != Detail::Short,
         })
     }
 
@@ -338,6 +340,8 @@ struct Listing<'a> {
     cleanup: &'a Cleanup<'a>,
     width: usize,
     dry_run: bool,
+    /// Shows the dry run's output under the heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
@@ -354,8 +358,10 @@ impl Render for Listing<'_> {
                     &format!("Run {}", cleanup.title),
                     "size unknown until it runs",
                 )?;
-                for line in display::lines(shown) {
-                    writeln!(f, "  {}", display::escaped(line))?;
+                if self.lists_items {
+                    for line in display::lines(shown) {
+                        writeln!(f, "  {}", display::escaped(line))?;
+                    }
                 }
             }
             Planned::NotInstalled => {
@@ -388,6 +394,8 @@ struct Outcome<'a> {
     plan_failures: &'a [Failure],
     cleanup: &'a Cleanup<'a>,
     width: usize,
+    /// Shows the command's output under its result.
+    lists_output: bool,
 }
 
 impl Render for Outcome<'_> {
@@ -405,9 +413,11 @@ impl Render for Outcome<'_> {
                 for line in display::wrap_hanging(&format!("Ran {name}"), self.width, 2) {
                     writeln!(f, "{heading}{line}{heading:#}")?;
                 }
-                let muted = decision.style(style::MUTED);
-                for line in display::lines(output) {
-                    writeln!(f, "  {muted}{}{muted:#}", display::escaped(line))?;
+                if self.lists_output {
+                    let muted = decision.style(style::MUTED);
+                    for line in display::lines(output) {
+                        writeln!(f, "  {muted}{}{muted:#}", display::escaped(line))?;
+                    }
                 }
             }
             Ran::Failed(_) => {}
@@ -437,7 +447,7 @@ mod tests {
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
     const DEADLINES: Deadlines = Deadlines {

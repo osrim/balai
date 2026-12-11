@@ -169,8 +169,9 @@ a step failed, or worktrees and other items wait for you. Clean clears it.
    balai clean --dry-run
    ```
 
-   A dry run sums up the merged worktrees in one line. To list every worktree
-   with its folder, add `--verbose` (or `-v`):
+   A dry run shows each target in one line, with its count and size. To list
+   every item, such as each worktree with its folder, each path and each
+   command's output, add `--verbose` (or `-v`):
 
    ```sh
    balai clean --dry-run --verbose

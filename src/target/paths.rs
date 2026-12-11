@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 
 use super::entries::{self, Batch, Noun, Removal};
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::config::PathTarget;
 use crate::detached;
 use crate::display;
@@ -198,6 +198,7 @@ impl Target for Paths<'_> {
             paths: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -386,6 +387,8 @@ struct Listing<'a> {
     paths: &'a Paths<'a>,
     width: usize,
     dry_run: bool,
+    /// Lists each item under its heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
@@ -400,6 +403,8 @@ impl Render for Listing<'_> {
                 &format!("Remove {}", paths.noun.count(paths.candidates.len())),
                 &paths.total().to_string(),
             )?;
+        }
+        if !paths.candidates.is_empty() && self.lists_items {
             let rows: Vec<(String, String)> = paths
                 .candidates
                 .iter()
@@ -416,7 +421,7 @@ impl Render for Listing<'_> {
                 writeln!(f, "  {folder:<folder_width$}  {size:>size_width$}")?;
             }
         }
-        if !paths.skipped.is_empty() {
+        if !paths.skipped.is_empty() && self.lists_items {
             writeln!(f)?;
             plan::write_heading(
                 f,
@@ -484,7 +489,7 @@ mod tests {
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow};
 
 use super::command::{self, Deadlines};
 use super::entries;
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::display::{self, join_and, plural};
 use crate::plan::{self, FailedSection, Failure, Step};
 use crate::progress::{Phase, Progress};
@@ -515,6 +515,7 @@ impl Target for Containers<'_> {
             containers: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -639,6 +640,8 @@ struct Listing<'a> {
     containers: &'a Containers<'a>,
     width: usize,
     dry_run: bool,
+    /// Lists each item under its heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
@@ -653,6 +656,9 @@ impl Render for Listing<'_> {
                 &format!("Prune {}", planned.runtime.name()),
                 "size unknown until it runs",
             )?;
+            if !self.lists_items {
+                continue;
+            }
             let kind_width = planned
                 .candidates
                 .iter()
@@ -746,7 +752,7 @@ mod tests {
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
     const DEADLINES: Deadlines = Deadlines {

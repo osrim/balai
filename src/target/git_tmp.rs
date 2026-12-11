@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 
 use super::entries::{self, Batch, Noun, Removal};
 use super::paths::unchanged_since;
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::display::{self, plural};
 use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, Phase, Progress};
@@ -170,6 +170,7 @@ impl Target for GitTmp<'_> {
             tmp: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -298,6 +299,8 @@ struct Listing<'a> {
     tmp: &'a GitTmp<'a>,
     width: usize,
     dry_run: bool,
+    /// Lists each item under its heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
@@ -312,6 +315,8 @@ impl Render for Listing<'_> {
                 &format!("Remove {}", tmp.noun.count(tmp.files.len())),
                 &tmp.total().to_string(),
             )?;
+        }
+        if !tmp.files.is_empty() && self.lists_items {
             let rows = tmp.per_repository();
             let repositories: Vec<&Path> = rows.iter().map(|(repo, _, _)| *repo).collect();
             let cells: Vec<(String, String, String)> = rows
@@ -369,7 +374,7 @@ mod tests {
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);

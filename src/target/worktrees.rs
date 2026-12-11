@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
@@ -104,7 +104,7 @@ impl Target for Worktrees<'_> {
             idle_days: self.idle_days,
             width: view.width,
             dry_run: view.dry_run,
-            verbose: view.verbose,
+            detail: view.detail,
             titled: !view.plan_view,
         })
     }
@@ -146,6 +146,7 @@ impl Target for Worktrees<'_> {
             worktrees: self,
             width: view.width,
             plan_view: view.plan_view,
+            names_branches: view.detail != Detail::Short,
         })
     }
 
@@ -293,6 +294,7 @@ struct Outcome<'a> {
     worktrees: &'a Worktrees<'a>,
     width: usize,
     plan_view: bool,
+    names_branches: bool,
 }
 
 impl Render for Outcome<'_> {
@@ -309,6 +311,7 @@ impl Render for Outcome<'_> {
             repositories: &plan.repositories(),
             home,
             width: self.width,
+            names_branches: self.names_branches,
         }
         .render(f, decision)
     }

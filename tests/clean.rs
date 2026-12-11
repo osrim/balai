@@ -360,7 +360,7 @@ fn y_confirms_the_landed_question_and_prunes_the_stale_record() {
     assert_eq!(
         below[3..],
         [
-            "Deleted 1 branch: app landed",
+            "Deleted 1 branch.",
             "Cleaned up git's records of 1 deleted worktree.",
             &format!("Freed {freed} in total."),
         ],
@@ -1039,11 +1039,7 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
         .iter()
         .position(|line| line == "Ran brew autoremove")
         .unwrap_or_else(|| panic!("{screen}"));
-    assert_eq!(
-        summary[ran + 1..ran + 3],
-        ["  brew would clean", "  ==> Autoremoving 1 formula"],
-        "{screen}"
-    );
+    assert_eq!(summary[ran + 1], "Skipped mise prune --yes", "{screen}");
     assert_eq!(
         summary[summary.len() - 2..],
         ["Skipped mise prune --yes", "Freed at least 0 B in total."],
@@ -1140,7 +1136,7 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
     assert_eq!(
         summary[3..],
         [
-            "Deleted 1 branch: app landed",
+            "Deleted 1 branch.",
             "Kept 1 worktree in Worktrunk's trash.",
             "Pruned Docker. Freed 1.2 GB.",
             "Freed 1.2 GB in total.",

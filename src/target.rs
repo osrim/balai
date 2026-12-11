@@ -25,10 +25,21 @@ use crate::term::Decision;
 pub struct View {
     pub width: usize,
     pub dry_run: bool,
-    pub verbose: bool,
+    pub detail: Detail,
     /// The plan showed in the plan view, which has a header in place of the plan's title, and
     /// left no failed step in the scrollback for the summary to skip.
     pub plan_view: bool,
+}
+
+/// How much of each target the plan and the summary list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Detail {
+    /// Each target on one line, without its items or command output.
+    Short,
+    /// Every item and command output, without worktree folders or the worktrees left alone.
+    Items,
+    /// Every item, each worktree's folder, and what the plan leaves alone: `--verbose`.
+    Verbose,
 }
 
 /// A kind of thing balai cleans. A run plans it and lists the plan, then applies the plan and

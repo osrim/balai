@@ -269,6 +269,8 @@ pub struct Report<'a> {
     pub repositories: &'a [&'a Path],
     pub home: &'a Path,
     pub width: usize,
+    /// Names each deleted branch, where the short summary only counts them.
+    pub names_branches: bool,
 }
 
 impl Render for Report<'_> {
@@ -284,11 +286,11 @@ impl Render for Report<'_> {
         } else if summary.asked {
             writeln!(f, "\nNothing removed.")?;
         }
-        if let Some((last, others)) = summary.deleted_branches.split_last() {
-            let label = format!(
-                "Deleted {}:",
-                plural(summary.deleted_branches.len(), "branch", "branches")
-            );
+        let branches = plural(summary.deleted_branches.len(), "branch", "branches");
+        if !summary.deleted_branches.is_empty() && !self.names_branches {
+            writeln!(f, "Deleted {branches}.")?;
+        } else if let Some((last, others)) = summary.deleted_branches.split_last() {
+            let label = format!("Deleted {branches}:");
             let item = |branch: &DeletedBranch| {
                 let repository = display::repository(&branch.repo, self.repositories, self.home);
                 format!("{repository} {}", display::escaped(&branch.name))
@@ -437,6 +439,7 @@ mod tests {
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
+            names_branches: true,
         };
         Styled::new(&report, decision).to_string()
     }
@@ -500,6 +503,26 @@ mod tests {
     #[test]
     fn renders_screen_18_the_removals_by_kind_the_deleted_branches_and_the_kept_reviews() {
         assert_screen("summary-18", "Keep it", &screen_18());
+    }
+
+    #[test]
+    fn the_short_summary_counts_the_deleted_branches_without_naming_them() {
+        let summary = screen_18();
+        let report = Report {
+            summary: &summary,
+            plan: None,
+            repositories: &[],
+            home: Path::new("/Users/dev"),
+            width: 80,
+            names_branches: false,
+        };
+
+        assert_eq!(
+            Styled::new(&report, Decision::PLAIN).to_string(),
+            "\nRemoved 4 merged worktrees and deleted 1 worktree you chose. Freed 84.9 MB.\n\
+             Deleted 4 branches.\n\
+             Kept 4 worktrees you decided on.\n"
+        );
     }
 
     #[test]
@@ -617,6 +640,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             repositories: &[],
             home: Path::new("/Users/dev"),
             width,
+            names_branches: true,
         };
         let shown = Styled::new(&report, Decision::PLAIN).to_string();
         shown
@@ -763,6 +787,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 48,
+            names_branches: true,
         };
 
         let shown = Styled::new(&report, STYLED).to_string();

@@ -707,3 +707,27 @@ fn keeps_a_landed_worktree_outside_every_scan_folder() {
     assert!(outside.exists(), "{stdout}");
     assert!(stdout.contains("Kept 1 undecided worktree"), "{stdout}");
 }
+
+#[test]
+fn lists_every_worktree_path_and_deleted_branch_for_the_log() {
+    let fixture = Fixture::new();
+    landed_and_review(&fixture);
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n\
+         [targets.swept-cache]\npaths = [\"~/swept/*\"]\nolder_than = \"1d\"\nunattended = true\n",
+        fixture.projects()
+    ));
+    fixture.home_file("swept/old.log", TEN_DAYS);
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    for item in [
+        "\n  app  landed  ",
+        "not merged  app  work  ",
+        "\n  ~/swept/old.log  ",
+        "\nDeleted 1 branch: app landed\n",
+    ] {
+        assert!(stdout.contains(item), "{item:?} not in:\n{stdout}");
+    }
+}

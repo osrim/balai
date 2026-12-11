@@ -47,6 +47,7 @@ pub fn report(summary: &Summary) -> String {
         repositories: &[],
         home: Path::new("/Users/dev"),
         width: 80,
+        names_branches: true,
     };
     Styled::new(&report, Decision::PLAIN).to_string()
 }

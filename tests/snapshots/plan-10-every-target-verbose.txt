@@ -1,0 +1,28 @@
+Clean  dry run, nothing will be removed
+
++ Would remove 1 merged worktree  <size> · and its branch
+  app  merged  <size>
+  ~/worktrees/merged
+
+? Decide on 1 worktree  <size>
+  o not merged  app  unmerged  <size>
+                ~/worktrees/unmerged
+
+Couldn't check
+  folder not found: <root>/nowhere
+    hint: fix scan_folders in ~/.config/balai/config.toml
+
++ Would remove 1 build-logs path  <size>
+  ~/logs/old.log  <size>
+
+- Leave 1 build-logs path alone
+  ~/logs/external.log  won't remove a path outside your home folder
+
++ Would run brew autoremove  size unknown until it runs
+  ==> Would autoremove 1 unneeded formula:
+  jq
+
+Total  at least  <size>
+
+Dry run complete, nothing removed. Run balai clean to remove 1 worktree, decide
+on 1, remove 1 build-logs path and run brew autoremove.
