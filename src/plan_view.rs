@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use anyhow::Result;
-use console::{Key, measure_text_width, strip_ansi_codes};
+use console::{Key, measure_text_width, strip_ansi_codes, truncate_str};
 use rustix::termios::{self, QueueSelector};
 
 use crate::display;
@@ -48,6 +48,10 @@ const MOVE_KEYS: Glyph = Glyph {
 const SCROLL_KEYS: Glyph = Glyph {
     unicode: "←→",
     ascii: "left/right",
+};
+const ELLIPSIS: Glyph = Glyph {
+    unicode: "…",
+    ascii: "...",
 };
 const BACK_KEY: Glyph = Glyph {
     unicode: "⌫",
@@ -289,11 +293,18 @@ impl PlanView {
             .saturating_sub(footer)
     }
 
+    /// The header on one line: a worktree too long to fit is cut, as the card names it in full.
     fn header(&self) -> String {
         let strong = self.decision.style(style::HEADING);
+        let number = (self.pass.answered + 1).min(self.questions);
+        let right = format!("{number} / {}", self.questions);
         let left = match &self.pass.review {
             Some((heading, _)) => {
                 let (review, worktree) = heading.split_once(GAP).unwrap_or((heading, ""));
+                let room = WIDTH.saturating_sub(
+                    measure_text_width(review) + 2 * GAP.len() + measure_text_width(&right),
+                );
+                let worktree = truncate_str(worktree, room, self.decision.glyph(ELLIPSIS));
                 format!("{strong}{review}{strong:#}{GAP}{worktree}")
             }
             None => {
@@ -301,8 +312,6 @@ impl PlanView {
                 format!("{strong}{clean}{strong:#}{GAP}{rest}")
             }
         };
-        let number = (self.pass.answered + 1).min(self.questions);
-        let right = format!("{number} / {}", self.questions);
         let padding = WIDTH.saturating_sub(measure_text_width(&left) + right.len());
         format!("{left}{:padding$}{right}", "")
     }

@@ -700,3 +700,31 @@ fn backspace_at_the_first_question_keeps_the_choice_and_the_section() {
     assert!(review.contains("Review 1 of 1"), "{review}");
     ending_with(session, "q");
 }
+
+/// A plan of one question, opened without a landed worktree or a path to remove.
+fn only(fixture: Fixture) -> Plan {
+    Plan {
+        fixture,
+        landed: PathBuf::new(),
+        review: PathBuf::new(),
+        path: PathBuf::new(),
+    }
+}
+
+#[test]
+fn a_review_of_a_long_branch_keeps_the_header_on_one_line() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let review = fixture.worktree(&repo, &format!("feature-{}", "long-name-".repeat(8)));
+    commit(&review, "work.txt");
+    age_worktree(&review);
+    let session = only(fixture).open(&[]);
+
+    let screen = session.screen();
+    let lines = screen.lines();
+
+    assert!(lines[0].starts_with("Review 1 of 1"), "{lines:#?}");
+    assert!(lines[0].trim_end().ends_with("1 / 1"), "{lines:#?}");
+    assert!(lines[1].starts_with('─'), "{lines:#?}");
+    ending_with(session, "q");
+}
