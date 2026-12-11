@@ -34,7 +34,8 @@ pub enum Run {
 #[serde(deny_unknown_fields)]
 pub struct Held {
     pub target: String,
-    /// The candidate's path, or the name of the command or container runtime that would run.
+    /// The candidate's path, the name of the command that would run, or a container runtime's
+    /// item as its runtime, kind and name.
     pub candidate: String,
     pub size: Size,
     pub reason: Reason,

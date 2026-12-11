@@ -613,7 +613,13 @@ impl Target for Containers<'_> {
         let held = match self.ran {
             Ran::Declined => self
                 .with_work()
-                .map(|planned| Held::answered_no(NAME, planned.runtime.name(), Size::UNKNOWN))
+                .flat_map(|planned| {
+                    planned.candidates.iter().map(|candidate| {
+                        let runtime = planned.runtime.name();
+                        let named = format!("{runtime} {} {}", candidate.kind, candidate.name);
+                        Held::answered_no(NAME, named, Size::UNKNOWN)
+                    })
+                })
                 .collect(),
             Ran::NotAsked | Ran::Approved | Ran::Pruned { .. } => Vec::new(),
         };
@@ -1163,9 +1169,21 @@ mod tests {
             "\nDidn't prune Docker.\n"
         );
         assert_eq!(containers.freed(), None);
+        let held: Vec<String> = containers
+            .left_behind()
+            .held
+            .into_iter()
+            .map(|held| held.candidate)
+            .collect();
         assert_eq!(
-            containers.left_behind().held,
-            [Held::answered_no("containers", "Docker", Size::UNKNOWN)]
+            held,
+            [
+                "Docker container old-web-1",
+                "Docker container never-started",
+                "Docker image redis:7.0, redis:7",
+                "Docker image ddd012345678",
+                "Docker network old_default",
+            ]
         );
     }
 
