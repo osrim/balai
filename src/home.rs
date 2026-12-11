@@ -28,19 +28,29 @@ const ERASE_BELOW: &str = "\x1b[J";
 struct Entry {
     name: &'static str,
     description: &'static str,
-    dry_run: bool,
+    starts: Starts,
 }
 
-const ENTRIES: [Entry; 2] = [
+enum Starts {
+    Clean { dry_run: bool },
+    Setup,
+}
+
+const ENTRIES: [Entry; 3] = [
     Entry {
         name: "Clean",
         description: "Remove what has landed, ask about the rest",
-        dry_run: false,
+        starts: Starts::Clean { dry_run: false },
     },
     Entry {
         name: "Dry run",
         description: "Show what Clean would remove, change nothing",
-        dry_run: true,
+        starts: Starts::Clean { dry_run: true },
+    },
+    Entry {
+        name: "Setup",
+        description: "Choose folders, targets and the schedule",
+        starts: Starts::Setup,
     },
 ];
 
@@ -67,13 +77,18 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         return Ok(SUCCEEDED);
     };
     write!(err, "{TO_THE_TOP}{ERASE_BELOW}")?;
-    let args = CleanArgs {
-        dry_run: entry.dry_run,
-        verbose: false,
-        repos: Vec::new(),
-        unattended: false,
-    };
-    crate::clean(&args, env, screen)
+    match entry.starts {
+        Starts::Clean { dry_run } => {
+            let args = CleanArgs {
+                dry_run,
+                verbose: false,
+                repos: Vec::new(),
+                unattended: false,
+            };
+            crate::clean(&args, env, screen)
+        }
+        Starts::Setup => crate::setup::run(env, screen),
+    }
 }
 
 fn choose(screen: &mut Screen, decision: Decision) -> Result<Option<&'static Entry>> {

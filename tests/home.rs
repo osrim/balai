@@ -148,7 +148,7 @@ fn arrows_move_the_selection_and_j_and_k_do_not() {
     for (keys, run) in [
         (&[DOWN, ENTER][..], &dry_run),
         (&[DOWN, UP, ENTER], &clean),
-        (&[DOWN, DOWN, ENTER], &dry_run),
+        (&[DOWN, DOWN, UP, ENTER], &dry_run),
         (&["j", ENTER], &clean),
         (&[DOWN, "k", ENTER], &dry_run),
     ] {
@@ -274,4 +274,55 @@ fn clean_typed_directly_starts_at_the_cursor_and_clears_nothing() {
 
     assert_eq!(ended.screen.lines()[0], "$ balai", "{}", screen(&ended));
     assert!(!ended.output.contains("\x1b[H"), "{:?}", ended.output);
+}
+
+const FOLDERS_QUESTION: &str = "? Which folders should balai look in for repositories?";
+
+/// Starts `command` on `pty`, sends `keys` once each is waited for, then leaves setup with
+/// Ctrl-C at its first question.
+fn leave_setup(pty: Pty, mut command: Command, keys: &[&str]) -> Ended {
+    command.env_remove("SSH_AUTH_SOCK");
+    let mut session = pty.spawn(command);
+    if !keys.is_empty() {
+        session.wait_for_question(HINT);
+    }
+    for key in keys {
+        session.press(key);
+    }
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(CTRL_C);
+    session.finish()
+}
+
+#[test]
+fn setup_starts_balai_setup_from_a_screen_erased_from_the_top_and_exits_with_its_code() {
+    let fixture = Fixture::new();
+    let typed = {
+        let pty = Pty::open();
+        let mut command = fixture.command(&["setup"]);
+        command
+            .env("TERM", "xterm-256color")
+            .env("LANG", "en_US.UTF-8")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
+            .env_remove("CLICOLOR")
+            .stdin(pty.stdio())
+            .stdout(pty.stdio())
+            .stderr(pty.stdio());
+        leave_setup(pty, command, &[])
+    };
+
+    for keys in [&["3"][..], &[DOWN, DOWN, DOWN, ENTER]] {
+        let pty = Pty::open();
+        let command = home_on(&fixture, &pty);
+        let ended = leave_setup(pty, command, keys);
+
+        assert_eq!(
+            ended.status.code(),
+            Some(130),
+            "{keys:?}: {}",
+            screen(&ended)
+        );
+        assert_eq!(ended.screen.lines(), typed.screen.lines(), "{keys:?}");
+    }
 }
