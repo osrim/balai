@@ -330,3 +330,132 @@ fn ctrl_c_at_a_question_stops_with_130_keeps_the_saved_answers_and_writes_no_dat
     );
     assert_eq!(weekly_check(&fixture), None);
 }
+
+#[test]
+fn never_ask_again_appends_the_folder_to_never_suggest_and_the_next_due_check_doesnt_ask() {
+    let fixture = two_folders();
+    let written = format!(
+        "# where my repositories are\nscan_folders = [{:?}]\nnever_suggest = [\"~/Desktop\"] # clutter\n\n[targets.worktrees]\nidle_days = 3\n",
+        fixture.projects()
+    );
+    fixture.write_config(&written);
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(ADD_CONDUCTOR);
+    session.send("x");
+    session.send(ENTER);
+    session.wait_for_question(ADD_CODE);
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    let first = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{first}");
+    assert!(
+        first.contains(&format!(
+            "{ADD_CONDUCTOR} Never ask again\n{ADD_CODE} No\n\nSaved 1 answer to ~/.config/balai/config.toml\n"
+        )),
+        "{first}"
+    );
+    assert_eq!(
+        config(&fixture),
+        written.replace(
+            r#"["~/Desktop"]"#,
+            r#"["~/Desktop", "~/conductor/workspaces"]"#
+        )
+    );
+
+    fixture.write_weekly_check(&format!("last_check = {}\n", days_ago(7)));
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+    let mut session = pty.spawn(command);
+    session.wait_for_question(ADD_CODE);
+    session.send(ESCAPE);
+    let again = session.finish();
+
+    let again = screen(&again);
+    assert!(again.contains("Weekly check  1 new folder\n"), "{again}");
+    assert!(!again.contains(ADD_CONDUCTOR), "{again}");
+}
+
+#[test]
+fn discovery_tools_false_skips_the_tools_configs_and_home_false_skips_the_home_scan() {
+    let cases = [
+        ("tools = false", ADD_CODE, ADD_CONDUCTOR),
+        ("home = false", ADD_CONDUCTOR, ADD_CODE),
+    ];
+    for (switch, asked, not_asked) in cases {
+        let fixture = two_folders();
+        fixture.write_config(&format!(
+            "scan_folders = [{:?}]\n\n[discovery]\n{switch}\n",
+            fixture.projects()
+        ));
+        let pty = Pty::with_size(120, 30);
+        let command = clean_on(&fixture, &pty, &[]);
+        let mut session = pty.spawn(command);
+
+        session.wait_for_question(asked);
+        session.send(ESCAPE);
+        let ended = session.finish();
+
+        let screen = screen(&ended);
+        assert_eq!(ended.status.code(), Some(0), "{switch}: {screen}");
+        assert!(
+            screen.contains("Weekly check  1 new folder\n"),
+            "{switch}: {screen}"
+        );
+        assert!(!screen.contains(not_asked), "{switch}: {screen}");
+    }
+}
+
+#[test]
+fn with_both_discovery_switches_false_the_check_never_runs() {
+    let fixture = two_folders();
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[discovery]\ntools = false\nhome = false\n",
+        fixture.projects()
+    ));
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+
+    let (status, output) = pty.run(command);
+
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(!output.contains(HEADING), "{output}");
+    assert!(output.contains("Clean"), "{output}");
+    assert_eq!(weekly_check(&fixture), None);
+}
+
+#[test]
+fn a_tool_config_the_check_cant_read_is_a_skipped_check_and_the_check_counts_as_done() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.weekly_check()).expect("no weekly check yet");
+    let settings = fixture.root.join("home/.t3/userdata");
+    fs::create_dir_all(&settings).expect("T3 Code's settings folder");
+    fs::write(
+        settings.join("settings.json"),
+        r#"{ "worktreesDirectory": 3 }"#,
+    )
+    .expect("T3 Code's settings");
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+
+    let ended = pty.spawn(command).finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        screen.contains(
+            "Couldn't check\n\
+             \x20 tool config unreadable: T3 Code\n\
+             \x20   ~/.t3/userdata/settings.json: worktreesDirectory isn't a path\n\
+             \x20   default used: ~/.t3/worktrees\n"
+        ),
+        "{screen}"
+    );
+    assert_eq!(
+        weekly_check(&fixture),
+        Some(format!("last_check = {}\n", today()))
+    );
+}
