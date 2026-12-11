@@ -87,6 +87,7 @@ pub fn ask_each(
             Ok(card) => card,
             Err(error) => {
                 summary.unreviewed -= 1;
+                summary.no_longer_kept(&review.candidate.identity.path);
                 summary.failures.push(Failure {
                     step: Step::Worktree(review.candidate.identity.clone()),
                     error,
@@ -112,7 +113,10 @@ pub fn ask_each(
                 repository: card.heading.repository,
                 branch: card.heading.branch,
             }),
-            Answer::Failed => summary.unreviewed -= 1,
+            Answer::Failed => {
+                summary.unreviewed -= 1;
+                summary.no_longer_kept(&review.candidate.identity.path);
+            }
         }
     }
     Ok(answers)
@@ -780,7 +784,7 @@ mod tests {
     use crate::progress::{Phase, Progress};
     use crate::prompt::{Interrupted, Launch};
     use crate::screen::Styled;
-    use crate::target::worktrees;
+    use crate::target::{Detail, worktrees};
     use crate::test_support::{
         DEADLINE, Fixture, GitHub, Launched, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN,
         assert_snapshot, commit, git, init_submodules, report, strip, text,
@@ -1563,6 +1567,40 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
 
             assert!(shown.ends_with(&format!("{ending}\n")), "{shown}");
         }
+    }
+
+    #[test]
+    fn the_verbose_summary_lists_each_kept_worktree_under_the_kept_line() {
+        let fixture = Fixture::new();
+        let plan = landed_and_three_reviews(&fixture);
+        let mut script = Script::new([Reply::No, Reply::Pick(Choice::KeepWithNext(2))]);
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+        let report = removal::Report {
+            summary: &summary,
+            plan: None,
+            repositories: &[],
+            home: &fixture.home,
+            width: 200,
+            detail: Detail::Verbose,
+        };
+
+        let shown = Styled::new(&report, Decision::PLAIN).to_string();
+
+        let folders = plan
+            .to_remove
+            .iter()
+            .chain(plan.reviews.iter().map(|review| &review.candidate))
+            .map(|candidate| {
+                format!(
+                    "  {}\n",
+                    display::folder(&candidate.identity.path, &fixture.home)
+                )
+            });
+        let expected = format!(
+            "Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.\n{}",
+            folders.collect::<String>()
+        );
+        assert!(shown.ends_with(&expected), "{shown}");
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub struct Summary {
     pub kept_reviews: usize,
     /// Reviews no answer reached: kept with the rest of the queue, or after Ctrl-C.
     pub unreviewed: usize,
+    /// The folders of the worktrees the Kept line counts, in its order.
+    pub kept_worktrees: Vec<PathBuf>,
     pub deleted_branches: Vec<DeletedBranch>,
     pub freed: Size,
     pub pruned: usize,
@@ -240,6 +242,7 @@ impl Summary {
             }
             Outcome::Kept(error) => (false, Some(error)),
         };
+        self.no_longer_kept(&candidate.identity.path);
         if removed {
             self.removed += 1;
             self.removed_worktrees.push(candidate.identity.path.clone());
@@ -326,6 +329,11 @@ impl Render for Report<'_> {
         for line in display::wrap_units(kept.iter().map(String::as_str), self.width, 2) {
             writeln!(f, "{line}")?;
         }
+        if self.detail == Detail::Verbose {
+            for worktree in &summary.kept_worktrees {
+                writeln!(f, "  {}", display::folder(worktree, self.home))?;
+            }
+        }
         let empty = BTreeMap::new();
         let plan = self.plan;
         FailedSection(Failed {
@@ -346,8 +354,19 @@ impl Summary {
         Self {
             kept_landed: plan.to_remove.len(),
             unreviewed: plan.reviews.len(),
+            kept_worktrees: plan
+                .to_remove
+                .iter()
+                .chain(plan.reviews.iter().map(|review| &review.candidate))
+                .map(|candidate| candidate.identity.path.clone())
+                .collect(),
             ..Self::default()
         }
+    }
+
+    /// Takes a worktree the run removed or failed on off the kept list.
+    pub fn no_longer_kept(&mut self, worktree: &Path) {
+        self.kept_worktrees.retain(|kept| kept != worktree);
     }
 
     /// The Kept line's clauses, each a unit it may wrap between; empty when nothing was kept.
