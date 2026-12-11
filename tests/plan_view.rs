@@ -20,6 +20,7 @@ const CTRL_C: &str = "\x03";
 const DOWN: &str = "\x1b[B";
 const RIGHT: &str = "\x1b[C";
 const LEFT: &str = "\x1b[D";
+const ALTERNATE_SCREEN: &str = "\x1b[?1049h";
 
 /// A merged worktree, a worktree to review and a Codex temporary checkout: three questions.
 struct Plan {
@@ -784,6 +785,73 @@ fn the_summary_lists_the_plans_failed_steps_before_the_removals() {
         ],
         "{printed}"
     );
+}
+
+/// The rows removal leaves after the plan view, below the planning rows, each size written as
+/// `<size>`.
+fn removal_rows(ended: &Ended) -> String {
+    let before_the_view = ended
+        .output
+        .split(ALTERNATE_SCREEN)
+        .next()
+        .unwrap_or_default();
+    let planning_rows = before_the_view.matches("\r\n").count();
+    let rows: Vec<String> = ended
+        .screen
+        .lines()
+        .into_iter()
+        .skip(planning_rows)
+        .take_while(|line| line.starts_with(['✓', '◎', '✗', '+', '-', 'x']))
+        .collect();
+    normalized(&(rows.join("\n") + "\n"))
+}
+
+#[test]
+fn removal_leaves_a_finished_row_and_a_failed_row_after_the_plan_view() {
+    for (snapshot, locale) in [
+        ("removal-rows.txt", UTF8),
+        ("removal-rows.ascii.txt", ASCII),
+    ] {
+        let fixture = Fixture::new();
+        let (_, repo) = fixture.cloned_repo("app", "main");
+        let landed = fixture.idle_worktree(&repo, "landed");
+        let path = fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+        let tmp = path
+            .parent()
+            .and_then(Path::parent)
+            .expect("the .tmp folder")
+            .to_owned();
+        let mode = |mode| {
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        mode(0o555);
+        let plan = Plan {
+            fixture,
+            landed,
+            review: PathBuf::new(),
+            path,
+        };
+        let mut session = plan.open(&[locale]);
+        for key in ["y", ENTER, "y"] {
+            session.press(key);
+        }
+
+        let ended = ending_with(session, ENTER);
+        mode(0o755);
+
+        assert_eq!(ended.status.code(), Some(1), "{:?}", ended.output);
+        assert!(!plan.landed.exists());
+        assert_snapshot(snapshot, &removal_rows(&ended));
+        assert!(
+            !ended
+                .screen
+                .lines()
+                .iter()
+                .any(|line| line.contains("removed  app")),
+            "{}",
+            ended.screen.lines().join("\n")
+        );
+    }
 }
 
 #[test]

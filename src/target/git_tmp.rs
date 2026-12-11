@@ -200,6 +200,7 @@ impl Target for GitTmp<'_> {
                 .iter()
                 .map(|file| (&*file.path, file.size))
                 .collect(),
+            noun: &self.noun,
             activity: REMOVING,
             items: self.items(),
             home: self.home,

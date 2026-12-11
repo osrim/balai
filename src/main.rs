@@ -653,6 +653,10 @@ impl Applying for Terminal<'_> {
         self.screen.stdout_is_terminal()
     }
 
+    fn leaves_rows(&self) -> bool {
+        self.screen.leaves_rows(self.env)
+    }
+
     fn start_progress(&mut self, phase: Phase) {
         self.screen.start_progress(self.env, phase);
     }

@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use crate::display::{self, plural};
 use crate::plan::{Failed, FailedSection, Failure, Step};
-use crate::progress::Phase;
+use crate::progress::{End, Phase};
 use crate::prompt::{Applying, Prompt};
 use crate::run_record::{Held, LeftBehind, Reason};
 use crate::safety::{self, Tmp};
@@ -52,6 +52,7 @@ pub struct Removal {
 /// What one run of the removals works through.
 pub struct Batch<'a> {
     pub entries: Vec<(&'a Path, Size)>,
+    pub noun: &'a Noun,
     /// How the live line names each entry while it goes.
     pub activity: &'static str,
     pub items: Vec<String>,
@@ -114,6 +115,18 @@ impl Removal {
                 }),
             }
             applying.progress().finished(index);
+        }
+        applying.progress().end(self.row(batch.noun));
+    }
+
+    fn row(&self, noun: &Noun) -> End {
+        let removed = (self.removed > 0)
+            .then(|| format!("Removed {} · {}", noun.count(self.removed), self.freed));
+        match (removed, self.failures.len()) {
+            (Some(removed), 0) => End::Done(removed),
+            (Some(removed), failed) => End::Failed(format!("{removed} · {failed} failed")),
+            (None, 0) => End::Done(format!("Kept {}", noun.count(self.kept))),
+            (None, failed) => End::Failed(format!("Couldn't remove {}", noun.count(failed))),
         }
     }
 

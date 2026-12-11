@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::display::{self, count, plural};
 use crate::plan::{Candidate, Failed, FailedSection, Failure, Plan, Step};
-use crate::progress::Phase;
+use crate::progress::{End, Phase};
 use crate::prompt::{Applying, Prompt};
 use crate::screen::Render;
 use crate::size::Size;
@@ -64,6 +64,7 @@ fn remove_landed(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary:
     }
     let removals = Removals::planned(plan, home);
     let on_terminal = applying.records_to_terminal();
+    let leaves_rows = applying.leaves_rows();
     applying.start_progress(Phase::Removal {
         items: removals.items(),
     });
@@ -81,7 +82,7 @@ fn remove_landed(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary:
         };
         let outcome = worktree_removal::remove(identity, landed, home);
         applying.progress().finished(index);
-        if on_terminal || !matches!(outcome, Outcome::Removed { .. }) {
+        if !leaves_rows && (on_terminal || !matches!(outcome, Outcome::Removed { .. })) {
             applying.report(&removals.ended(index, &outcome, on_terminal));
         }
         summary.record_removal(candidate, outcome);
@@ -373,6 +374,18 @@ impl Summary {
                 format!("{lead}{clause}{end}")
             })
             .collect()
+    }
+
+    /// The row a removal leaves, with the `failed` steps it added.
+    pub fn row(&self, failed: usize) -> End {
+        let removed = self
+            .removed_clauses()
+            .map(|removed| format!("{removed} · {}", self.freed));
+        match (removed, failed) {
+            (Some(removed), 0) => End::Done(removed),
+            (Some(removed), failed) => End::Failed(format!("{removed} · {failed} failed")),
+            (None, failed) => End::Failed(format!("Couldn't remove {}", count(failed, "worktree"))),
+        }
     }
 
     /// What was removed, each kind with the verb of its outcome line; `None` when nothing was.

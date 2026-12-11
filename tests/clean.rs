@@ -132,7 +132,7 @@ fn slow_removal() -> (Worktrees, Pty, Command) {
 }
 
 #[test]
-fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_outcome_line() {
+fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_row() {
     let (worktrees, pty, command) = slow_removal();
     let mut session = open(pty, command);
 
@@ -149,13 +149,14 @@ fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_outcome_line() 
     let live = ended.output.find(REMOVING).expect("the live line");
     let starts = ended.output.find(REMOVE_STARTS).expect("the removal");
     assert!(live < starts, "{:?}", ended.output);
-    let removed = line_starting(&ended, "  ✓ removed  app  landed  ");
+    let removed = line_starting(&ended, "✓ Removed 1 merged worktree · ");
     assert!(removed.ends_with(" kB"), "{screen}");
     assert!(!screen.contains("Removing worktrees"), "{screen}");
+    assert!(!screen.contains("removed  app  landed"), "{screen}");
     assert!(
         ended
             .output
-            .contains("\x1b[32m✓\x1b[0m removed  app  landed"),
+            .contains("\x1b[32m✓\x1b[0m Removed 1 merged worktree · "),
         "{:?}",
         ended.output
     );
@@ -353,14 +354,18 @@ fn y_confirms_the_landed_question_and_prunes_the_stale_record() {
     let below = scrollback(&ended);
     let screen = below.join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
-    assert!(below[0].contains("removed  app  landed  "), "{screen}");
-    assert_eq!(below[1], "Cleanup complete", "{screen}");
-    let freed = below[2]
+    assert_eq!(below[0], "Cleanup complete", "{screen}");
+    let freed = below[1]
         .strip_prefix("Removed 1 merged worktree. Freed ")
         .and_then(|rest| rest.strip_suffix('.'))
         .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
-        below[3..],
+        line_starting(&ended, "✓ Removed 1 merged worktree"),
+        format!("✓ Removed 1 merged worktree · {freed}"),
+        "{screen}"
+    );
+    assert_eq!(
+        below[2..],
         [
             "Deleted 1 branch.",
             "Cleaned up git's records of 1 deleted worktree.",
@@ -1132,17 +1137,17 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
         "{screen}"
     );
     let summary = scrollback(&ended);
-    assert!(
-        summary[0].starts_with("  ✓ removed  app  landed"),
-        "{screen}"
+    assert_eq!(
+        line_starting(&ended, "✓ Pruned"),
+        "✓ Pruned Docker · 1.2 GB"
     );
-    assert_eq!(summary[1], "Cleanup complete", "{screen}");
+    assert_eq!(summary[0], "Cleanup complete", "{screen}");
     assert!(
-        summary[2].starts_with("Removed 1 merged worktree. Freed "),
+        summary[1].starts_with("Removed 1 merged worktree. Freed "),
         "{screen}"
     );
     assert_eq!(
-        summary[3..],
+        summary[2..],
         [
             "Deleted 1 branch.",
             "Kept 1 worktree in Worktrunk's trash.",

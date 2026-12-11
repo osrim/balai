@@ -90,8 +90,7 @@ impl Screen {
 
     /// Draws the live line of `phase` when stderr is a terminal that can move the cursor.
     pub fn start_progress(&mut self, env: &Env, phase: Phase) {
-        let stderr = io::stderr();
-        if !(stderr.is_terminal() && env.can_move_cursor()) {
+        if !draws_progress(env) {
             return;
         }
         let env = env.clone();
@@ -100,12 +99,22 @@ impl Screen {
             env.width(columns.map(|size| size.ws_col))
         };
         self.show_live_line(LiveLine::start(
-            Box::new(stderr),
+            Box::new(io::stderr()),
             self.err.decision,
             width,
             phase,
         ));
     }
+
+    /// Whether the rows on the terminal stand for the per-item lines: on an interactive run
+    /// whose record and live line both reach the terminal.
+    pub fn leaves_rows(&self, env: &Env) -> bool {
+        self.out.is_terminal && draws_progress(env) && self.log.is_none()
+    }
+}
+
+fn draws_progress(env: &Env) -> bool {
+    io::stderr().is_terminal() && env.can_move_cursor()
 }
 
 fn stream<W: IsTerminal>(writer: W, env: &Env) -> Stream<W> {

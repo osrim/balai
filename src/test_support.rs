@@ -79,6 +79,8 @@ pub struct Script {
     pub reported: String,
     /// Whether the record of the run goes to a terminal.
     pub on_terminal: bool,
+    /// Whether each target leaves a row in place of its per-item lines.
+    pub leaves_rows: bool,
     /// Each progress event and each reported text, in order.
     pub events: Recorder,
     /// The terminal columns the conversation wraps at.
@@ -237,6 +239,10 @@ impl Applying for Script {
 
     fn records_to_terminal(&self) -> bool {
         self.on_terminal
+    }
+
+    fn leaves_rows(&self) -> bool {
+        self.leaves_rows
     }
 
     fn start_progress(&mut self, phase: Phase) {

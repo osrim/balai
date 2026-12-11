@@ -1,0 +1,2 @@
+✓ Removed 1 merged worktree · <size>
+✗ Couldn't remove 1 Codex temporary checkout

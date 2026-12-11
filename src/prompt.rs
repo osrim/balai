@@ -35,6 +35,8 @@ pub trait Applying {
     /// Whether the record of the run goes to a terminal, which gets one outcome line per removal
     /// instead of a line before each.
     fn records_to_terminal(&self) -> bool;
+    /// Whether each target ends with a row on the terminal that stands for its per-item lines.
+    fn leaves_rows(&self) -> bool;
     /// Names the work under way on the live line, when there is one.
     fn start_progress(&mut self, phase: Phase);
     /// Where the work under way reports its items.

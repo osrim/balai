@@ -213,11 +213,19 @@ impl Target for Cleanup<'_> {
             Some(self.home),
             self.deadlines.command,
         );
-        self.ran = match command.map(Written::joined) {
-            Ok(output) => Ran::Succeeded(output),
-            Err(error) => Ran::Failed(vec![self.failure(error)]),
+        let row;
+        (self.ran, row) = match command.map(Written::joined) {
+            Ok(output) => (
+                Ran::Succeeded(output),
+                End::Done(format!("Ran {}", self.title)),
+            ),
+            Err(error) => (
+                Ran::Failed(vec![self.failure(error)]),
+                End::Failed(format!("{} · failed", self.title)),
+            ),
         };
         applying.progress().finished(0);
+        applying.progress().end(row);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
@@ -676,9 +684,13 @@ mod tests {
         let target = target(words(&["printf", "%s|\\n", "a b", "$HOME; rm -rf x"]), None);
         let mut cleanup = planned(&target, DEADLINES);
 
-        let (_, applied) = apply(&mut cleanup, vec![Reply::Yes]);
+        let (script, applied) = apply(&mut cleanup, vec![Reply::Yes]);
 
         applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Done("Ran tool-clean")"#)
+        );
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
             "\nRan tool-clean\n  a b|\n  $HOME; rm -rf x|\n"
@@ -709,9 +721,13 @@ mod tests {
         let target = target(sh("echo removing; echo disk full >&2; exit 1"), None);
         let mut cleanup = planned(&target, DEADLINES);
 
-        let (_, applied) = apply(&mut cleanup, vec![Reply::Yes]);
+        let (script, applied) = apply(&mut cleanup, vec![Reply::Yes]);
 
         applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Failed("tool-clean · failed")"#)
+        );
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
             "\nFailed\n  x tool-clean: sh -c 'echo removing; echo disk full >&2; exit 1' exited \

@@ -1,4 +1,4 @@
-  ✓ removed  app  landed  <size>
+✓ Removed 1 merged worktree · <size>
 
 Cleanup complete
 

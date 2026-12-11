@@ -172,6 +172,7 @@ impl Target for WorktrunkTrash<'_> {
                 .iter()
                 .map(|entry| (&*entry.path, entry.size))
                 .collect(),
+            noun: &self.noun,
             activity: REMOVING,
             items: self.items(),
             home: self.home,
