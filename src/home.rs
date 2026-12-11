@@ -1,12 +1,15 @@
+use std::env;
 use std::io::{self, IsTerminal, Write};
 
 use anstyle::Style;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use console::Key;
 
 use crate::cli::CleanArgs;
+use crate::config;
 use crate::keys::{Event, Keys};
 use crate::screen::Screen;
+use crate::setup;
 use crate::style::{self, Glyph};
 use crate::term::{self, Decision};
 use crate::{HOME, SUCCEEDED};
@@ -41,14 +44,21 @@ const ENTRIES: [Entry; 2] = [
     },
 ];
 
-/// Opens the home screen at the top of the normal screen, then runs the entry chosen, or exits
-/// with 0 when the person quits.
+/// Opens setup on a first run, stops on a config balai can't use, and otherwise opens the home
+/// screen at the top of the normal screen, then runs the entry chosen, or exits with 0 when the
+/// person quits.
 pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     crate::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         env,
         &HOME,
     )?;
+    let home = env::home_dir().context("can't find your home folder")?;
+    let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
+    if !config_path.exists() {
+        return setup::run(env, screen);
+    }
+    config::read(&config_path, &home)?;
     let decision = screen.decisions().1;
     let chosen = choose(screen, decision)?;
     let err = screen.err()?;

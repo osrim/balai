@@ -3,9 +3,11 @@
 mod fixture;
 mod pty;
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use fixture::Fixture;
+use fixture::{Fixture, git_dir};
 use pty::{Ended, Pty, assert_snapshot};
 
 const HINT: &str = "Q Quit";
@@ -178,16 +180,53 @@ fn a_number_starts_its_entry_from_a_screen_erased_from_the_top() {
 #[test]
 fn balai_exits_with_the_code_of_the_run_it_started() {
     let fixture = Fixture::new();
-    std::fs::remove_file(fixture.config_path()).expect("remove the config");
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    let logs = git_dir(&worktree).join("logs");
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o000)).expect("lock logs");
 
-    let ended = press_on_home(&fixture, &[], &["1"]);
+    let ended = press_on_home(&fixture, &[], &["2"]);
 
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).expect("unlock logs");
     assert_eq!(ended.status.code(), Some(1), "{}", screen(&ended));
+}
+
+#[test]
+fn a_first_run_opens_setup_in_place_of_the_home_screen() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.config_path()).expect("remove the config");
+    let pty = Pty::open();
+    let command = home_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("Folder to look in");
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert!(
-        screen(&ended).contains("error: balai has no config"),
+        screen(&ended).contains("Nothing saved."),
         "{}",
         screen(&ended)
     );
+    assert!(!ended.output.contains(HINT), "{:?}", ended.output);
+}
+
+#[test]
+fn a_config_balai_cannot_parse_stops_bare_balai_before_the_home_screen() {
+    let fixture = Fixture::new();
+    fixture.write_config("scan_folders = [");
+    let pty = Pty::open();
+    let command = home_on(&fixture, &pty);
+    let ended = pty.spawn(command).finish();
+
+    assert_eq!(ended.status.code(), Some(1), "{}", screen(&ended));
+    assert!(
+        screen(&ended).contains("error: invalid config"),
+        "{}",
+        screen(&ended)
+    );
+    assert!(!ended.output.contains(HINT), "{:?}", ended.output);
 }
 
 #[test]
