@@ -34,6 +34,7 @@ mod size;
 mod style;
 mod target;
 mod term;
+mod weekly_check;
 mod worktree_removal;
 mod worktrees;
 
@@ -130,7 +131,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         run_record::Run::Interactive
     };
     let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
-    let config = match config::read(&config_path, &home) {
+    let mut config = match config::read(&config_path, &home) {
         Ok(config) => config,
         Err(error) => {
             if lock.is_some() {
@@ -140,6 +141,20 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             return Err(error);
         }
     };
+    if !args.dry_run && !args.unattended {
+        require_terminal(
+            io::stdin().is_terminal() && io::stderr().is_terminal(),
+            env,
+            &CLEAN,
+        )?;
+        if args.repos.is_empty() && weekly_check::is_due(&home, SystemTime::now()) {
+            let mut terminal = Terminal { screen, env };
+            match weekly_check::run(&mut terminal, &mut config, &config_path, &home) {
+                Err(error) if error.is::<Interrupted>() => return Ok(STOPPED_BY_CTRL_C),
+                checked => checked?,
+            }
+        }
+    }
     let stdout_columns = io::stdout()
         .is_terminal()
         .then(|| termios::tcgetwinsize(io::stdout()).ok())
@@ -183,13 +198,6 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             width: view.width,
         })?;
         return Ok(exit_code(!run.has_failed_steps()));
-    }
-    if !args.unattended {
-        require_terminal(
-            io::stdin().is_terminal() && io::stderr().is_terminal(),
-            env,
-            &CLEAN,
-        )?;
     }
     let mut run = match planner.plan(env, screen) {
         Ok(run) => run,

@@ -13,6 +13,8 @@ pub const FETCHING: &str = "Fetching latest changes";
 pub const LOOKING_UP: &str = "Checking pull requests on GitHub";
 pub const MEASURING: &str = "Measuring sizes";
 pub const REMOVING: &str = "Removing worktrees";
+pub const READING_TOOLS: &str = "Reading tool configs";
+pub const SCANNING_HOME: &str = "Scanning home folder";
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const TICK: Duration = Duration::from_millis(100);
@@ -47,6 +49,10 @@ pub enum Phase {
     /// Removing the landed worktrees one at a time: counts the removals started, so the line
     /// names each removal before it starts, without waiting for the ticker.
     Removal { items: Vec<String> },
+    /// Reading the known tools' configs one at a time, counted like a removal.
+    ToolConfigs { tools: Vec<String> },
+    /// Scanning one folder under the home folder, written as a `~/` path: no count.
+    HomeScan { folder: String },
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +86,8 @@ impl State {
                 (activity.to_owned(), items, Some(Count::Finished))
             }
             Phase::Removal { items } => (REMOVING.to_owned(), items, Some(Count::InTurn)),
+            Phase::ToolConfigs { tools } => (READING_TOOLS.to_owned(), tools, Some(Count::InTurn)),
+            Phase::HomeScan { folder } => (SCANNING_HOME.to_owned(), vec![folder], None),
         };
         Self {
             activity,
@@ -505,6 +513,42 @@ mod tests {
         assert_eq!(
             state.line(Instant::now(), SPINNING),
             line("Finding repositories in ~/projects, ~/work", None, None)
+        );
+    }
+
+    #[test]
+    fn reading_tool_configs_counts_the_tool_being_read() {
+        let tools = ["T3 Code", "Orca", "ghq", "gwq", "VS Code", "Kiro"];
+        let phase = Phase::ToolConfigs {
+            tools: tools.iter().map(|&tool| tool.to_owned()).collect(),
+        };
+        let mut state = State::new(phase, Instant::now());
+        for tool in 0..4 {
+            state.start(tool, Instant::now());
+            state.finish(tool, Instant::now());
+        }
+        state.start(4, Instant::now());
+
+        assert_eq!(
+            state.line(Instant::now(), SPINNING),
+            line("Reading tool configs", Some((5, 6)), Some("VS Code"))
+        );
+    }
+
+    #[test]
+    fn scanning_the_home_folder_names_the_folder_and_its_seconds_after_2_quiet_ones() {
+        let started = Instant::now();
+        let phase = Phase::HomeScan {
+            folder: "~/code".to_owned(),
+        };
+        let state = State::new(phase, started);
+
+        assert_eq!(
+            state.line(started + Duration::from_secs(12), SPINNING),
+            Line {
+                elapsed: Some(12),
+                ..line("Scanning home folder", None, Some("~/code"))
+            }
         );
     }
 

@@ -104,6 +104,8 @@ impl Progress for Recorder {
             Phase::Discovery { scan_folders } => format!("discovery {scan_folders:?}"),
             Phase::Counted { activity, items } => format!("{activity} {items:?}"),
             Phase::Removal { items } => format!("{} {items:?}", progress::REMOVING),
+            Phase::ToolConfigs { tools } => format!("{} {tools:?}", progress::READING_TOOLS),
+            Phase::HomeScan { folder } => format!("{} {folder}", progress::SCANNING_HOME),
         });
     }
 

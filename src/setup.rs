@@ -4,29 +4,27 @@ use std::io::{self, IsTerminal};
 use std::iter;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
-use console::measure_text_width;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, ScanFolder};
 use crate::detached;
 use crate::discovery::{self, Change, FailedRead, Suggested};
 use crate::display;
+use crate::progress;
 use crate::prompt::{Interrupted, Left};
 use crate::question::{
     self, Checklist, Leaving, Lettered, List, Mark, THREE_STATES, TWO_STATES, Typed, YesNo,
 };
-use crate::run_log;
 use crate::schedule::{self, Days, Schedule, Time};
 use crate::screen::Screen;
 use crate::style;
 use crate::target;
 use crate::term::Decision;
+use crate::weekly_check;
 use crate::{STOPPED_BY_CTRL_C, SUCCEEDED, Terminal, term};
 
-const WEEKLY_CHECK: &str = "Library/Application Support/balai/weekly-check.toml";
 const FOLDERS_QUESTION: &str = "Where are your repositories?";
 const TARGETS_QUESTION: &str = "What should the automatic run clean?";
 const FETCH_QUESTION: &str = "Fetch first, to catch work merged since your last fetch?";
@@ -36,7 +34,6 @@ const FETCH_EXPLANATION: &str = "Without a fetch, the automatic run only sees me
     away.";
 const SHELL_AGENT_WARNING: &str = "Automatic fetches won't use your shell's SSH agent. To use \
     it, set IdentityAgent in ~/.ssh/config.";
-const HOME_SCAN: &str = "found in home folder";
 const ANOTHER_FOLDER: &str = "Add a folder...";
 const FOLDER_FIELD: &str = "Folder:";
 const SCHEDULE_QUESTION: &str = "Clean automatically?";
@@ -92,7 +89,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
     }
     fs::write(&path, document.to_string()).with_context(|| format!("can't write {shown}"))?;
-    write_weekly_check(&home)?;
+    weekly_check::write_date(&home)?;
     terminal.screen.show(&format!("\nSaved to {shown}\n"))?;
     match (answers.schedule, current_schedule) {
         (Some(schedule), _) => schedule::turn_on(&home, schedule)?,
@@ -106,20 +103,6 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     };
     terminal.screen.show(&format!("{dry_run}\n"))?;
     Ok(SUCCEEDED)
-}
-
-/// Writes today's date as the last weekly check's, so the next run doesn't ask again about the
-/// folders setup listed.
-// shortcut: the date is UTC, so near midnight it can be a day off the local date.
-fn write_weekly_check(home: &Path) -> Result<()> {
-    let path = home.join(WEEKLY_CHECK);
-    let shown = display::folder(&path, home);
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
-    }
-    let date = run_log::utc_date(SystemTime::now());
-    fs::write(&path, format!("last_check = {date}\n"))
-        .with_context(|| format!("can't write {shown}"))
 }
 
 /// The config's text, empty when there is no config yet.
@@ -478,7 +461,11 @@ fn scan_folder_rows(
     document: &DocumentMut,
     home: &Path,
 ) -> Result<(Vec<Row>, Vec<FailedRead>)> {
-    let sources = discovery::read(home, &discovery::Environment::from_process());
+    let sources = discovery::read(
+        home,
+        &discovery::Environment::from_process(),
+        &progress::Silent,
+    );
     if sources.home_scan_stopped_early {
         terminal.screen.show(&format!(
             "The scan of the home folder stopped after {} s, so it may have missed some \
@@ -541,33 +528,15 @@ fn folder_rows(rows: &[Row], decision: Decision) -> Vec<question::Row> {
             ]
         })
         .collect();
-    let widths: Vec<usize> = (0..4)
-        .map(|column| {
-            columns
-                .iter()
-                .map(|cells| measure_text_width(&cells[column]))
-                .max()
-                .unwrap_or_default()
-        })
-        .collect();
     rows.iter()
-        .zip(columns)
-        .map(|(row, cells)| {
-            let text = cells
-                .iter()
-                .zip(&widths)
-                .filter(|(_, width)| **width > 0)
-                .map(|(cell, width)| {
-                    format!("{cell}{}", " ".repeat(width - measure_text_width(cell)))
-                })
-                .collect::<Vec<_>>()
-                .join("  ");
+        .zip(display::columns(&columns))
+        .map(|(row, text)| {
             let marks: &'static [Mark] = match row.origin {
                 Origin::Configured { raise: Some(_), .. } => &THREE_STATES,
                 _ => &TWO_STATES,
             };
             question::Row {
-                text: text.trim_end().to_owned(),
+                text,
                 mark: row.mark,
                 marks,
                 about: marks.iter().map(|mark| (*mark, row.about(*mark))).collect(),
@@ -578,20 +547,9 @@ fn folder_rows(rows: &[Row], decision: Decision) -> Vec<question::Row> {
 
 impl Row {
     fn change(&self, decision: Decision) -> String {
-        let change = match &self.origin {
-            Origin::Configured {
-                raise: Some(suggested),
-                ..
-            }
-            | Origin::Suggested(suggested) => suggested.change,
-            Origin::Configured { raise: None, .. } | Origin::Typed(_) => return String::new(),
-        };
-        match change {
-            Change::Add(_) => "new".to_owned(),
-            Change::Raise { from, to } => {
-                format!("{from} {} {to} levels deep", decision.glyph(style::ARROW))
-            }
-        }
+        self.suggested()
+            .map(|suggested| suggested.change.label(decision))
+            .unwrap_or_default()
     }
 
     /// The suggestion behind the row, `None` for a folder no source names.
@@ -608,11 +566,7 @@ impl Row {
 
     /// The sources column: the known tools that name the folder, or `found in home folder`.
     fn sources(&self) -> String {
-        match self.suggested() {
-            Some(suggested) if suggested.tools.is_empty() => HOME_SCAN.to_owned(),
-            Some(suggested) => suggested.tools.join(", "),
-            None => String::new(),
-        }
+        self.suggested().map(Suggested::sources).unwrap_or_default()
     }
 
     /// The line about the row while it has `mark`.
@@ -654,7 +608,7 @@ impl Row {
         let sources = self
             .suggested()
             .map(|suggested| match suggested.tools.as_slice() {
-                [] => HOME_SCAN.to_owned(),
+                [] => discovery::HOME_SCAN.to_owned(),
                 tools => {
                     let tools: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
                     format!("used by {}", display::join_and(&tools))
@@ -762,20 +716,7 @@ fn unattended_targets(config: &Config) -> Vec<(&str, bool)> {
 impl Answers {
     /// Sets each key whose answer differs from the config, and leaves every other line as it is.
     fn write_to(&self, document: &mut DocumentMut, config: &Config) {
-        match document.get_mut("scan_folders") {
-            Some(Item::Value(Value::Array(written))) => self.scan_folders.write_to(written),
-            Some(Item::ArrayOfTables(written)) => {
-                self.scan_folders.write_to_tables(written);
-                if written.is_empty() {
-                    document.insert("scan_folders", value(Array::new()));
-                }
-            }
-            _ => {
-                let mut folders = Array::new();
-                self.scan_folders.write_to(&mut folders);
-                document.insert("scan_folders", value(folders));
-            }
-        }
+        self.scan_folders.write_to_document(document);
         let Some(unattended) = &self.unattended else {
             return;
         };
@@ -794,7 +735,44 @@ impl Answers {
     }
 }
 
+/// Writes a Yes to `suggested`: appends the folder, or raises the depth of the scan folder in
+/// `scan_folders` it names, keeping every other line as it is.
+pub fn accept(document: &mut DocumentMut, scan_folders: &[ScanFolder], suggested: &Suggested) {
+    let configured = scan_folders
+        .iter()
+        .zip(written_scan_folders(document))
+        .map(|(scan_folder, written)| match suggested.change {
+            Change::Raise { to, .. } if same_folder(&scan_folder.path, &suggested.path) => {
+                Some(with_depth(written, to))
+            }
+            _ => Some(written),
+        })
+        .collect();
+    let added = match suggested.change {
+        Change::Add(depth) => vec![with_depth(suggested.written.as_str().into(), depth)],
+        Change::Raise { .. } => Vec::new(),
+    };
+    ScanFolderAnswers { configured, added }.write_to_document(document);
+}
+
 impl ScanFolderAnswers {
+    fn write_to_document(&self, document: &mut DocumentMut) {
+        match document.get_mut("scan_folders") {
+            Some(Item::Value(Value::Array(written))) => self.write_to(written),
+            Some(Item::ArrayOfTables(written)) => {
+                self.write_to_tables(written);
+                if written.is_empty() {
+                    document.insert("scan_folders", value(Array::new()));
+                }
+            }
+            _ => {
+                let mut folders = Array::new();
+                self.write_to(&mut folders);
+                document.insert("scan_folders", value(folders));
+            }
+        }
+    }
+
     /// Removes, changes and appends entries of `written`, keeping the comments of the others.
     fn write_to(&self, written: &mut Array) {
         for (at, answer) in self.configured.iter().enumerate().rev() {

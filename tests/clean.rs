@@ -893,9 +893,7 @@ fn a_finished_run_replaces_the_run_record_with_what_it_freed_and_held() {
 fn a_run_record_that_cant_be_written_ends_the_run_with_an_error_and_exits_1() {
     let worktrees = Worktrees::new(false, true);
     let record = worktrees.fixture.run_record();
-    let folder = record.parent().expect("the record's folder");
-    fs::create_dir_all(folder.parent().expect("a folder above")).expect("support folder");
-    fs::write(folder, "a file where the folder goes\n").expect("blocking file");
+    fs::create_dir_all(record.join("blocking")).expect("a folder where the record goes");
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = pty.spawn(command);

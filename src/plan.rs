@@ -140,9 +140,8 @@ impl fmt::Display for Unanswered {
 }
 
 impl Unanswered {
-    /// `infra`, `infra and webapp`, or `infra, webapp and 10 more`.
     fn names(&self) -> String {
-        let names: Vec<_> = self
+        let names: Vec<String> = self
             .repositories
             .iter()
             .map(|repository| {
@@ -150,14 +149,10 @@ impl Unanswered {
                     .file_name()
                     .unwrap_or(repository.as_os_str())
                     .to_string_lossy()
+                    .into_owned()
             })
             .collect();
-        match names.as_slice() {
-            [] => String::new(),
-            [only] => only.to_string(),
-            [first, second] => format!("{first} and {second}"),
-            [first, second, rest @ ..] => format!("{first}, {second} and {} more", rest.len()),
-        }
+        display::two_and_more(&names)
     }
 }
 

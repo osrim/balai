@@ -26,14 +26,16 @@ pub struct Scan {
     pub stopped_early: bool,
 }
 
-/// Finds the folders under `home` that hold repositories, until `deadline`.
+/// Finds the folders under `home` that hold repositories, until `deadline`, telling `visiting`
+/// each folder it reads.
 // shortcut: the deadline is checked between reads, so one read that never answers, such as on a
 // hung network mount, holds the scan past it.
-pub fn scan(home: &Path, deadline: Instant) -> Scan {
+pub fn scan(home: &Path, deadline: Instant, visiting: &mut dyn FnMut(&Path)) -> Scan {
     let mut found = Vec::new();
     let mut folders = VecDeque::from([(home.to_path_buf(), 0)]);
     let mut stopped_early = false;
     while let Some((folder, level)) = folders.pop_front() {
+        visiting(&folder);
         let mut repositories = Vec::new();
         for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
             if Instant::now() >= deadline {
@@ -181,7 +183,11 @@ mod tests {
         }
 
         fn scan(&self) -> Scan {
-            scan(&self.path(""), Instant::now() + Duration::from_secs(10))
+            scan(
+                &self.path(""),
+                Instant::now() + Duration::from_secs(10),
+                &mut |_| {},
+            )
         }
 
         fn found(&self, folders: &[(&str, usize)]) -> Vec<(PathBuf, usize)> {
@@ -365,7 +371,7 @@ mod tests {
         let home = Home::new();
         home.repo("code/app");
 
-        let scan = scan(&home.path(""), Instant::now());
+        let scan = scan(&home.path(""), Instant::now(), &mut |_| {});
 
         assert_eq!(scan.found, []);
         assert!(scan.stopped_early);
@@ -376,7 +382,7 @@ mod tests {
         let home = Home::new();
         fs::write(home.path("notes.txt"), "notes").unwrap();
 
-        let scan = scan(&home.path(""), Instant::now());
+        let scan = scan(&home.path(""), Instant::now(), &mut |_| {});
 
         assert!(scan.stopped_early);
     }

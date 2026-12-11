@@ -32,6 +32,42 @@ pub fn join_and(items: &[String]) -> String {
     }
 }
 
+/// Each row's cells in aligned columns, two spaces apart, leaving out columns with no text.
+pub fn columns<const N: usize>(rows: &[[String; N]]) -> Vec<String> {
+    let widths: Vec<usize> = (0..N)
+        .map(|column| {
+            rows.iter()
+                .map(|cells| measure_text_width(&cells[column]))
+                .max()
+                .unwrap_or_default()
+        })
+        .collect();
+    rows.iter()
+        .map(|cells| {
+            let text = cells
+                .iter()
+                .zip(&widths)
+                .filter(|(_, width)| **width > 0)
+                .map(|(cell, width)| {
+                    format!("{cell}{}", " ".repeat(width - measure_text_width(cell)))
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
+            text.trim_end().to_owned()
+        })
+        .collect()
+}
+
+/// `infra`, `infra and webapp`, or `infra, webapp and 10 more`.
+pub fn two_and_more(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, rest @ ..] => format!("{first}, {second} and {} more", rest.len()),
+    }
+}
+
 /// `items` as the units of a list, each followed by a comma but the last.
 pub fn comma_separated(items: &[String]) -> Vec<String> {
     let last = items.len().saturating_sub(1);
