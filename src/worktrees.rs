@@ -6,6 +6,7 @@ use std::mem;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
@@ -320,6 +321,7 @@ fn check_idle(
             items.push((item, linked));
         }
     }
+    let failed = AtomicUsize::new(0);
     let mut settled = pool::each(items, |(item, linked)| match linked {
         Linked::Settled(settled) => settled,
         Linked::Unchecked {
@@ -329,19 +331,32 @@ fn check_idle(
         } => {
             progress.started(item);
             let settled = settle_idle(identity, locked, outside, cutoff);
+            if matches!(settled, Settled::Fail(_)) {
+                failed.fetch_add(1, Ordering::Relaxed);
+            }
             progress.finished(item);
             settled
         }
     })
     .into_iter();
     if checked > 0 {
-        let worktrees = display::count(checked, "worktree");
-        progress.end(End::Done(format!("Checked {worktrees}")));
+        progress.end(checking_row(checked, failed.into_inner()));
     }
     repositories
         .into_iter()
         .map(|(path, found, linked)| Repository::new(path, found, settled.by_ref().take(linked)))
         .collect()
+}
+
+fn checking_row(checked: usize, failed: usize) -> End {
+    let worktrees = |n| display::count(n, "worktree");
+    match (checked - failed, failed) {
+        (checked, 0) => End::Done(format!("Checked {}", worktrees(checked))),
+        (0, failed) => End::Failed(format!("Couldn't check {}", worktrees(failed))),
+        (checked, failed) => {
+            End::Failed(format!("Checked {} · {failed} failed", worktrees(checked)))
+        }
+    }
 }
 
 /// A repository's idle worktrees, found before its default branch is fetched.
@@ -1276,6 +1291,24 @@ mod tests {
         assert_eq!(sorted(sizes), ["finished 0", "finished 1"]);
         let total = plan.to_remove[0].size + plan.reviews[0].candidate.size;
         assert_eq!(measured, format!(r#"Done("Measured sizes · {total}")"#));
+    }
+
+    #[test]
+    fn the_checking_row_fails_when_a_worktree_inspection_fails() {
+        let fixture = Fixture::new();
+        fixture.worktree("healthy");
+        let broken = fixture.worktree("broken");
+        fs::write(broken.join(".git"), "gitdir: /nowhere\n").unwrap();
+        let recorder = Recorder::default();
+
+        let plan = fixture.plan_reporting(&recorder);
+
+        assert_eq!(plan.failures.len(), 1, "{plan}");
+        let events = recorder.events();
+        assert!(
+            events.contains(&r#"Failed("Checked 1 worktree · 1 failed")"#.to_owned()),
+            "{events:?}"
+        );
     }
 
     #[test]
