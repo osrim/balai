@@ -3,7 +3,10 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 
 use console::{Key, Term};
-use rustix::event::{FdSetElement, FdSetIter, fd_set_insert, fd_set_num_elements, select};
+use rustix::event::{
+    FdSetElement, FdSetIter, PollFd, PollFlags, Timespec, fd_set_insert, fd_set_num_elements, poll,
+    select,
+};
 use rustix::io::Errno;
 use rustix::termios::{self, OptionalActions, Termios};
 use signal_hook::SigId;
@@ -67,7 +70,11 @@ impl Keys {
                 return Ok(Event::Resized);
             }
             if ready.contains(&terminal) {
-                return Term::stderr().read_key_raw().map(Event::Key);
+                let key = Term::stderr().read_key_raw()?;
+                if let Key::UnknownEscSeq(read) = &key {
+                    finish_control_sequence(read)?;
+                }
+                return Ok(Event::Key(key));
             }
         }
     }
@@ -83,6 +90,30 @@ impl Keys {
             }
         }
     }
+}
+
+/// `console` stops after three bytes of a control sequence, so a modified key such as
+/// Shift+Down (`ESC [ 1 ; 2 B`) would leave `2 B` to read as keys.
+fn finish_control_sequence(read: &[char]) -> io::Result<()> {
+    let is_final = |byte: char| ('@'..='~').contains(&byte);
+    let unfinished =
+        read.len() > 1 && read[0] == '[' && !read.last().copied().is_some_and(is_final);
+    if !unfinished {
+        return Ok(());
+    }
+    let stdin = io::stdin();
+    let mut byte = [0];
+    while byte_ready(&stdin)? {
+        if rustix::io::read(&stdin, &mut byte)? == 0 || is_final(char::from(byte[0])) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn byte_ready(stdin: &io::Stdin) -> io::Result<bool> {
+    let mut stdin = [PollFd::new(stdin, PollFlags::IN)];
+    Ok(poll(&mut stdin, Some(&Timespec::default()))? > 0)
 }
 
 impl Drop for Keys {

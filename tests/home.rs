@@ -61,6 +61,7 @@ const CTRL_C: &str = "\x03";
 const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
 const ENTER: &str = "\r";
+const SHIFT_DOWN: &str = "\x1b[1;2B";
 
 /// Opens the home screen with `vars` set, types each of `keys` once balai waits for it, and
 /// returns how it ended.
@@ -187,6 +188,23 @@ fn balai_exits_with_the_code_of_the_run_it_started() {
         "{}",
         screen(&ended)
     );
+}
+
+#[test]
+fn a_modified_arrow_keeps_the_home_screen_open() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(HINT);
+    session.press(SHIFT_DOWN);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34.txt", &screen(&ended));
 }
 
 #[test]
