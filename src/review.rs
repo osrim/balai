@@ -409,7 +409,13 @@ struct Commit {
 }
 
 fn commits(worktree: &Path, range: &str) -> Result<Vec<Commit>> {
-    let output = git::output(git::at(worktree).args(["log", "--format=%h%x00%s", range, "--"]))?;
+    let output = git::output(git::at(worktree).args([
+        "log",
+        "--no-show-signature",
+        "--format=%h%x00%s",
+        range,
+        "--",
+    ]))?;
     String::from_utf8_lossy(&output)
         .lines()
         .map(|line| {
@@ -681,8 +687,14 @@ impl Render for OpenFailed<'_> {
 }
 
 fn last_commit(worktree: &Path, tip: &str) -> Result<String> {
-    let output =
-        git::output(git::at(worktree).args(["log", "-1", "--format=%cs%x00%s", tip, "--"]))?;
+    let output = git::output(git::at(worktree).args([
+        "log",
+        "--no-show-signature",
+        "-1",
+        "--format=%cs%x00%s",
+        tip,
+        "--",
+    ]))?;
     let output = String::from_utf8_lossy(output.trim_ascii_end());
     let (date, subject) = output
         .split_once('\0')
@@ -1284,6 +1296,49 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             first.trim()
         );
         assert_eq!(script.shown, expected);
+    }
+
+    #[test]
+    fn lists_signed_commits_when_git_shows_signatures() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        let key = fixture.home.join("signing-key");
+        let generated = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap();
+        assert!(generated.success());
+        std::fs::write(worktree.join("signed.txt"), "signed\n").unwrap();
+        git(&worktree, &["add", "."]);
+        git(
+            &worktree,
+            &[
+                "-c",
+                "gpg.format=ssh",
+                "-c",
+                "gpg.ssh.program=ssh-keygen",
+                "-c",
+                &format!("user.signingkey={}", key.display()),
+                "commit",
+                "-q",
+                "-S",
+                "-m",
+                "signed change",
+            ],
+        );
+        git(&worktree, &["config", "log.showSignature", "true"]);
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Keep)]);
+
+        run_script(&fixture, &plan, &mut script);
+
+        assert!(
+            script.shown.contains("Last commit    signed change ("),
+            "{}",
+            script.shown
+        );
+        assert!(script.shown.contains("1 commit\n"), "{}", script.shown);
     }
 
     #[test]
