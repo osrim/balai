@@ -62,6 +62,12 @@ impl RunLog {
         }
     }
 
+    /// The failed step of a log balai couldn't write, so far.
+    pub fn failed_step(&self) -> Option<String> {
+        let error = self.failure.as_ref()?;
+        Some(failed_step(&self.shown, error))
+    }
+
     /// Ends the block with the exit code; the failure when a write failed.
     pub fn finish(mut self, exit_code: u8) -> Result<(), Failed> {
         self.write(&format!("exit code {exit_code}\n"));
@@ -158,6 +164,10 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
     (year, month, day)
 }
 
+fn failed_step(log: &str, error: &io::Error) -> String {
+    format!("can't write the log {log}: {error}")
+}
+
 /// A log balai couldn't write, a failed step of the run.
 #[derive(Debug)]
 pub struct Failed {
@@ -175,8 +185,8 @@ impl Render for Failed {
         writeln!(f, "{heading}Failed{heading:#}")?;
         writeln!(
             f,
-            "  {fail}{mark}{fail:#} can't write the log {}: {}",
-            self.log, self.error
+            "  {fail}{mark}{fail:#} {}",
+            failed_step(&self.log, &self.error)
         )
     }
 }

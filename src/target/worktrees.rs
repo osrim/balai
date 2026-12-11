@@ -10,12 +10,13 @@ use super::{Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
+use crate::landed::PullRequests;
 use crate::plan::{Candidate, Failed, FailedSection, Failure, Listing, Plan, Step};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
 use crate::review;
-use crate::run_record::{Held, LeftBehind};
+use crate::run_record::{Held, LeftBehind, Reason};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::term::Decision;
@@ -28,6 +29,8 @@ pub struct Worktrees<'a> {
     scan_folders: &'a [ScanFolder],
     idle_days: u32,
     fetches: bool,
+    /// Looks up pull requests with gh; without it, judges from local Git state alone.
+    looks_up_pull_requests: bool,
     /// The config file balai read, which a scan folder hint names.
     config_path: &'a Path,
     home: &'a Path,
@@ -48,10 +51,13 @@ impl<'a> Worktrees<'a> {
         discovery: Discovery,
         unattended: bool,
     ) -> Self {
+        let worktrees = &config.targets.worktrees;
+        let runs = !unattended || worktrees.unattended;
         Self {
             scan_folders: &config.scan_folders,
-            idle_days: config.targets.worktrees.idle_days,
-            fetches: !unattended || config.targets.worktrees.unattended_fetch,
+            idle_days: worktrees.idle_days,
+            fetches: runs && (!unattended || worktrees.unattended_fetch),
+            looks_up_pull_requests: runs,
             config_path,
             home,
             discovery,
@@ -83,7 +89,8 @@ impl Target for Worktrees<'_> {
             cutoff,
             self.home,
             self.fetches.then_some(deadline),
-            &mut gh::Cli { deadline },
+            self.looks_up_pull_requests
+                .then_some(&mut gh::Cli { deadline } as &mut dyn PullRequests),
             progress,
         );
     }
@@ -183,17 +190,29 @@ impl Target for Worktrees<'_> {
                 |failure| matches!(&failure.step, Step::Worktree(identity) if *identity == candidate.identity),
             )
         };
-        let not_removed = |candidates: &mut dyn Iterator<Item = &Candidate>| -> Vec<Held> {
+        let not_removed = |candidates: &mut dyn Iterator<Item = &Candidate>, reason| -> Vec<Held> {
             candidates
                 .filter(|candidate| !summary.removed_worktrees.contains(&candidate.identity.path))
                 .filter(|candidate| !failed_worktree(candidate))
-                .map(|candidate| Held::path(self.name(), &candidate.identity.path, candidate.size))
+                .map(|candidate| {
+                    Held::path(
+                        self.name(),
+                        &candidate.identity.path,
+                        candidate.size,
+                        reason,
+                    )
+                })
                 .collect()
         };
         let held = if summary.kept_landed > 0 {
-            not_removed(&mut plan.to_remove.iter())
+            not_removed(&mut plan.to_remove.iter(), Reason::AnsweredNo)
         } else {
             Vec::new()
+        };
+        let kept_review = if self.unattended {
+            Reason::KeptUnattended
+        } else {
+            Reason::AnsweredNo
         };
         LeftBehind {
             failed_steps: failed.steps(),
@@ -202,7 +221,10 @@ impl Target for Worktrees<'_> {
                 .iter()
                 .map(|check| check.cause(home))
                 .collect(),
-            reviews: not_removed(&mut plan.reviews.iter().map(|review| &review.candidate)),
+            reviews: not_removed(
+                &mut plan.reviews.iter().map(|review| &review.candidate),
+                kept_review,
+            ),
             held,
         }
     }

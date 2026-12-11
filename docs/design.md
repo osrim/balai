@@ -521,6 +521,11 @@ inferred and needs a source before it's built.
   each held candidate with its space and why it was held: you answered no, an
   unattended run keeps reviews, or its target doesn't run unattended. After a
   setup error, it holds the error and when it happened instead.
+- An unattended run starts no program, runs no fetch, and looks up no pull
+  requests for a target that doesn't run unattended. Its record holds that
+  target's candidates found without them: a command target without a dry run
+  holds its command. It lacks
+  the candidates of a command target with a dry run and of container runtimes.
 - These runs write no run record: a dry run, a run that finds the lock held, a
   plan view quit with `q` or Ctrl-C, and a run ended by a signal. A quit run
   removed nothing, and its record would clear the home screen's notice.

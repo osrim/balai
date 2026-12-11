@@ -292,6 +292,27 @@ impl Prompt for Unattended {
     }
 }
 
+/// Answers no to each target's question and keeps each review, reading no key.
+pub struct Declining;
+
+impl Prompt for Declining {
+    fn width(&self) -> usize {
+        80
+    }
+
+    fn review(&mut self, _: &str, _: &dyn Render) {}
+
+    fn note(&mut self, _: &dyn Render) {}
+
+    fn confirm(&mut self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn choose(&mut self, _: &str, _: &[Choice]) -> Result<Choice> {
+        Ok(Choice::Keep)
+    }
+}
+
 pub trait Launch {
     /// Runs the tool to its end with stdin closed and its output captured, off the terminal.
     fn launch(&mut self, command: Command) -> Result<(), LaunchError>;

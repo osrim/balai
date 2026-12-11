@@ -57,7 +57,7 @@ use progress::{Phase, Progress};
 use prompt::{Applying, Asked, Interrupted, Left};
 use question::{Field, Pressed};
 use run_log::RunLog;
-use run_record::{Record, SetupError};
+use run_record::{LeftBehind, Record, SetupError};
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
@@ -123,18 +123,18 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         }
         Some(lock)
     };
+    let kind = if args.unattended {
+        run_record::Run::Unattended
+    } else {
+        run_record::Run::Interactive
+    };
     let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     let config = match config::read(&config_path, &home) {
         Ok(config) => config,
         Err(error) => {
             if lock.is_some() {
-                let run = if args.unattended {
-                    run_record::Run::Unattended
-                } else {
-                    run_record::Run::Interactive
-                };
                 // shortcut: a record it can't write is dropped, so the setup error alone shows.
-                let _ = SetupError::new(SystemTime::now(), run, &error).write(&home);
+                let _ = SetupError::new(SystemTime::now(), kind, &error).write(&home);
             }
             return Err(error);
         }
@@ -161,6 +161,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         repos: &args.repos,
         home: &home,
         unattended: args.unattended,
+        dry_run: args.dry_run,
     };
     if args.dry_run {
         let run = match planner.plan(env, screen) {
@@ -223,21 +224,25 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     }
     let freed = target::run_total(run.targets.iter().map(|target| target.freed()));
     screen.print(&FreedTotal(freed))?;
-    if !args.unattended {
-        let left_behind = run.targets.iter().map(|target| target.left_behind());
-        Record::interactive(
-            SystemTime::now(),
-            freed.unwrap_or(Size::ZERO),
-            left_behind.collect(),
+    let mut left_behind = run.left_behind()?;
+    // shortcut: a log write that fails after the record, such as the exit code's, misses it.
+    left_behind.extend(screen.log_failed_step().map(|step| LeftBehind {
+        failed_steps: vec![step],
+        ..LeftBehind::default()
+    }));
+    Record::finished(
+        kind,
+        SystemTime::now(),
+        freed.unwrap_or(Size::ZERO),
+        left_behind,
+    )
+    .write(&home)
+    .with_context(|| {
+        format!(
+            "can't write the run record {}",
+            display::folder(&run_record::path(&home), &home)
         )
-        .write(&home)
-        .with_context(|| {
-            format!(
-                "can't write the run record {}",
-                display::folder(&run_record::path(&home), &home)
-            )
-        })?;
-    }
+    })?;
     Ok(exit_code(!run.has_failed_steps()))
 }
 
@@ -303,6 +308,7 @@ struct Planner<'a> {
     repos: &'a [OsString],
     home: &'a Path,
     unattended: bool,
+    dry_run: bool,
 }
 
 /// The targets one run plans, in the order it asks about them.
@@ -310,6 +316,8 @@ struct Run<'a> {
     targets: Vec<Box<dyn Target + 'a>>,
     /// The targets `--repo` left out.
     left_out: Vec<String>,
+    /// The targets an unattended run plans only for the run record, which holds their candidates.
+    not_unattended: Vec<Box<dyn Target + 'a>>,
 }
 
 impl<'a> Planner<'a> {
@@ -317,6 +325,11 @@ impl<'a> Planner<'a> {
     /// targets set to run unattended.
     fn runs(&self, runs_unattended: bool) -> bool {
         !self.unattended || runs_unattended
+    }
+
+    /// Whether a target the run leaves out is planned for the run record.
+    fn records(&self, runs_unattended: bool) -> bool {
+        !self.runs(runs_unattended) && !self.dry_run
     }
 
     /// Plans every target that runs, with the live line on screen, which the first write after
@@ -333,48 +346,85 @@ impl<'a> Planner<'a> {
         let discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
         let repositories = discovery.repositories.clone();
         let mut planned: Vec<Box<dyn Target + 'a>> = Vec::new();
-        let mut unreported_discovery = if self.runs(targets.worktrees.unattended) {
-            planned.push(Box::new(target::worktrees::Worktrees::new(
+        let mut not_unattended: Vec<Box<dyn Target + 'a>> = Vec::new();
+        let worktrees_target = |discovery| {
+            Box::new(target::worktrees::Worktrees::new(
                 self.config,
                 self.config_path,
                 self.home,
                 discovery,
                 self.unattended,
-            )));
+            ))
+        };
+        let mut unreported_discovery = if self.runs(targets.worktrees.unattended) {
+            planned.push(worktrees_target(discovery));
             Plan::default()
         } else {
+            if self.records(targets.worktrees.unattended) {
+                not_unattended.push(worktrees_target(worktrees::Discovery {
+                    found: Plan::default(),
+                    repositories: repositories.clone(),
+                }));
+            }
             discovery.found
         };
+        let mut discovery_for = |runs: bool| {
+            if runs {
+                mem::take(&mut unreported_discovery)
+            } else {
+                Plan::default()
+            }
+        };
         let worktrunk_trash = &targets.worktrunk_trash;
-        if worktrunk_trash.enabled && self.runs(worktrunk_trash.unattended) {
-            planned.push(Box::new(WorktrunkTrash::new(
+        if worktrunk_trash.enabled {
+            let runs = self.runs(worktrunk_trash.unattended);
+            let trash = Box::new(WorktrunkTrash::new(
                 repositories.clone(),
-                mem::take(&mut unreported_discovery),
+                discovery_for(runs),
                 self.home,
                 self.config_path,
-            )));
-        }
-        let git_tmp = &targets.git_tmp;
-        if git_tmp.enabled && self.runs(git_tmp.unattended) {
-            planned.push(Box::new(GitTmp::new(
-                repositories,
-                unreported_discovery,
-                self.home,
-                self.config_path,
-            )));
-        }
-        for path_target in &targets.paths {
-            if self.runs(path_target.unattended) {
-                planned.push(Box::new(Paths::new(path_target, self.home)));
+            ));
+            if runs {
+                planned.push(trash);
+            } else if self.records(worktrunk_trash.unattended) {
+                not_unattended.push(trash);
             }
         }
+        let git_tmp = &targets.git_tmp;
+        if git_tmp.enabled {
+            let runs = self.runs(git_tmp.unattended);
+            let git_tmp_target = Box::new(GitTmp::new(
+                repositories,
+                discovery_for(runs),
+                self.home,
+                self.config_path,
+            ));
+            if runs {
+                planned.push(git_tmp_target);
+            } else if self.records(git_tmp.unattended) {
+                not_unattended.push(git_tmp_target);
+            }
+        }
+        for path_target in &targets.paths {
+            let paths = Box::new(Paths::new(path_target, self.home));
+            if self.runs(path_target.unattended) {
+                planned.push(paths);
+            } else if self.records(path_target.unattended) {
+                not_unattended.push(paths);
+            }
+        }
+        // shortcut: a command target with a dry run and the container target, when they don't run
+        // unattended, stay unplanned, so the run starts none of their programs, and the record lacks them.
         let deadlines = Deadlines {
             dry_run: detached::deadline(),
             command: COMMAND_DEADLINES * detached::deadline(),
         };
         for command_target in &targets.commands {
+            let cleanup = Box::new(Cleanup::new(command_target, self.home, deadlines));
             if self.runs(command_target.unattended) {
-                planned.push(Box::new(Cleanup::new(command_target, self.home, deadlines)));
+                planned.push(cleanup);
+            } else if self.records(command_target.unattended) && command_target.dry_run.is_none() {
+                not_unattended.push(cleanup);
             }
         }
         let containers = &targets.containers;
@@ -385,12 +435,17 @@ impl<'a> Planner<'a> {
                 deadlines,
             )));
         }
-        let (mut targets, left_out) =
-            target::limit_to_repositories(planned, !self.repos.is_empty());
-        for target in &mut targets {
+        let limited = !self.repos.is_empty();
+        let (mut targets, left_out) = target::limit_to_repositories(planned, limited);
+        let (mut not_unattended, _) = target::limit_to_repositories(not_unattended, limited);
+        for target in targets.iter_mut().chain(&mut not_unattended) {
             target.plan(screen.progress());
         }
-        Ok(Run { targets, left_out })
+        Ok(Run {
+            targets,
+            left_out,
+            not_unattended,
+        })
     }
 }
 
@@ -410,6 +465,20 @@ impl Run<'_> {
 
     fn has_failed_steps(&self) -> bool {
         self.targets.iter().any(|target| target.has_failed_steps())
+    }
+
+    /// What the run record keeps of every target, once the run's targets are applied.
+    fn left_behind(&mut self) -> anyhow::Result<Vec<LeftBehind>> {
+        let mut left_behind: Vec<_> = self
+            .targets
+            .iter()
+            .map(|target| target.left_behind())
+            .collect();
+        for target in &mut self.not_unattended {
+            target.ask(&mut prompt::Declining, &mut prompt::System)?;
+            left_behind.push(target.left_behind().not_unattended());
+        }
+        Ok(left_behind)
     }
 
     /// Erases the live line and asks every question in the plan view, which closes when the

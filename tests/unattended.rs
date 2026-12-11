@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Output;
 
-use fixture::{Fixture, TEN_DAYS, age_worktree, commit, git, run, text};
+use fixture::{Fixture, TEN_DAYS, age_worktree, commit, git, run, text, trash_entry};
 
 /// A clone with one landed idle worktree and one idle worktree a commit ahead of main.
 fn landed_and_review(fixture: &Fixture) -> (PathBuf, PathBuf) {
@@ -158,6 +158,229 @@ fn says_another_run_holds_the_lock_and_exits_0_without_removing() {
         "another balai run is in progress, so this unattended run removes nothing\n"
     );
     assert!(landed.exists(), "{stderr}");
+    assert!(!fixture.run_record().exists(), "{stderr}");
+}
+
+#[test]
+fn a_finished_run_replaces_the_run_record_marked_unattended_with_why_it_held_each_candidate() {
+    let fixture = Fixture::new();
+    let (landed, review) = landed_and_review(&fixture);
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n\
+         [targets.kept-cache]\npaths = [\"~/kept/*\"]\nolder_than = \"1d\"\n",
+        fixture.projects()
+    ));
+    let kept = fixture.home_file("kept/old.log", TEN_DAYS);
+    let path = fixture.run_record();
+    fs::create_dir_all(path.parent().expect("a folder above")).expect("record folder");
+    fs::write(&path, "an earlier record\n").expect("earlier record");
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(!landed.exists() && kept.exists(), "{stdout}");
+    let record = fixture.read_run_record();
+    assert_eq!(record["run"].as_str(), Some("unattended"), "{record}");
+    assert!(record["at"].as_datetime().is_some(), "{record}");
+    assert!(
+        record["freed"]["bytes"]
+            .as_integer()
+            .is_some_and(|bytes| bytes > 0),
+        "{record}"
+    );
+    assert_eq!(record["failed_steps"].as_array(), Some(&vec![]), "{record}");
+    let reviews = record["reviews"].as_array().expect("reviews");
+    assert_eq!(reviews.len(), 1, "{record}");
+    assert_eq!(
+        reviews[0]["candidate"].as_str(),
+        review.to_str(),
+        "{record}"
+    );
+    assert_eq!(
+        reviews[0]["reason"].as_str(),
+        Some("kept-unattended"),
+        "{record}"
+    );
+    let held = record["held"].as_array().expect("held candidates");
+    assert_eq!(held.len(), 1, "{record}");
+    assert_eq!(held[0]["target"].as_str(), Some("kept-cache"), "{record}");
+    assert_eq!(held[0]["candidate"].as_str(), kept.to_str(), "{record}");
+    assert_eq!(
+        held[0]["reason"].as_str(),
+        Some("not-unattended"),
+        "{record}"
+    );
+}
+
+#[test]
+fn holds_the_worktrees_when_they_dont_run_unattended() {
+    let fixture = Fixture::new();
+    let (landed, review) = landed_and_review(&fixture);
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[targets.worktrees]\nunattended = false\n",
+        fixture.projects()
+    ));
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(landed.exists() && review.exists(), "{stdout}");
+    let record = fixture.read_run_record();
+    let reason = |held: &toml::Value| {
+        (
+            held["candidate"].as_str().map(str::to_owned),
+            held["reason"].as_str().map(str::to_owned),
+        )
+    };
+    let not_unattended = |path: &PathBuf| {
+        (
+            path.to_str().map(str::to_owned),
+            Some("not-unattended".to_owned()),
+        )
+    };
+    let reviews: Vec<_> = record["reviews"]
+        .as_array()
+        .expect("reviews")
+        .iter()
+        .map(reason)
+        .collect();
+    let held: Vec<_> = record["held"]
+        .as_array()
+        .expect("held")
+        .iter()
+        .map(reason)
+        .collect();
+    assert_eq!(reviews, [not_unattended(&review)], "{record}");
+    assert_eq!(held, [not_unattended(&landed)], "{record}");
+}
+
+#[test]
+fn holds_the_worktrees_without_fetching_when_they_dont_run_unattended() {
+    let fixture = Fixture::new();
+    let (landed, _) = landed_and_review(&fixture);
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n\
+         [targets.worktrees]\nunattended = false\nunattended_fetch = true\n",
+        fixture.projects()
+    ));
+    let log = fixture.log_git_calls();
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(landed.exists(), "{stdout}");
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert!(!calls.lines().any(|call| call.contains("fetch")), "{calls}");
+}
+
+#[test]
+fn holds_the_worktrees_without_running_gh_when_they_dont_run_unattended() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let review = fixture.worktree(&repo, "work");
+    commit(&review, "work.txt");
+    age_worktree(&review);
+    fixture.gh(true, &[]);
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[targets.worktrees]\nunattended = false\n",
+        fixture.projects()
+    ));
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(!fixture.gh_log().exists(), "{stdout}");
+    let record = fixture.read_run_record();
+    let reviews = record["reviews"].as_array().expect("reviews");
+    assert_eq!(reviews.len(), 1, "{record}");
+}
+
+#[test]
+fn holds_a_command_target_without_a_dry_run_and_starts_no_program() {
+    let fixture = Fixture::new();
+    fixture.write_script("tool", "touch \"$HOME/ran\"\n");
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n\
+         [targets.tool-clean]\ncommand = [\"tool\", \"clean\"]\nrequires = \"tool\"\n\n\
+         [targets.probed-clean]\ncommand = [\"tool\"]\nrequires = \"tool\"\ndry_run = [\"tool\"]\n",
+        fixture.projects()
+    ));
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(!fixture.root.join("home/ran").exists(), "{stdout}");
+    let record = fixture.read_run_record();
+    let held = record["held"].as_array().expect("held candidates");
+    assert_eq!(held.len(), 1, "{record}");
+    assert_eq!(held[0]["target"].as_str(), Some("tool-clean"), "{record}");
+    assert_eq!(
+        held[0]["candidate"].as_str(),
+        Some("tool clean"),
+        "{record}"
+    );
+    assert_eq!(
+        held[0]["reason"].as_str(),
+        Some("not-unattended"),
+        "{record}"
+    );
+}
+
+#[test]
+fn records_a_failed_step_as_an_interactive_run_does() {
+    let fixture = Fixture::new();
+    let app = fixture.repo("app");
+    let trash = trash_entry(&app, "gone-1733000000", TEN_DAYS);
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(trash.exists(), "{stdout}");
+    let record = fixture.read_run_record();
+    let failed_steps = record["failed_steps"].as_array().expect("failed steps");
+    assert_eq!(failed_steps.len(), 1, "{record}");
+    assert!(
+        failed_steps[0]
+            .as_str()
+            .is_some_and(|step| step.contains("refused to remove a path outside your home folder")),
+        "{record}"
+    );
 }
 
 #[test]
@@ -314,6 +537,14 @@ fn a_log_it_cant_write_is_a_failed_step_and_the_run_continues() {
              File exists (os error 17)\n"
         ),
         "{stderr}"
+    );
+    let record = fixture.read_run_record();
+    assert_eq!(
+        record["failed_steps"].as_array(),
+        Some(&vec![toml::Value::from(
+            "can't write the log ~/Library/Logs/balai/balai.log: File exists (os error 17)"
+        )]),
+        "{record}"
     );
 }
 
