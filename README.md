@@ -142,8 +142,10 @@ After you update balai, save the zsh or fish script again.
 Before the first run, run `balai setup`. It suggests scan folders from the
 folders where known developer tools keep repositories and worktrees, such as
 Conductor's `~/conductor/workspaces`, and from the repositories under your home
-folder. A suggestion starts unchecked, and a scan folder too shallow for a
-tool's folder starts on the deeper depth. Then setup asks whether to turn on the
+folder. Where a tool's settings name its folder, such as T3 Code's worktrees
+folder, setup suggests that one, and lists a settings file it can't read below
+the suggestions. A suggestion starts unchecked, and a scan folder too shallow
+for a tool's folder starts on the deeper depth. Then setup asks whether to turn on the
 [schedule](#schedule). While the schedule is on, it also asks which targets
 run unattended and whether unattended runs fetch. It writes the
 [config](#config), and the LaunchAgent when the schedule is on.

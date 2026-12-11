@@ -11,7 +11,7 @@ use console::measure_text_width;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
 use crate::config::{self, Config};
-use crate::discovery::{self, Change, Suggested};
+use crate::discovery::{self, Change, FailedRead, Suggested};
 use crate::display;
 use crate::prompt::{Interrupted, Left, Prompt};
 use crate::question::{
@@ -214,8 +214,8 @@ fn ask(
     home: &Path,
     current_schedule: Option<Schedule>,
 ) -> Result<Answers> {
-    let rows = scan_folder_rows(terminal, config, document, home)?;
-    let scan_folders = ask_scan_folders(terminal, rows, home)?;
+    let (rows, failed_reads) = scan_folder_rows(terminal, config, document, home)?;
+    let scan_folders = ask_scan_folders(terminal, rows, &failed_reads, home)?;
     let schedule = ask_schedule(terminal, current_schedule)?;
     let unattended = match schedule {
         Some(_) => Some(Unattended {
@@ -287,9 +287,17 @@ fn ask_time(terminal: &mut Terminal) -> Result<Option<Time>> {
 fn ask_scan_folders(
     terminal: &mut Terminal,
     mut rows: Vec<Row>,
+    failed_reads: &[FailedRead],
     home: &Path,
 ) -> Result<ScanFolderAnswers> {
+    let notes: Vec<String> = failed_reads.iter().flat_map(FailedRead::lines).collect();
     let decision = terminal.screen.decisions().1;
+    if rows.is_empty() {
+        let muted = decision.style(style::MUTED);
+        for note in &notes {
+            terminal.screen.show(&format!("{muted}{note}{muted:#}\n"))?;
+        }
+    }
     loop {
         if rows.is_empty() {
             match ask_folder(terminal, home)? {
@@ -298,7 +306,9 @@ fn ask_scan_folders(
                 Folder::Closed => return Err(Left.into()),
             }
         }
-        let checklist = Checklist::of(folder_rows(&rows, decision)).with_action(ANOTHER_FOLDER);
+        let checklist = Checklist::of(folder_rows(&rows, decision))
+            .with_notes(notes.clone())
+            .with_action(ANOTHER_FOLDER);
         let checked = terminal.ask(FOLDERS_QUESTION, Leaving(checklist))?;
         for (row, mark) in rows.iter_mut().zip(checked.marks) {
             row.mark = mark;
@@ -458,14 +468,15 @@ fn is_launchds(socket: &Path) -> bool {
         && parts.next().is_none()
 }
 
-/// The scan folders in the config, checked, then the folders discovery suggests, unchecked.
+/// The scan folders in the config, checked, then the folders discovery suggests, unchecked, and
+/// the tool configs discovery couldn't read.
 fn scan_folder_rows(
     terminal: &mut Terminal,
     config: &Config,
     document: &DocumentMut,
     home: &Path,
-) -> Result<Vec<Row>> {
-    let sources = discovery::read(home);
+) -> Result<(Vec<Row>, Vec<FailedRead>)> {
+    let sources = discovery::read(home, &discovery::Environment::from_process());
     if sources.home_scan_stopped_early {
         terminal.screen.show(&format!(
             "The scan of the home folder stopped after {} s, so it may have missed some \
@@ -510,7 +521,7 @@ fn scan_folder_rows(
         origin: Origin::Suggested(suggested),
         mark: Mark::Unchecked,
     }));
-    Ok(rows)
+    Ok((rows, sources.failed_reads))
 }
 
 /// The checklist rows, in columns: the folder, the change, the sources and the repositories.

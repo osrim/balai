@@ -975,3 +975,73 @@ fn space_keeps_a_too_shallow_scan_folders_depth_then_removes_it() {
     );
     assert_eq!(config, "scan_folders = [\n  \"~/code\", # mine\n]\n");
 }
+
+#[test]
+fn a_tool_config_setup_cant_read_shows_dimmed_below_the_scan_folder_rows() {
+    let fixture = first_run();
+    let home = fixture.root.join("home");
+    init_repo(&home.join(".t3/worktrees/app/feature"));
+    fs::create_dir_all(home.join(".t3/userdata")).expect("T3 Code's userdata folder");
+    fs::write(
+        home.join(".t3/userdata/settings.json"),
+        "{\"worktreesDirectory\": 3}",
+    )
+    .expect("T3 Code's settings");
+    let pty = Pty::with_size(120, 24);
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    let at = |text: &str| {
+        ended
+            .output
+            .find(text)
+            .unwrap_or_else(|| panic!("{text:?} in {:?}", ended.output))
+    };
+    let lines = [
+        "[ ] ~/.t3/worktrees  add  T3 Code  1 repo",
+        "\x1b[2mtool config unreadable: T3 Code",
+        "\x1b[2m  ~/.t3/userdata/settings.json: worktreesDirectory isn't a path",
+        "\x1b[2m  default used: ~/.t3/worktrees",
+        "+   Type another folder...",
+    ];
+    let positions: Vec<usize> = lines.iter().map(|line| at(line)).collect();
+    assert!(positions.is_sorted(), "{:?}", ended.output);
+}
+
+#[test]
+fn a_tool_config_setup_cant_read_shows_dimmed_above_the_folder_field_with_no_rows() {
+    let fixture = first_run();
+    let home = fixture.root.join("home");
+    fs::create_dir_all(home.join(".t3/userdata")).expect("T3 Code's userdata folder");
+    fs::write(
+        home.join(".t3/userdata/settings.json"),
+        "{\"worktreesDirectory\": 3}",
+    )
+    .expect("T3 Code's settings");
+    let pty = Pty::with_size(120, 24);
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDER_FIELD);
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    let at = |text: &str| {
+        ended
+            .output
+            .find(text)
+            .unwrap_or_else(|| panic!("{text:?} in {:?}", ended.output))
+    };
+    let lines = [
+        "\x1b[2mtool config unreadable: T3 Code",
+        "\x1b[2m  ~/.t3/userdata/settings.json: worktreesDirectory isn't a path",
+        "\x1b[2m  default used: ~/.t3/worktrees",
+        FOLDER_FIELD,
+    ];
+    let positions: Vec<usize> = lines.iter().map(|line| at(line)).collect();
+    assert!(positions.is_sorted(), "{:?}", ended.output);
+}
