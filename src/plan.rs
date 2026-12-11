@@ -587,8 +587,9 @@ pub struct Listing<'a> {
     pub width: usize,
     pub dry_run: bool,
     pub detail: Detail,
-    /// Starts with the title, `Clean worktrees`.
-    pub titled: bool,
+    /// The plan view's body: no title, as its header has one, and the short plan without the
+    /// repositories under each heading.
+    pub plan_view: bool,
 }
 
 /// The note after a dry run's plan, for stderr; empty when `balai clean` would do nothing.
@@ -1078,7 +1079,7 @@ impl Listing<'_> {
     ) -> fmt::Result {
         let title = decision.style(style::TITLE);
         let muted = decision.style(style::MUTED);
-        if self.titled {
+        if !self.plan_view {
             write!(f, "{title}Clean{title:#}")?;
             if self.dry_run {
                 write!(f, "{GAP}{muted}dry run, nothing will be removed{muted:#}")?;
@@ -1129,6 +1130,9 @@ impl Listing<'_> {
             &heading,
             &details.join(" · "),
         )?;
+        if self.detail == Detail::Short && self.plan_view {
+            return Ok(());
+        }
         if self.detail == Detail::Short {
             let muted = decision.style(style::MUTED);
             let identities: Vec<&Identity> = plan
@@ -1650,7 +1654,7 @@ correct access rights\nand the repository exists."
             width: 80,
             dry_run,
             detail,
-            titled: true,
+            plan_view: false,
         };
         Styled::new(&listing, decision).to_string()
     }
@@ -1824,7 +1828,7 @@ correct access rights\nand the repository exists."
                 width,
                 dry_run: true,
                 detail: Detail::Short,
-                titled: true,
+                plan_view: false,
             };
             Styled::new(&listing, STYLED).to_string()
         };
@@ -1861,7 +1865,7 @@ correct access rights\nand the repository exists."
             width: 80,
             dry_run: true,
             detail: Detail::Short,
-            titled: true,
+            plan_view: false,
         };
         let shown = Styled::new(&listing, decision).to_string();
         let (_, checks) = shown
@@ -2526,7 +2530,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             width: 48,
             dry_run: true,
             detail: Detail::Items,
-            titled: true,
+            plan_view: false,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();
@@ -2553,7 +2557,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             width: 48,
             dry_run: true,
             detail: Detail::Items,
-            titled: true,
+            plan_view: false,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();
@@ -2820,7 +2824,7 @@ decide on 1.\n{VERBOSE_HINT}"
             width: 80,
             dry_run: true,
             detail: Detail::Short,
-            titled: true,
+            plan_view: false,
         };
 
         assert_eq!(
@@ -2842,7 +2846,7 @@ all used in the last 1 day.\n"
             width: 80,
             dry_run: true,
             detail: Detail::Short,
-            titled: true,
+            plan_view: false,
         };
         Styled::new(&listing, Decision::PLAIN).to_string()
     }
@@ -2940,7 +2944,7 @@ all used in the last 1 day.\n"
             width: 48,
             dry_run: true,
             detail: Detail::Short,
-            titled: true,
+            plan_view: false,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();

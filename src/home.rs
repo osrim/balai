@@ -74,7 +74,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         match entry.starts {
             Starts::Clean => match crate::clean(&CLEAN, env, screen)? {
                 Cleaned::Quit(_) => {}
-                Cleaned::Summarized(code) => match wait(screen, decision)? {
+                Cleaned::Summarized { code, details } => match wait(screen, decision, details)? {
                     Key::Enter => {}
                     Key::CtrlC => return Ok(STOPPED_BY_CTRL_C),
                     _ => return Ok(code),
@@ -96,19 +96,34 @@ const CLEAN: CleanArgs = CleanArgs {
     repos: Vec::new(),
     unattended: false,
 };
-const WAIT_HINT: &str = "Enter Home  |  Q Quit";
+const WAIT_HINT: &str = "Enter Home  |  V Details  |  Q Quit";
+/// Clears the hint's line and moves to the blank line above it.
+const ERASE_HINT: &str = "\r\x1b[2K\x1b[A";
 
-/// Shows the hint under a Clean's summary and waits for Enter, `q` or Ctrl-C.
-fn wait(screen: &mut Screen, decision: Decision) -> Result<Key> {
+/// Shows the hint under a Clean's summary and waits for Enter, `q` or Ctrl-C; the first `v`
+/// prints `details` above the hint.
+fn wait(screen: &mut Screen, decision: Decision, details: String) -> Result<Key> {
     let mut keys = Keys::open()?;
     let style = decision.style(style::HINT);
-    let err = screen.err()?;
-    write!(err, "\n{style}{WAIT_HINT}{style:#}")?;
-    err.flush()?;
+    let hint = format!("\n{style}{WAIT_HINT}{style:#}");
+    let mut details = Some(details);
+    write!(screen.err()?, "{hint}")?;
+    screen.err()?.flush()?;
     loop {
-        if let Event::Key(key @ (Key::Enter | Key::Char('q') | Key::CtrlC)) = keys.next()? {
-            writeln!(screen.err()?)?;
-            return Ok(key);
+        match keys.next()? {
+            Event::Key(Key::Char('v')) => {
+                if let Some(details) = details.take() {
+                    write!(screen.err()?, "{ERASE_HINT}")?;
+                    screen.print(&details)?;
+                    write!(screen.err()?, "{hint}")?;
+                    screen.err()?.flush()?;
+                }
+            }
+            Event::Key(key @ (Key::Enter | Key::Char('q') | Key::CtrlC)) => {
+                writeln!(screen.err()?)?;
+                return Ok(key);
+            }
+            _ => {}
         }
     }
 }

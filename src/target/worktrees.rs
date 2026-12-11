@@ -105,7 +105,7 @@ impl Target for Worktrees<'_> {
             width: view.width,
             dry_run: view.dry_run,
             detail: view.detail,
-            titled: !view.plan_view,
+            plan_view: view.plan_view,
         })
     }
 
