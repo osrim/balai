@@ -27,6 +27,16 @@ pub struct Record {
 #[serde(rename_all = "kebab-case")]
 pub enum Run {
     Interactive,
+    Unattended,
+}
+
+/// The run record of a run a setup error stopped: the error in place of what the run did.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupError {
+    pub at: Datetime,
+    pub run: Run,
+    pub error: String,
 }
 
 /// A candidate the run left for a person, with why.
@@ -75,9 +85,7 @@ impl Held {
 impl Record {
     pub fn interactive(at: SystemTime, freed: Size, targets: Vec<LeftBehind>) -> Self {
         let mut record = Self {
-            at: run_log::utc_time(at)
-                .parse()
-                .expect("a UTC time is a TOML datetime"),
+            at: toml_time(at),
             run: Run::Interactive,
             failed_steps: Vec::new(),
             skipped_checks: Vec::new(),
@@ -94,17 +102,41 @@ impl Record {
         record
     }
 
-    /// Replaces the last record through a temporary file, so a reader never sees half of one.
     pub fn write(&self, home: &Path) -> io::Result<()> {
-        let path = path(home);
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let text = toml::to_string(self).map_err(io::Error::other)?;
-        let written = path.with_extension("toml.tmp");
-        fs::write(&written, text)?;
-        fs::rename(&written, &path)
+        replace(home, self)
     }
+}
+
+impl SetupError {
+    pub fn new(at: SystemTime, run: Run, error: &anyhow::Error) -> Self {
+        Self {
+            at: toml_time(at),
+            run,
+            error: error.to_string(),
+        }
+    }
+
+    pub fn write(&self, home: &Path) -> io::Result<()> {
+        replace(home, self)
+    }
+}
+
+fn toml_time(at: SystemTime) -> Datetime {
+    run_log::utc_time(at)
+        .parse()
+        .expect("a UTC time is a TOML datetime")
+}
+
+/// Replaces the last record through a temporary file, so a reader never sees half of one.
+fn replace(home: &Path, record: &impl Serialize) -> io::Result<()> {
+    let path = path(home);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let text = toml::to_string(record).map_err(io::Error::other)?;
+    let written = path.with_extension("toml.tmp");
+    fs::write(&written, text)?;
+    fs::rename(&written, &path)
 }
 
 pub fn path(home: &Path) -> PathBuf {

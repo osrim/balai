@@ -57,7 +57,7 @@ use progress::{Phase, Progress};
 use prompt::{Applying, Asked, Interrupted, Left};
 use question::{Field, Pressed};
 use run_log::RunLog;
-use run_record::Record;
+use run_record::{Record, SetupError};
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
 use screen::{Render, Screen};
@@ -103,7 +103,7 @@ fn print_completion(shell: cli::Shell) -> anyhow::Result<u8> {
 fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<u8> {
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
-    let _lock = if args.dry_run {
+    let lock = if args.dry_run {
         None
     } else {
         let Some(lock) = lock::acquire(&home)? else {
@@ -124,7 +124,21 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         Some(lock)
     };
     let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
-    let config = config::read(&config_path, &home)?;
+    let config = match config::read(&config_path, &home) {
+        Ok(config) => config,
+        Err(error) => {
+            if lock.is_some() {
+                let run = if args.unattended {
+                    run_record::Run::Unattended
+                } else {
+                    run_record::Run::Interactive
+                };
+                // shortcut: a record it can't write is dropped, so the setup error alone shows.
+                let _ = SetupError::new(SystemTime::now(), run, &error).write(&home);
+            }
+            return Err(error);
+        }
+    };
     let stdout_columns = io::stdout()
         .is_terminal()
         .then(|| termios::tcgetwinsize(io::stdout()).ok())

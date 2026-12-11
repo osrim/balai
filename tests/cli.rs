@@ -1,7 +1,7 @@
 mod pty;
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
@@ -54,6 +54,20 @@ impl Env {
 
     fn balai(&self, args: &[&str]) -> Output {
         self.command().args(args).output().expect("balai runs")
+    }
+
+    fn run_record(&self) -> PathBuf {
+        self.home()
+            .join("Library/Application Support/balai/last-run.toml")
+    }
+
+    /// Holds the run lock as another run would, until the file drops.
+    fn hold_lock(&self) -> File {
+        let lock_dir = self.home().join("Library/Caches/balai");
+        fs::create_dir_all(&lock_dir).expect("lock folder");
+        let lock = File::create(lock_dir.join("run.lock")).expect("lock file");
+        lock.try_lock().expect("hold the lock");
+        lock
     }
 }
 
@@ -379,10 +393,7 @@ fn help_and_version_need_no_terminal() {
 #[test]
 fn a_held_lock_stops_clean_with_a_red_error_and_a_faint_hint() {
     let env = Env::with_config(r#"scan_folders = ["~/projects"]"#);
-    let lock_dir = env.home().join("Library/Caches/balai");
-    fs::create_dir_all(&lock_dir).expect("lock folder");
-    let lock = File::create(lock_dir.join("run.lock")).expect("lock file");
-    lock.try_lock().expect("hold the lock");
+    let _lock = env.hold_lock();
 
     let (code, lines) = clean_on_a_terminal(&env, |_| {});
 
@@ -394,11 +405,86 @@ fn a_held_lock_stops_clean_with_a_red_error_and_a_faint_hint() {
             "\x1b[2mhint:\x1b[0m wait for it to finish, then run balai clean again",
         ]
     );
-    assert!(
-        !env.home()
-            .join("Library/Application Support/balai/last-run.toml")
-            .exists()
+    assert!(!env.run_record().exists());
+}
+
+const NO_SCAN_FOLDERS: &str = "[targets.worktrees]\nidle_days = 3\n";
+
+#[test]
+fn a_setup_error_replaces_the_run_record_with_the_error_and_when_it_happened() {
+    let env = Env::with_config(NO_SCAN_FOLDERS);
+    fs::create_dir_all(env.run_record().parent().expect("a folder")).expect("record folder");
+    fs::write(env.run_record(), "an earlier record\n").expect("an earlier record");
+
+    let output = env.balai(&["clean"]);
+
+    let lines = error_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert_eq!(
+        lines,
+        [
+            "error: the config at ~/.config/balai/config.toml has no scan_folders key",
+            "hint: list the folders that hold your projects: scan_folders = [\"~/projects\"]",
+        ]
     );
+    let text = fs::read_to_string(env.run_record()).expect("a run record");
+    let record: toml::Table = toml::from_str(&text).expect("a TOML run record");
+    assert_eq!(
+        record.keys().collect::<Vec<_>>(),
+        ["at", "error", "run"],
+        "{text}"
+    );
+    assert!(record["at"].is_datetime(), "{text}");
+    assert_eq!(record["run"].as_str(), Some("interactive"), "{text}");
+    assert_eq!(
+        record["error"].as_str(),
+        Some("the config at ~/.config/balai/config.toml has no scan_folders key"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_unattended_run_stopped_by_a_setup_error_is_recorded_as_unattended() {
+    let env = Env::new();
+
+    let output = env.balai(&["clean", "--unattended"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let text = fs::read_to_string(env.run_record()).expect("a run record");
+    let record: toml::Table = toml::from_str(&text).expect("a TOML run record");
+    assert_eq!(record["run"].as_str(), Some("unattended"), "{text}");
+    assert_eq!(
+        record["error"].as_str(),
+        Some("balai has no config at ~/.config/balai/config.toml"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_run_that_finds_the_lock_held_writes_no_run_record_whatever_the_config_holds() {
+    let env = Env::with_config(NO_SCAN_FOLDERS);
+    let _lock = env.hold_lock();
+
+    for args in [&["clean"][..], &["clean", "--unattended"]] {
+        let output = env.balai(args);
+
+        assert!(
+            stderr(&output).contains("another balai run is in progress"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert!(!env.run_record().exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_dry_run_stopped_by_a_setup_error_writes_no_run_record() {
+    let env = Env::with_config(NO_SCAN_FOLDERS);
+
+    let output = env.balai(&["clean", "--dry-run"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(!env.run_record().exists());
 }
 
 #[test]
