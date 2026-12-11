@@ -238,7 +238,11 @@ fn first_question(env: &[(&str, &str)]) -> String {
     ));
     let pty = Pty::with_size(80, 24);
     let mut command = clean_on(&fixture, &pty, &[]);
-    command.envs(env.iter().copied());
+    command
+        .env_remove("LC_ALL")
+        .env_remove("LC_CTYPE")
+        .env("LANG", "en_US.UTF-8")
+        .envs(env.iter().copied());
     let mut session = pty.spawn(command);
     session.wait_for_question("? Set depth 2 for ~/conductor/workspaces?");
     let frame = frame(&session);
