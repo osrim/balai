@@ -72,8 +72,14 @@ pub fn removable_match(path: &Path, home: &Path, tmp: &Tmp) -> Result<Allowed> {
     if !entry.starts_with(&tmp.root) {
         return Ok(Allowed::InsideHome);
     }
-    let holds_a_checkout = any_inside(&entry, &|found, _| found.ends_with(".git"))
-        .with_context(|| format!("can't read {}", entry.display()))?;
+    let inside_a_checkout = entry
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != tmp.root)
+        .any(|folder| fs::symlink_metadata(folder.join(".git")).is_ok());
+    let holds_a_checkout = inside_a_checkout
+        || any_inside(&entry, &|found, _| found.ends_with(".git"))
+            .with_context(|| format!("can't read {}", entry.display()))?;
     if holds_a_checkout {
         bail!("refused to remove a git checkout {OUTSIDE_HOME}");
     }
@@ -283,6 +289,19 @@ mod tests {
         fs::write(entry.join("worktree/.git"), "gitdir: /elsewhere\n").unwrap();
 
         let error = match_refusal(&entry, &dirs, &tmp);
+
+        assert!(error.contains("git checkout"), "{error}");
+    }
+
+    #[test]
+    fn a_match_inside_a_git_checkout_in_tmp_is_refused() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+        let checkout = tmp.root.join("agent/worktree");
+        fs::create_dir_all(checkout.join("results")).unwrap();
+        fs::write(checkout.join(".git"), "gitdir: /elsewhere\n").unwrap();
+
+        let error = match_refusal(&checkout.join("results"), &dirs, &tmp);
 
         assert!(error.contains("git checkout"), "{error}");
     }
