@@ -2,8 +2,8 @@ Clean  <size> to free in 2 cleanups                             question 1 of 3
 ────────────────────────────────────────────────────────────────────────────────
 
 ➤ Remove 1 merged worktree  <size> · and its branch
-  app  landed  <size>
-  ~/worktrees/landed
+  app  merged  <size>
+  ~/worktrees/merged
 
 ? 1 worktree needs your decision  <size>
 ✓ Remove 1 Codex temporary checkout  <size>

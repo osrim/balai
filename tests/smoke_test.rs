@@ -43,7 +43,7 @@ fn a_binary_of_another_version_fails() {
 }
 
 #[test]
-fn a_binary_that_lists_no_landed_worktree_fails() {
+fn a_binary_that_lists_no_merged_worktree_fails() {
     let dir = TempDir::new().expect("temp dir");
     let balai = dir.path().join("balai");
     fs::write(&balai, "#!/bin/sh\necho 'balai 1.2.3'\n").expect("fake balai");
@@ -53,7 +53,7 @@ fn a_binary_that_lists_no_landed_worktree_fails() {
 
     assert!(!output.status.success(), "{output:?}");
     assert!(
-        stderr(&output).contains("didn't list the landed worktree"),
+        stderr(&output).contains("didn't list the merged worktree"),
         "{output:?}"
     );
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks the balai binary $1: it prints version $2, and its dry run lists a landed worktree of a fixture repository.
+# Checks the balai binary $1: it prints version $2, and its dry run lists a merged worktree of a fixture repository.
 set -eu
 
 balai=$1
@@ -21,7 +21,7 @@ export GIT_COMMITTER_NAME=balai GIT_COMMITTER_EMAIL=balai@example.com
 git init -q -b main "$work/upstream"
 git -C "$work/upstream" commit -q --allow-empty -m first
 git clone -q "$work/upstream" "$home/projects/fixture"
-git -C "$home/projects/fixture" worktree add -q -b landed "$home/worktrees/landed"
+git -C "$home/projects/fixture" worktree add -q -b merged "$home/worktrees/merged"
 
 mkdir -p "$home/.config/balai"
 cat > "$home/.config/balai/config.toml" <<'EOF'
@@ -45,7 +45,7 @@ EOF
 
 plan=$(env -u XDG_CONFIG_HOME HOME="$home" "$balai" clean --dry-run --verbose)
 echo "$plan"
-if ! echo "$plan" | grep -qx '  ~/worktrees/landed'; then
-  echo "error: $balai didn't list the landed worktree in its dry run." >&2
+if ! echo "$plan" | grep -qx '  ~/worktrees/merged'; then
+  echo "error: $balai didn't list the merged worktree in its dry run." >&2
   exit 1
 fi

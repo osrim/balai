@@ -15,7 +15,7 @@ use crate::config::ScanFolder;
 use crate::display;
 use crate::git;
 use crate::identity::{self, Identity};
-use crate::landed::{
+use crate::merged::{
     self, Commits, Comparison, DefaultBranch, PullRequestSkip, PullRequests, RepositoryCheck,
     Resolution, Verdict,
 };
@@ -65,7 +65,7 @@ pub fn discover(scan_folders: &[ScanFolder], repos: &[OsString]) -> Result<Disco
 }
 
 /// Plans the worktrees of the repositories discovery found; a worktree untouched since `cutoff`
-/// is idle. Each fetch has `fetch_deadline`; without one, the landed check compares with the
+/// is idle. Each fetch has `fetch_deadline`; without one, the merge check compares with the
 /// last fetched default branch.
 pub fn plan(
     discovery: Discovery,
@@ -125,27 +125,27 @@ fn plan_listings(
     let asks_during_fetch = fetch_deadline.is_some()
         && resolutions().any(Resolution::fetches_from_origin)
         && resolutions().any(Resolution::has_github_origin);
-    let mut landed_rule = landed::Rule::new(pull_requests);
+    let mut merged_rule = merged::Rule::new(pull_requests);
     let fetch_and_compare = || {
         let branches = repositories
             .iter_mut()
             .filter_map(Repository::default_branch_to_fetch);
         match fetch_deadline {
-            Some(deadline) => landed::fetch_default_branches(branches, deadline, progress),
-            None => landed::use_last_fetched(branches),
+            Some(deadline) => merged::fetch_default_branches(branches, deadline, progress),
+            None => merged::use_last_fetched(branches),
         }
         compare_commits(repositories, progress)
     };
     let compared = if asks_during_fetch {
-        landed_rule.ask_availability_during(fetch_and_compare)
+        merged_rule.ask_availability_during(fetch_and_compare)
     } else {
         fetch_and_compare()
     };
-    let checked = check_landing(compared, &mut landed_rule, progress);
+    let checked = check_merged(compared, &mut merged_rule, progress);
     add_to_plan(checked, home, plan);
-    plan.skipped_checks.extend(landed_rule.skipped_checks());
-    plan.unanswered.extend(landed_rule.unanswered());
-    plan.gh_answer = landed_rule.gh_answer();
+    plan.skipped_checks.extend(merged_rule.skipped_checks());
+    plan.unanswered.extend(merged_rule.unanswered());
+    plan.gh_answer = merged_rule.gh_answer();
 }
 
 /// Starts a counted phase on the live line, unless it has nothing to count, and returns the
@@ -281,7 +281,7 @@ enum Linked {
     },
 }
 
-/// Where a linked worktree stands before the landed rule.
+/// Where a linked worktree stands before the merged rule.
 enum Settled {
     Prune(StaleRecord),
     Skip(Skipped),
@@ -393,7 +393,7 @@ impl Repository {
 
     fn resolve_default_branch(&mut self) {
         if !self.idle.is_empty() {
-            self.default_branch = Some(landed::resolve_default_branch(&self.path));
+            self.default_branch = Some(merged::resolve_default_branch(&self.path));
         }
     }
 
@@ -448,9 +448,9 @@ fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Co
 }
 
 /// Looks up pull requests one repository at a time, in order.
-fn check_landing(
+fn check_merged(
     compared: Compared,
-    landed_rule: &mut landed::Rule,
+    merged_rule: &mut merged::Rule,
     progress: &dyn Progress,
 ) -> Vec<(Repository, Option<RepositoryCheck>)> {
     let mut commits = compared.commits.into_iter();
@@ -468,7 +468,7 @@ fn check_landing(
                     progress.started(item);
                 }
                 let worktrees = repository.idle.iter().map(|idle| &idle.identity);
-                let check = landed_rule.check(comparison, worktrees.zip(commits.by_ref()));
+                let check = merged_rule.check(comparison, worktrees.zip(commits.by_ref()));
                 if let Some(item) = item {
                     progress.finished(item);
                 }
@@ -478,14 +478,14 @@ fn check_landing(
         })
         .collect();
     if compared.lookups > 0 {
-        let looked_up = landed_rule.looked_up();
-        match landed_rule.gh_answer() {
+        let looked_up = merged_rule.looked_up();
+        match merged_rule.gh_answer() {
             Some(Err(unavailable)) => progress.end(End::Skipped(format!(
                 "Pull requests on GitHub · skipped, {}",
                 PullRequestSkip::Gh(unavailable).reason()
             ))),
             _ if looked_up > 0 => {
-                progress.end(lookups_row(looked_up, landed_rule.failed_lookups()));
+                progress.end(lookups_row(looked_up, merged_rule.failed_lookups()));
             }
             _ => {}
         }
@@ -576,7 +576,7 @@ enum Judged {
     Fail(Failure),
 }
 
-/// Runs the change check only on a verdict, and the submodule check only on a landed worktree
+/// Runs the change check only on a verdict, and the submodule check only on a merged worktree
 /// that may be removed.
 fn judge(
     Idle {
@@ -1256,7 +1256,7 @@ mod tests {
     fn reports_each_phase_with_its_items_and_each_item_as_it_starts_and_ends() {
         let fixture = Fixture::cloned("main");
         fixture.serve_origin_as_github();
-        fixture.worktree("landed");
+        fixture.worktree("merged");
         let work = fixture.worktree("work");
         commit(&work, "work.txt", "work");
         let recorder = Recorder::default();
@@ -1279,7 +1279,7 @@ mod tests {
         assert_eq!(
             events,
             [
-                r#"Checking worktrees ["app landed", "app work"]"#,
+                r#"Checking worktrees ["app merged", "app work"]"#,
                 r#"Done("Checked 2 worktrees")"#,
                 r#"Fetching latest changes ["app"]"#,
                 "started 0",
@@ -1289,7 +1289,7 @@ mod tests {
                 "started 0",
                 "finished 0",
                 r#"Done("Checked pull requests on GitHub for 1 repository")"#,
-                r#"Measuring sizes ["app landed", "app work"]"#,
+                r#"Measuring sizes ["app merged", "app work"]"#,
             ]
         );
         assert_eq!(sorted(sizes), ["finished 0", "finished 1"]);
@@ -1316,10 +1316,10 @@ mod tests {
     }
 
     #[test]
-    fn leaves_no_lookups_row_when_every_worktree_landed_without_a_lookup() {
+    fn leaves_no_lookups_row_when_every_worktree_is_merged_without_a_lookup() {
         let fixture = Fixture::cloned("main");
         fixture.serve_origin_as_github();
-        fixture.worktree("landed");
+        fixture.worktree("merged");
         let recorder = Recorder::default();
 
         let plan = fixture.plan_reporting(&recorder);
@@ -1456,7 +1456,7 @@ mod tests {
         fn pull_requests(
             &mut self,
             _: &str,
-            lookups: &[landed::Lookup],
+            lookups: &[merged::Lookup],
         ) -> Vec<Result<Vec<gh::PullRequest>>> {
             self.record("lookup");
             lookups.iter().map(|_| Ok(Vec::new())).collect()
@@ -1562,16 +1562,16 @@ mod tests {
             path
         };
         let app = [
-            "a-landed",
+            "a-merged",
             "b-ahead",
-            "c-landed",
+            "c-merged",
             "d-changed",
             "e-broken",
             "f-ahead",
-            "g-landed",
+            "g-merged",
         ]
         .map(|name| worktree_of(&fixture.repo, name));
-        let zeta_worktrees = ["z-landed", "z-ahead", "z-broken", "z-landed-too"]
+        let zeta_worktrees = ["z-merged", "z-ahead", "z-broken", "z-merged-too"]
             .map(|name| worktree_of(&zeta, name));
         for ahead in [&app[1], &app[5], &zeta_worktrees[1]] {
             commit(ahead, "work.txt", "work");
@@ -1626,7 +1626,7 @@ mod tests {
     }
 
     #[test]
-    fn judges_landing_by_the_head_in_the_worktree_list() {
+    fn judges_merged_by_the_head_in_the_worktree_list() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
         commit(&worktree, "work.txt", "work");
@@ -1663,7 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn reviews_a_landed_worktree_whose_submodule_was_deinitialized() {
+    fn reviews_a_merged_worktree_whose_submodule_was_deinitialized() {
         let fixture = Fixture::new();
         fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");

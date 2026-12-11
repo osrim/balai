@@ -10,8 +10,8 @@ Freed <size> in total.
 Cleanup complete
 
 Removed 1 merged worktree. Freed <size>.
-  ~/worktrees/landed
-Deleted 1 branch: app landed
+  ~/worktrees/merged
+Deleted 1 branch: app merged
 
 Freed <size> in total.
 

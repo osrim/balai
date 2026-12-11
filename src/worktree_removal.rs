@@ -18,16 +18,16 @@ use crate::worktrees;
 #[derive(Clone, Copy)]
 pub enum Authorization<'a> {
     /// Never forced; deletes the branch unless the plan keeps it, or it moved or is in use since.
-    Landed { keeps_branch: bool },
+    Merged { keeps_branch: bool },
     /// Keeps the branch; forced only when the person confirmed discarding files or submodules.
     Reviewed { confirmed: &'a Losses },
 }
 
 #[derive(Debug)]
 pub enum Outcome {
-    /// The worktree is gone; a landed removal names the branch it deleted, if any.
+    /// The worktree is gone; a merged removal names the branch it deleted, if any.
     Removed { deleted_branch: Option<String> },
-    /// The worktree is gone, but deleting its landed branch failed, for the reason given.
+    /// The worktree is gone, but deleting its merged branch failed, for the reason given.
     RemovedWithBranchError(anyhow::Error),
     /// Nothing changed on disk, for the reason given.
     Kept(anyhow::Error),
@@ -268,23 +268,23 @@ impl io::Write for HashWriter<'_> {
 }
 
 /// Removes one planned worktree: the `$HOME` check and the recheck against the plan on the
-/// resolved path, then `git worktree remove` on that path, then the branch for a landed one.
+/// resolved path, then `git worktree remove` on that path, then the branch for a merged one.
 pub fn remove(planned: &Identity, authorization: Authorization<'_>, home: &Path) -> Outcome {
     let confirmed = match authorization {
-        Authorization::Landed { .. } => None,
+        Authorization::Merged { .. } => None,
         Authorization::Reviewed { confirmed } => Some(confirmed),
     };
     if let Err(error) = remove_worktree(planned, home, confirmed) {
         return Outcome::Kept(error);
     }
     match authorization {
-        Authorization::Landed {
+        Authorization::Merged {
             keeps_branch: false,
-        } => match delete_landed_branch(planned) {
+        } => match delete_merged_branch(planned) {
             Ok(deleted_branch) => Outcome::Removed { deleted_branch },
             Err(error) => Outcome::RemovedWithBranchError(error),
         },
-        Authorization::Landed { keeps_branch: true } | Authorization::Reviewed { .. } => {
+        Authorization::Merged { keeps_branch: true } | Authorization::Reviewed { .. } => {
             Outcome::Removed {
                 deleted_branch: None,
             }
@@ -338,7 +338,7 @@ impl fmt::Display for ChangedSincePlan {
 impl std::error::Error for ChangedSincePlan {}
 
 /// The name of the branch deleted, or `None` for a detached worktree.
-fn delete_landed_branch(planned: &Identity) -> Result<Option<String>> {
+fn delete_merged_branch(planned: &Identity) -> Result<Option<String>> {
     if let (Some(reference), Some(head)) = (&planned.reference, &planned.head) {
         return delete_branch_at(&planned.repo, reference, head).map(Some);
     }
@@ -413,7 +413,7 @@ mod tests {
         worktree_on_non_utf8_branch,
     };
 
-    const LANDED: Authorization<'static> = Authorization::Landed {
+    const MERGED: Authorization<'static> = Authorization::Merged {
         keeps_branch: false,
     };
 
@@ -474,11 +474,11 @@ mod tests {
     }
 
     #[test]
-    fn landed_removal_deletes_the_worktree_and_its_branch() {
+    fn merged_removal_deletes_the_worktree_and_its_branch() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
 
-        let outcome = remove(&planned(&fixture, &worktree), LANDED, &fixture.home);
+        let outcome = remove(&planned(&fixture, &worktree), MERGED, &fixture.home);
 
         assert_eq!(deleted_branch(outcome).as_deref(), Some("feature"));
         assert!(!worktree.exists());
@@ -486,13 +486,13 @@ mod tests {
     }
 
     #[test]
-    fn landed_removal_is_never_forced() {
+    fn merged_removal_is_never_forced() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
         let identity = planned(&fixture, &worktree);
         fs::write(worktree.join("notes.txt"), "new since the plan\n").unwrap();
 
-        let error = kept(remove(&identity, LANDED, &fixture.home));
+        let error = kept(remove(&identity, MERGED, &fixture.home));
 
         assert!(error.contains("git failed"), "{error}");
         assert!(worktree.join("notes.txt").exists());
@@ -500,13 +500,13 @@ mod tests {
     }
 
     #[test]
-    fn landed_removal_keeps_a_worktree_with_submodules() {
+    fn merged_removal_keeps_a_worktree_with_submodules() {
         let fixture = Fixture::new();
         fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
         init_submodules(&worktree);
 
-        let error = kept(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        let error = kept(remove(&planned(&fixture, &worktree), MERGED, &fixture.home));
 
         assert!(error.contains("submodules"), "{error}");
         assert!(worktree.join(SUBMODULE).join("library.txt").exists());
@@ -514,12 +514,12 @@ mod tests {
     }
 
     #[test]
-    fn landed_removal_keeps_a_branch_the_plan_keeps() {
+    fn merged_removal_keeps_a_branch_the_plan_keeps() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("trunk");
-        let landed = Authorization::Landed { keeps_branch: true };
+        let merged = Authorization::Merged { keeps_branch: true };
 
-        let outcome = remove(&planned(&fixture, &worktree), landed, &fixture.home);
+        let outcome = remove(&planned(&fixture, &worktree), merged, &fixture.home);
 
         assert_eq!(deleted_branch(outcome), None);
         assert!(!worktree.exists());
@@ -534,7 +534,7 @@ mod tests {
 
         let error = kept(remove(
             &planned(&fixture, &worktree),
-            LANDED,
+            MERGED,
             elsewhere.path(),
         ));
 
@@ -550,7 +550,7 @@ mod tests {
         let identity = planned(&fixture, &worktree);
         commit(&worktree, "work.txt", "work");
 
-        let error = kept(remove(&identity, LANDED, &fixture.home));
+        let error = kept(remove(&identity, MERGED, &fixture.home));
 
         assert!(error.contains("new commit"), "{error}");
         assert!(worktree.exists());
@@ -564,20 +564,20 @@ mod tests {
         let identity = planned(&fixture, &worktree);
         git(&worktree, &["switch", "-q", "-c", "other"]);
 
-        let error = kept(remove(&identity, LANDED, &fixture.home));
+        let error = kept(remove(&identity, MERGED, &fixture.home));
 
         assert!(error.contains("switched branch"), "{error}");
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
     }
 
-    /// The error of a landed removal after `change` ran on the planned worktree.
+    /// The error of a merged removal after `change` ran on the planned worktree.
     fn kept_after(change: impl FnOnce(&Path)) -> anyhow::Error {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
         let identity = planned(&fixture, &worktree);
         change(&worktree);
-        match remove(&identity, LANDED, &fixture.home) {
+        match remove(&identity, MERGED, &fixture.home) {
             Outcome::Kept(error) => error,
             outcome => panic!("{outcome:?}"),
         }
@@ -627,7 +627,7 @@ mod tests {
         let worktree = fixture.worktree("feature");
         let other = share_branch(&fixture, &worktree, "other");
 
-        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        let error = branch_error(remove(&planned(&fixture, &worktree), MERGED, &fixture.home));
 
         assert!(error.contains("checked out in"), "{error}");
         assert!(error.contains(&text(&other)), "{error}");
@@ -648,7 +648,7 @@ mod tests {
             .unwrap();
         assert!(added.success());
 
-        let error = branch_error(remove(&planned(&fixture, &worktree), LANDED, &fixture.home));
+        let error = branch_error(remove(&planned(&fixture, &worktree), MERGED, &fixture.home));
 
         assert!(error.contains("checked out in"), "{error}");
         assert!(!worktree.exists());

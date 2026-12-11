@@ -105,7 +105,7 @@ struct Section {
     state: State,
 }
 
-/// What a section's first line says, as in `✓ Remove 4 landed worktrees  44.9 MB · deletes 4
+/// What a section's first line says, as in `✓ Remove 4 merged worktrees  44.9 MB · deletes 4
 /// branches`.
 struct Heading {
     verb: String,

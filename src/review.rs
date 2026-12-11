@@ -58,10 +58,10 @@ enum Answer {
 }
 
 /// Asks about each review in plan order, removing nothing; opens what the person asks to see.
-/// A yes to `remove_landed` counts commits as if the landed branches were already deleted.
+/// A yes to `remove_merged` counts commits as if the merged branches were already deleted.
 pub fn ask_each(
     plan: &Plan,
-    remove_landed: bool,
+    remove_merged: bool,
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
@@ -72,8 +72,8 @@ pub fn ask_each(
     let mut answers = Answers::default();
     for (index, review) in plan.reviews.iter().enumerate() {
         summary.asked = true;
-        let departing = if remove_landed {
-            plan.landed_branches_in(&review.candidate.identity.repo)
+        let departing = if remove_merged {
+            plan.merged_branches_in(&review.candidate.identity.repo)
         } else {
             Vec::new()
         };
@@ -168,7 +168,7 @@ pub fn apply(
     }
 }
 
-/// A review being asked about, with the branches the approved landed removals delete.
+/// A review being asked about, with the branches the approved merged removals delete.
 struct Asking<'a> {
     review: &'a Review,
     departing: &'a [&'a [u8]],
@@ -432,7 +432,7 @@ fn card(
         card.last_commit = Some(last_commit(worktree, tip)?);
         if let Some(default_branch) = &review.default_branch {
             let ahead = commits(worktree, &format!("{default_branch}..{tip}"))?;
-            if !ahead.is_empty() || !review.is_landed() {
+            if !ahead.is_empty() || !review.is_merged() {
                 card.ahead = Some((short_name(default_branch).to_owned(), ahead));
             }
         }
@@ -1137,18 +1137,18 @@ they hold. Keeps the branch.\n"
         #[test]
         fn the_second_question_wraps_at_spaces_and_moves_the_folder_whole_to_its_own_line() {
             let mut narrow = Deleting {
-                folder: "~/worktrees/alpha-landed-dirty",
+                folder: "~/worktrees/alpha-merged-dirty",
                 uncommitted: 1,
                 not_on_card: Vec::new(),
                 in_no_branch: 0,
                 submodules: false,
-                branch: Some("landed-dirty"),
+                branch: Some("merged-dirty"),
                 width: 48,
             };
 
             assert_eq!(
                 deleting_lines(&narrow),
-                "  Deletes ~/worktrees/alpha-landed-dirty\n  and its 1 uncommitted file, for good. Keeps\n  \
+                "  Deletes ~/worktrees/alpha-merged-dirty\n  and its 1 uncommitted file, for good. Keeps\n  \
 the branch.\n"
             );
 
@@ -1522,9 +1522,9 @@ merged\n  Last commit    second change ({})\n  Not in main    2 commits\n       
         );
     }
 
-    fn landed_and_three_reviews(fixture: &Fixture) -> Plan {
-        fixture.worktree("landed-one");
-        fixture.worktree("landed-two");
+    fn merged_and_three_reviews(fixture: &Fixture) -> Plan {
+        fixture.worktree("merged-one");
+        fixture.worktree("merged-two");
         let plan = three_reviews(fixture);
         assert_eq!((plan.to_remove.len(), plan.reviews.len()), (2, 3), "{plan}");
         plan
@@ -1533,7 +1533,7 @@ merged\n  Last commit    second change ({})\n  Not in main    2 commits\n       
     /// The summary after `replies`, with the result of the run: whether Ctrl-C stopped it.
     fn summary_after(replies: Vec<Reply>) -> String {
         let fixture = Fixture::new();
-        let plan = landed_and_three_reviews(&fixture);
+        let plan = merged_and_three_reviews(&fixture);
         let mut script = Script::new(replies);
         let (summary, _) = run_script(&fixture, &plan, &mut script);
         assert!(summary.failures.is_empty(), "{summary}");
@@ -1572,7 +1572,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
     #[test]
     fn the_verbose_summary_lists_each_kept_worktree_under_the_kept_line() {
         let fixture = Fixture::new();
-        let plan = landed_and_three_reviews(&fixture);
+        let plan = merged_and_three_reviews(&fixture);
         let mut script = Script::new([Reply::No, Reply::Pick(Choice::KeepWithNext(2))]);
         let (summary, _) = run_script(&fixture, &plan, &mut script);
         let report = removal::Report {
@@ -1606,7 +1606,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
     #[test]
     fn ctrl_c_at_the_delete_question_leaves_the_card_unreviewed() {
         let fixture = Fixture::new();
-        let plan = landed_and_three_reviews(&fixture);
+        let plan = merged_and_three_reviews(&fixture);
         let mut script = Script::new([Reply::Yes, Reply::Pick(Choice::Delete), Reply::Interrupt]);
 
         let (summary, _) = run_script(&fixture, &plan, &mut script);
@@ -1617,7 +1617,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
     #[test]
     fn ctrl_c_after_a_yes_and_a_delete_removes_nothing() {
         let fixture = Fixture::new();
-        let plan = landed_and_three_reviews(&fixture);
+        let plan = merged_and_three_reviews(&fixture);
         let mut script = Script::new([
             Reply::Yes,
             Reply::Pick(Choice::Delete),
@@ -1637,7 +1637,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
     #[test]
     fn removal_applies_only_the_answers_given() {
         let fixture = Fixture::new();
-        let plan = landed_and_three_reviews(&fixture);
+        let plan = merged_and_three_reviews(&fixture);
         let mut script = Script::new([
             Reply::No,
             Reply::Pick(Choice::Delete),
@@ -1653,7 +1653,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
         assert!(
             plan.to_remove
                 .iter()
-                .all(|landed| landed.identity.path.exists())
+                .all(|merged| merged.identity.path.exists())
         );
         let exists: Vec<bool> = plan
             .reviews
@@ -1665,7 +1665,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
             (
                 summary.removed_reviews,
                 summary.kept_reviews,
-                summary.kept_landed
+                summary.kept_merged
             ),
             (1, 2, 2)
         );
@@ -1726,9 +1726,9 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
     }
 
     #[test]
-    fn a_landed_card_leaves_out_ahead_of_main_at_0_commits() {
+    fn a_merged_card_leaves_out_ahead_of_main_at_0_commits() {
         let fixture = Fixture::new();
-        let worktree = fixture.worktree("landed");
+        let worktree = fixture.worktree("merged");
         fs::write(worktree.join("notes.txt"), "notes\n").unwrap();
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Pick(Choice::Keep)]);
@@ -2345,12 +2345,12 @@ uncommitted file, for good. Keeps the branch.\n"
     }
 
     #[test]
-    fn deletes_a_detached_review_whose_commit_only_an_approved_landed_branch_holds() {
+    fn deletes_a_detached_review_whose_commit_only_an_approved_merged_branch_holds() {
         let fixture = Fixture::cloned("main");
         fixture.serve_origin_as_github();
-        let landed = fixture.worktree("feature");
-        commit(&landed, "work.txt", "work");
-        let tip = git(&landed, &["rev-parse", "HEAD"]).trim().to_owned();
+        let merged = fixture.worktree("feature");
+        commit(&merged, "work.txt", "work");
+        let tip = git(&merged, &["rev-parse", "HEAD"]).trim().to_owned();
         let detached = fixture.home.join("worktrees/detached");
         git(
             &fixture.repo,
@@ -2371,7 +2371,7 @@ uncommitted file, for good. Keeps the branch.\n"
             shown.contains("  and its 1 commit that is in no branch.\n"),
             "{shown}"
         );
-        assert!(!landed.exists() && !detached.exists(), "{summary}");
+        assert!(!merged.exists() && !detached.exists(), "{summary}");
     }
 
     #[test]
@@ -2534,7 +2534,7 @@ lost:\n    untracked  late.txt\n"
     }
 
     #[test]
-    fn delete_names_and_removes_a_landed_worktree_with_submodules_and_keeps_its_branch() {
+    fn delete_names_and_removes_a_merged_worktree_with_submodules_and_keeps_its_branch() {
         let fixture = Fixture::new();
         fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
@@ -2943,9 +2943,9 @@ merged\n{CHANGED}"
     }
 
     #[test]
-    fn asks_about_reviews_after_the_landed_question_even_after_no() {
+    fn asks_about_reviews_after_the_merged_question_even_after_no() {
         let fixture = Fixture::new();
-        let landed = fixture.worktree("landed");
+        let merged = fixture.worktree("merged");
         feature_with_two_commits(&fixture);
         let plan = fixture.plan();
         let mut script = Script::new([Reply::No, Reply::Pick(Choice::Keep)]);
@@ -2954,20 +2954,20 @@ merged\n{CHANGED}"
 
         assert!(script.questions[0].starts_with("Remove 1 merged worktree"));
         assert_eq!(script.questions[1], QUESTION);
-        assert!(landed.exists());
+        assert!(merged.exists());
     }
 
     #[test]
-    fn ctrl_c_at_the_landed_question_removes_nothing_and_asks_no_review() {
+    fn ctrl_c_at_the_merged_question_removes_nothing_and_asks_no_review() {
         let fixture = Fixture::new();
-        let landed = fixture.worktree("landed");
+        let merged = fixture.worktree("merged");
         feature_with_two_commits(&fixture);
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Interrupt]);
 
         run_script(&fixture, &plan, &mut script);
 
-        assert!(landed.exists());
+        assert!(merged.exists());
         assert_eq!(script.questions.len(), 1);
     }
 
