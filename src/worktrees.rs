@@ -1144,7 +1144,7 @@ mod tests {
         let plan = plan_under(&scan_folder, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
 
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
         assert_eq!(plan.to_remove.len(), 2, "{plan}");
         assert_eq!(plan.to_remove[0].identity.repo, fixture.repo, "{plan}");
         assert!(!first.exists() && !later.exists(), "{summary}");
@@ -1178,7 +1178,7 @@ mod tests {
         assert_eq!(plan.skipped.len(), 1, "{plan}");
         assert_eq!(plan.skipped[0].identity.path, under, "{plan}");
         assert!(!plan.to_string().contains("elsewhere"), "{plan}");
-        assert_eq!(summary.pruned, 0, "{summary}");
+        assert_eq!(summary.pruned(), 0, "{summary}");
         let listing = git(&fixture.repo, &["worktree", "list", "--porcelain"]);
         assert_eq!(listing.matches("prunable").count(), 2, "{listing}");
     }
@@ -1227,7 +1227,7 @@ mod tests {
         let plan = plan_under(&scan_folder, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
 
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
         assert_eq!(plan.to_remove[0].identity.repo, bare, "{plan}");
         assert!(!feature.exists(), "{summary}");
         assert_eq!(
@@ -1655,8 +1655,8 @@ mod tests {
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
-        assert_eq!(summary.removed, 0);
-        let failure = format!("{:#}", summary.failures[0].error);
+        assert_eq!(summary.removed(), 0);
+        let failure = format!("{:#}", summary.failures()[0].error);
         assert!(failure.contains("new commit since"), "{failure}");
     }
 

@@ -10,7 +10,7 @@ use console::measure_text_width;
 use crate::display::{self, count};
 use crate::gh::{PullRequest, Unavailable};
 use crate::git;
-use crate::plan::{Failure, Plan, Review, Step};
+use crate::plan::{Plan, Review};
 use crate::progress::Phase;
 use crate::prompt::{Applying, Choice, Launch, LaunchError, Prompt};
 use crate::removal::{self, Summary};
@@ -54,7 +54,7 @@ enum Answer {
     /// Confirmed, with what deleting discards.
     Delete(Losses),
     /// Reading what deleting discards failed, so the review stays, listed under Failed.
-    Failed,
+    Failed(anyhow::Error),
 }
 
 /// Asks about each review in plan order, removing nothing; opens what the person asks to see.
@@ -71,7 +71,7 @@ pub fn ask_each(
     let total = plan.reviews.len();
     let mut answers = Answers::default();
     for (index, review) in plan.reviews.iter().enumerate() {
-        summary.asked = true;
+        summary.question_asked();
         let departing = if remove_merged {
             plan.merged_branches_in(&review.candidate.identity.repo)
         } else {
@@ -86,12 +86,7 @@ pub fn ask_each(
         let card = match card(review, heading, &departing, home, prompt.width()) {
             Ok(card) => card,
             Err(error) => {
-                summary.unreviewed -= 1;
-                summary.no_longer_kept(&review.candidate.identity.path);
-                summary.failures.push(Failure {
-                    step: Step::Worktree(review.candidate.identity.clone()),
-                    error,
-                });
+                summary.review_unreadable(review, error);
                 continue;
             }
         };
@@ -101,7 +96,7 @@ pub fn ask_each(
             review,
             departing: &departing,
         };
-        match ask(&asking, &card, &choices, home, prompt, launch, summary)? {
+        match ask(&asking, &card, &choices, home, prompt, launch)? {
             Answer::Keep => answers.kept += 1,
             Answer::KeepRest => {
                 answers.kept += 1;
@@ -113,10 +108,7 @@ pub fn ask_each(
                 repository: card.heading.repository,
                 branch: card.heading.branch,
             }),
-            Answer::Failed => {
-                summary.unreviewed -= 1;
-                summary.no_longer_kept(&review.candidate.identity.path);
-            }
+            Answer::Failed(error) => summary.review_unreadable(review, error),
         }
     }
     Ok(answers)
@@ -130,8 +122,7 @@ pub fn apply(
     applying: &mut dyn Applying,
     summary: &mut Summary,
 ) {
-    summary.kept_reviews += answers.kept;
-    summary.unreviewed -= answers.kept + answers.deletions.len();
+    summary.reviews_kept(answers.kept);
     if answers.deletions.is_empty() {
         return;
     }
@@ -144,7 +135,8 @@ pub fn apply(
             .collect(),
     });
     for (index, deletion) in answers.deletions.into_iter().enumerate() {
-        let candidate = &plan.reviews[deletion.review].candidate;
+        let review = &plan.reviews[deletion.review];
+        let candidate = &review.candidate;
         applying.progress().started(index);
         let reviewed = Authorization::Reviewed {
             confirmed: &deletion.losses,
@@ -155,9 +147,7 @@ pub fn apply(
             Outcome::Removed { .. } | Outcome::RemovedWithBranchError(_) => Ok(candidate.size),
         };
         applying.progress().finished(index);
-        if summary.record_removal(candidate, outcome) {
-            summary.removed_reviews += 1;
-        }
+        summary.review_deletion_ended(review, outcome);
         if !leaves_rows {
             applying.report(&DeleteEnded {
                 repository: &deletion.repository,
@@ -182,7 +172,6 @@ fn ask(
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
-    summary: &mut Summary,
 ) -> Result<Answer> {
     let review = asking.review;
     loop {
@@ -190,7 +179,7 @@ fn ask(
             Choice::Keep => return Ok(Answer::Keep),
             Choice::KeepWithNext(_) => return Ok(Answer::KeepRest),
             Choice::Delete => {
-                if let Some(answer) = delete(asking, card, prompt, summary)? {
+                if let Some(answer) = delete(asking, card, prompt)? {
                     return Ok(answer);
                 }
             }
@@ -282,12 +271,7 @@ fn open(target: &OsStr) -> Command {
 
 /// Shows what deleting discards and asks to confirm; `None` when the answer is no, which goes
 /// back to the choices.
-fn delete(
-    asking: &Asking,
-    card: &Card,
-    prompt: &mut dyn Prompt,
-    summary: &mut Summary,
-) -> Result<Option<Answer>> {
+fn delete(asking: &Asking, card: &Card, prompt: &mut dyn Prompt) -> Result<Option<Answer>> {
     let identity = &asking.review.candidate.identity;
     let losses = match Losses::read(identity, asking.departing) {
         Ok(losses) => losses,
@@ -297,11 +281,9 @@ fn delete(
                 branch: &card.heading.branch,
                 result: Err(CANT_READ_LOSSES.to_owned()),
             });
-            summary.failures.push(Failure {
-                step: Step::Worktree(identity.clone()),
-                error: error.context(format!("{CANT_READ_LOSSES}, so it was kept")),
-            });
-            return Ok(Some(Answer::Failed));
+            return Ok(Some(Answer::Failed(
+                error.context(format!("{CANT_READ_LOSSES}, so it was kept")),
+            )));
         }
     };
     let uncommitted = changes(losses.status());
@@ -1329,7 +1311,7 @@ the branch.\n"
     }
 
     fn failure(summary: &Summary) -> String {
-        format!("{:#}", summary.failures[0].error)
+        format!("{:#}", summary.failures()[0].error)
     }
 
     #[test]
@@ -1510,8 +1492,8 @@ merged\n  Last commit    second change ({})\n  Not in main    2 commits\n       
 
         assert_eq!(script.questions, [QUESTION, QUESTION]);
         assert!(!script.shown.contains("Review 3 of 3"), "{}", script.shown);
-        assert!(summary.failures.is_empty(), "{summary}");
-        assert_eq!((summary.kept_reviews, summary.unreviewed), (2, 1));
+        assert!(summary.failures().is_empty(), "{summary}");
+        assert_eq!((summary.kept_reviews(), summary.unreviewed()), (2, 1));
         for review in &plan.reviews {
             assert!(review.candidate.identity.path.exists());
         }
@@ -1536,7 +1518,7 @@ merged\n  Last commit    second change ({})\n  Not in main    2 commits\n       
         let plan = merged_and_three_reviews(&fixture);
         let mut script = Script::new(replies);
         let (summary, _) = run_script(&fixture, &plan, &mut script);
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
         report(&summary)
     }
 
@@ -1611,7 +1593,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
 
         let (summary, _) = run_script(&fixture, &plan, &mut script);
 
-        assert_eq!((summary.kept_reviews, summary.unreviewed), (0, 3));
+        assert_eq!((summary.kept_reviews(), summary.unreviewed()), (0, 3));
     }
 
     #[test]
@@ -1663,9 +1645,9 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
         assert_eq!(exists, [false, true, true]);
         assert_eq!(
             (
-                summary.removed_reviews,
-                summary.kept_reviews,
-                summary.kept_merged
+                summary.removed_reviews(),
+                summary.kept_reviews(),
+                summary.kept_merged()
             ),
             (1, 2, 2)
         );
@@ -1682,7 +1664,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
 
         let (summary, _) = run_script(&fixture, &plan, &mut script);
 
-        assert_eq!(summary.failures.len(), 1, "{summary}");
+        assert_eq!(summary.failures().len(), 1, "{summary}");
         assert!(
             report(&summary).contains("\nKept 2 worktrees you decided on.\n"),
             "{}",
@@ -1870,7 +1852,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
         assert!(shown.contains("  Last commit    no commits\n"), "{shown}");
         assert!(!shown.contains("Not in main"), "{shown}");
         assert!(!shown.contains("Warning"), "{shown}");
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
         assert!(worktree.exists());
     }
 
@@ -1889,8 +1871,8 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
             shown.contains("  Why it's here  no commits, uncommitted changes\n"),
             "{shown}"
         );
-        assert!(summary.failures.is_empty(), "{summary}");
-        assert_eq!(summary.removed, 1, "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
+        assert_eq!(summary.removed(), 1, "{summary}");
         assert!(!worktree.exists());
         assert!(fixture.has_branch("starter"));
     }
@@ -1917,7 +1899,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
                 "finished 0".to_owned(),
                 format!(
                     r#"Done("Deleted 1 worktree you chose · {}")"#,
-                    summary.freed
+                    summary.freed()
                 ),
             ]
         );
@@ -1942,7 +1924,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
             script.events.events().last(),
             Some(&format!(
                 r#"Failed("Removed 1 merged worktree · {} · 1 failed")"#,
-                summary.freed
+                summary.freed()
             ))
         );
     }
@@ -1964,7 +1946,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("empty"));
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(failure(&summary).contains("new commit since"), "{summary}");
     }
 
@@ -1985,7 +1967,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
         let summary = answer_then_remove(&plan, &fixture.home, &mut script, &mut switch).unwrap();
 
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(failure(&summary).contains("switched branch"), "{summary}");
     }
 
@@ -1999,8 +1981,8 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
         let (summary, launched) = run_script(&fixture, &plan, &mut script);
 
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0);
-        assert_eq!(summary.kept_reviews, 1);
+        assert_eq!(summary.removed(), 0);
+        assert_eq!(summary.kept_reviews(), 1);
         assert!(launched.commands.is_empty());
         assert!(report(&summary).contains("Nothing removed"), "{summary}");
     }
@@ -2021,8 +2003,8 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
 
         assert_eq!(script.questions, [QUESTION, DELETE_QUESTION, QUESTION]);
         assert!(worktree.join("draft.txt").exists());
-        assert_eq!(summary.removed, 0);
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(summary.removed(), 0);
+        assert!(summary.failures().is_empty(), "{summary}");
     }
 
     #[test]
@@ -2067,12 +2049,12 @@ uncommitted file, for good. Keeps the branch.\n"
         assert_eq!(script.questions, [QUESTION, DELETE_QUESTION]);
         assert!(!worktree.exists());
         assert!(fixture.has_branch("feature"));
-        assert_eq!(summary.removed, 1, "{summary}");
-        assert_eq!(summary.removed_reviews, 1, "{summary}");
-        assert_eq!(summary.kept_reviews, 0, "{summary}");
-        assert!(summary.deleted_branches.is_empty(), "{summary}");
-        assert!(summary.freed.bytes > 0);
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(summary.removed(), 1, "{summary}");
+        assert_eq!(summary.removed_reviews(), 1, "{summary}");
+        assert_eq!(summary.kept_reviews(), 0, "{summary}");
+        assert!(summary.deleted_branches().is_empty(), "{summary}");
+        assert!(summary.freed().bytes > 0);
+        assert!(summary.failures().is_empty(), "{summary}");
         assert!(
             report(&summary).starts_with("\nDeleted 1 worktree you chose. Freed "),
             "{summary}"
@@ -2168,7 +2150,7 @@ uncommitted file, for good. Keeps the branch.\n"
         let summary = run(&fixture, &plan, &mut prompt);
 
         assert!(worktree.join("late.txt").exists(), "{summary}");
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(failure(&summary).contains("git failed"), "{summary}");
     }
 
@@ -2186,7 +2168,7 @@ uncommitted file, for good. Keeps the branch.\n"
         let summary = run(&fixture, &plan, &mut prompt);
 
         assert!(worktree.join("late.txt").exists(), "{summary}");
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
             "{summary}"
@@ -2211,7 +2193,7 @@ uncommitted file, for good. Keeps the branch.\n"
             "edit 2\n",
             "{summary}"
         );
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
             "{summary}"
@@ -2241,7 +2223,7 @@ uncommitted file, for good. Keeps the branch.\n"
         let shown = &prompt.script.shown;
         assert!(!shown.contains("submodules"), "{shown}");
         assert!(submodule.join(".git").exists(), "{summary}");
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
             "{summary}"
@@ -2284,7 +2266,7 @@ uncommitted file, for good. Keeps the branch.\n"
         let summary = run(&fixture, &plan, &mut prompt);
 
         assert!(second.join(".git").exists(), "{summary}");
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
             "{summary}"
@@ -2311,7 +2293,7 @@ uncommitted file, for good. Keeps the branch.\n"
         let summary = run(&fixture, &plan, &mut prompt);
 
         assert_eq!(git(&worktree, &["show", ":one.txt"]), "staged 2\n");
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
             "{summary}"
@@ -2340,7 +2322,7 @@ uncommitted file, for good. Keeps the branch.\n"
         let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
         let summary = run(&fixture, &plan, &mut script);
 
-        assert_eq!(summary.removed, 1, "{summary}");
+        assert_eq!(summary.removed(), 1, "{summary}");
         assert!(!worktree.exists(), "{summary}");
     }
 
@@ -2395,7 +2377,7 @@ uncommitted file, for good. Keeps the branch.\n"
             "{shown}"
         );
         assert!(worktree.exists(), "{summary}");
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(
             failure(&summary).contains("changed after you confirmed"),
             "{summary}"
@@ -2516,8 +2498,8 @@ lost:\n    untracked  late.txt\n"
         assert!(script.is_done());
         assert_eq!(script.questions, [QUESTION, QUESTION]);
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0);
-        assert_eq!(summary.failures[0].step.path(), worktree);
+        assert_eq!(summary.removed(), 0);
+        assert_eq!(summary.failures()[0].step.path(), worktree);
         assert!(failure(&summary).contains("so it was kept"), "{summary}");
     }
 
@@ -2557,8 +2539,8 @@ lost:\n    untracked  late.txt\n"
         );
         assert!(!worktree.exists(), "{summary}");
         assert!(fixture.has_branch("feature"));
-        assert_eq!(summary.removed, 1, "{summary}");
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(summary.removed(), 1, "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
     }
 
     struct OnLaunch<F: FnMut()>(F);
@@ -2589,7 +2571,7 @@ lost:\n    untracked  late.txt\n"
             answer_then_remove(&plan, &fixture.home, &mut script, &mut commit_detached).unwrap();
 
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(failure(&summary).contains("new commit since"), "{summary}");
         assert_eq!(
             script.reported,
@@ -2651,7 +2633,7 @@ lost:\n    untracked  late.txt\n"
             "{shown}"
         );
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(failure(&summary).contains("new commit since"), "{summary}");
     }
 
@@ -2672,7 +2654,7 @@ lost:\n    untracked  late.txt\n"
         let summary = answer_then_remove(&plan, &fixture.home, &mut script, &mut switch).unwrap();
 
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(failure(&summary).contains("switched branch"), "{summary}");
     }
 
@@ -2698,8 +2680,8 @@ merged\n{CHANGED}"
         assert_eq!(script.shown, expected);
         assert_eq!(script.offered, [[Choice::Keep, Choice::OpenFolder]]);
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0, "{summary}");
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert_eq!(summary.removed(), 0, "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
     }
 
     #[test]
@@ -2718,7 +2700,7 @@ merged\n{CHANGED}"
         let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         assert!(script.shown.ends_with(CHANGED), "{}", script.shown);
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
         assert!(worktree.exists());
     }
 
@@ -2737,7 +2719,7 @@ merged\n{CHANGED}"
         assert!(!shown.contains("a late commit"), "{shown}");
         assert_eq!(script.offered, [[Choice::Keep, Choice::OpenFolder]]);
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0, "{summary}");
+        assert_eq!(summary.removed(), 0, "{summary}");
     }
 
     #[test]
@@ -2789,8 +2771,8 @@ merged\n{CHANGED}"
 
         assert!(script.questions.is_empty(), "{:?}", script.questions);
         assert!(worktree.exists());
-        assert_eq!(summary.failures.len(), 1, "{summary}");
-        assert_eq!(summary.failures[0].step.path(), worktree);
+        assert_eq!(summary.failures().len(), 1, "{summary}");
+        assert_eq!(summary.failures()[0].step.path(), worktree);
     }
 
     #[test]
@@ -2806,7 +2788,7 @@ merged\n{CHANGED}"
             answer_then_remove(&plan, elsewhere.path(), &mut script, &mut launched).unwrap();
 
         assert!(worktree.exists());
-        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.removed(), 0);
         assert!(
             failure(&summary).contains("outside your home folder"),
             "{summary}"
@@ -2923,7 +2905,7 @@ merged\n{CHANGED}"
             "{}",
             script.shown
         );
-        assert_eq!(summary.removed, 1, "{summary}");
+        assert_eq!(summary.removed(), 1, "{summary}");
     }
 
     #[test]
@@ -2994,8 +2976,8 @@ merged\n{CHANGED}"
         assert_eq!(script.questions, [QUESTION, QUESTION]);
         assert_eq!(script.offered[0], script.offered[1]);
         assert_eq!(script.offered[1][0], Choice::Keep);
-        assert!(summary.failures.is_empty(), "{summary}");
-        assert_eq!(summary.kept_reviews, 1, "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
+        assert_eq!(summary.kept_reviews(), 1, "{summary}");
         (script, summary)
     }
 
