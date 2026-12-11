@@ -5,11 +5,10 @@ use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::ScanFolder;
-use crate::{display, home_scan, worktrees};
+use crate::{detached, display, home_scan, worktrees};
 
 /// A developer tool that keeps repositories or worktrees in a folder of its own.
 struct KnownTool {
@@ -593,18 +592,14 @@ impl Reader<'_> {
             .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    /// `program` run with `args` from the home folder, or none when it's missing or runs past
-    /// [`CLI_TIME`].
-    // shortcut: a program that prints more than a pipe holds before it exits runs into the deadline.
+    /// `program` run with `args` from the home folder, or none when it's missing or it and the
+    /// processes holding its output run past [`CLI_TIME`].
     fn run(&self, program: &str, args: &[&str]) -> Option<std::process::Output> {
         let mut command = Command::new(program);
         command
             .args(args)
             .current_dir(self.home)
-            .env("HOME", self.home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .env("HOME", self.home);
         if let Some(path) = &self.environment.path {
             command.env("PATH", path);
         }
@@ -612,17 +607,7 @@ impl Reader<'_> {
             Some(roots) => command.env("GHQ_ROOT", roots),
             None => command.env_remove("GHQ_ROOT"),
         };
-        let mut child = command.spawn().ok()?;
-        let deadline = Instant::now() + CLI_TIME;
-        while child.try_wait().ok()?.is_none() {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        child.wait_with_output().ok()
+        detached::run(&mut command, CLI_TIME, || false).ok()?
     }
 
     /// Names each folder in `values`, the setting `key` in `file`, with `depth`.
@@ -1807,6 +1792,24 @@ mod tests {
 
         let left = sources.deadline.saturating_duration_since(Instant::now());
         assert!(left > HOME_SCAN_TIME - Duration::from_secs(1), "{left:?}");
+    }
+
+    #[test]
+    fn a_cli_that_exits_while_a_helper_holds_its_output_falls_back_within_2_seconds() {
+        let home = Home::new();
+        home.repo(".a/github.com/acme/app");
+        home.file(".gitconfig", "[ghq]\n\troot = ~/.a\n");
+        home.stub("ghq", "sleep 4 &\nexit 1");
+
+        let started = Instant::now();
+        let written = home.written(&home.environment());
+
+        assert_eq!(written, ["~/.a"]);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
