@@ -263,8 +263,17 @@ fn clean_on_a_terminal(
     env: &Env,
     prepare: impl FnOnce(&mut Command),
 ) -> (Option<i32>, Vec<String>) {
+    on_a_terminal(env, &["clean"], prepare)
+}
+
+/// balai with `args` and every stream on a terminal, after `prepare` sets the variable under test.
+fn on_a_terminal(
+    env: &Env,
+    args: &[&str],
+    prepare: impl FnOnce(&mut Command),
+) -> (Option<i32>, Vec<String>) {
     let pty = Pty::open();
-    let mut command = env.terminal_command(&["clean"]);
+    let mut command = env.terminal_command(args);
     command
         .stdin(pty.stdio())
         .stdout(pty.stdio())
@@ -302,6 +311,69 @@ fn a_dumb_or_unset_term_stops_clean_and_names_the_setting() {
             ]
         );
     }
+}
+
+#[test]
+fn bare_balai_without_a_terminal_stops_and_hints_at_help() {
+    let output = Env::new().balai(&[]);
+
+    let lines = error_lines(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert_eq!(
+        lines,
+        [
+            "error: balai opens the home screen, so it needs a terminal",
+            "hint: run balai --help to see the commands",
+        ]
+    );
+}
+
+#[test]
+fn a_dumb_or_unset_term_stops_bare_balai_in_the_words_of_clean() {
+    let env = Env::new();
+    for (term, named) in [(Some("dumb"), "TERM=dumb"), (None, "TERM is unset")] {
+        let (code, lines) = on_a_terminal(&env, &[], |command| {
+            match term {
+                Some(term) => command.env("TERM", term),
+                None => command.env_remove("TERM"),
+            };
+        });
+
+        assert_eq!(code, Some(1), "{lines:?}");
+        assert_eq!(
+            lines,
+            [
+                format!("error: balai needs a terminal that can move the cursor ({named})"),
+                "hint: run balai clean --dry-run to see the plan".to_owned(),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_flag_with_no_command_is_a_usage_error() {
+    let output = Env::new().balai(&["--dry-run"]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stdout(&output).is_empty());
+}
+
+#[test]
+fn help_and_version_need_no_terminal() {
+    let help = Env::new().balai(&["--help"]);
+    let version = Env::new().balai(&["--version"]);
+
+    assert!(help.status.success());
+    assert!(
+        stdout(&help).contains("Run balai with no command to open the home screen."),
+        "{}",
+        stdout(&help)
+    );
+    assert!(version.status.success());
+    assert_eq!(
+        stdout(&version),
+        format!("balai {}\n", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]

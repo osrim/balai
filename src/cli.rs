@@ -18,10 +18,14 @@ const STYLES: Styles = Styles::plain()
 
 /// Cleans up what software development leaves on your Mac.
 #[derive(Debug, Parser)]
-#[command(version, styles = STYLES)]
+#[command(
+    version,
+    styles = STYLES,
+    after_help = "Run balai with no command to open the home screen."
+)]
 pub struct Cli {
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -276,7 +280,7 @@ mod tests {
 
     fn clean_args(args: &[&str]) -> CleanArgs {
         match Cli::try_parse_from(args).expect("parses").command {
-            Command::Clean(args) => args,
+            Some(Command::Clean(args)) => args,
             command => panic!("{command:?}"),
         }
     }

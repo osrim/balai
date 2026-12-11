@@ -1,0 +1,10 @@
+ _              _         _
+| |__    __ _  | |  __ _ (_)
+| '_ \  / _` | | | / _` || |
+| |_) || (_| | | || (_| || |  balai <version>
+|_.__/  \__,_| |_| \__,_||_|  Cleans up what development leaves on your Mac
+
+➤ 1  Clean     Remove what has landed, ask about the rest
+  2  Dry run   Show what Clean would remove, change nothing
+
+↑↓  |  Enter  |  1-2  |  Q Quit

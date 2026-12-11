@@ -53,7 +53,11 @@ impl Fixture {
     }
 
     pub fn write_config(&self, text: &str) {
-        fs::write(self.root.join("home/.config/balai/config.toml"), text).expect("config");
+        fs::write(self.config_path(), text).expect("config");
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.root.join("home/.config/balai/config.toml")
     }
 
     /// The folder balai treats as `/private/tmp`.

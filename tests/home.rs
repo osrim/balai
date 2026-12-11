@@ -1,0 +1,277 @@
+//! The home screen that bare `balai` opens on a terminal.
+
+mod fixture;
+mod pty;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+
+use fixture::{Fixture, git_dir};
+use pty::{Ended, Pty, assert_snapshot};
+
+const HINT: &str = "Q Quit";
+
+/// Bare balai on a UTF-8 colour terminal, started by a shell that printed a line first.
+fn home_on(fixture: &Fixture, pty: &Pty) -> Command {
+    let balai = fixture.command(&[]);
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "printf '%s\\n' '$ balai'; exec \"$0\" \"$@\""])
+        .arg(balai.get_program())
+        .envs(
+            balai
+                .get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR")
+        .env("TERM", "xterm-256color")
+        .env("LANG", "en_US.UTF-8")
+        .env_remove("LC_ALL")
+        .env_remove("LC_CTYPE")
+        .stdin(pty.stdio())
+        .stdout(pty.stdio())
+        .stderr(pty.stdio());
+    command
+}
+
+fn screen(ended: &Ended) -> String {
+    let lines = ended.screen.lines().join("\n") + "\n";
+    lines.replace(env!("CARGO_PKG_VERSION"), "<version>")
+}
+
+#[test]
+fn bare_balai_draws_the_home_screen_at_the_top_and_q_leaves_it_above_the_prompt() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(HINT);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34.txt", &screen(&ended));
+    assert!(ended.screen.cursor_visible);
+}
+
+const ESCAPE: &str = "\x1b";
+const CTRL_C: &str = "\x03";
+const DOWN: &str = "\x1b[B";
+const UP: &str = "\x1b[A";
+const ENTER: &str = "\r";
+const SHIFT_DOWN: &str = "\x1b[1;2B";
+
+/// Opens the home screen with `vars` set, types each of `keys` once balai waits for it, and
+/// returns how it ended.
+fn press_on_home(fixture: &Fixture, vars: &[(&str, &str)], keys: &[&str]) -> Ended {
+    let pty = Pty::open();
+    let mut command = home_on(fixture, &pty);
+    command.envs(vars.iter().copied());
+    let mut session = pty.spawn(command);
+    session.wait_for_question(HINT);
+    let (last, before) = keys.split_last().expect("a key");
+    for key in before {
+        session.press(key);
+    }
+    session.send(last);
+    session.finish()
+}
+
+/// `balai` with `args` typed directly on a UTF-8 colour terminal.
+fn typed(fixture: &Fixture, args: &[&str]) -> Ended {
+    let pty = Pty::open();
+    let mut command = fixture.command(args);
+    command
+        .env("TERM", "xterm-256color")
+        .env("LANG", "en_US.UTF-8")
+        .env_remove("LC_ALL")
+        .env_remove("LC_CTYPE")
+        .env_remove("CLICOLOR")
+        .stdin(pty.stdio())
+        .stdout(pty.stdio())
+        .stderr(pty.stdio());
+    pty.spawn(command).finish()
+}
+
+#[test]
+fn escape_and_ctrl_c_quit_with_0_and_leave_the_home_screen_above_the_prompt() {
+    let fixture = Fixture::new();
+    for key in [ESCAPE, CTRL_C] {
+        let ended = press_on_home(&fixture, &[("NO_COLOR", "1")], &[key]);
+
+        assert_eq!(ended.status.code(), Some(0), "{key:?}: {}", screen(&ended));
+        assert_snapshot("home-34.txt", &screen(&ended));
+    }
+}
+
+#[test]
+fn ascii_glyphs_replace_the_marker_and_the_arrows() {
+    let ended = press_on_home(&Fixture::new(), &[("NO_COLOR", "1"), ("LANG", "C")], &["q"]);
+
+    assert_snapshot("home-34.ascii.txt", &screen(&ended));
+}
+
+#[test]
+fn without_colour_the_marker_alone_marks_the_selection() {
+    for lang in ["en_US.UTF-8", "C"] {
+        let ended = press_on_home(
+            &Fixture::new(),
+            &[("NO_COLOR", "1"), ("LANG", lang)],
+            &["q"],
+        );
+
+        assert!(!ended.output.contains("\x1b[3"), "{:?}", ended.output);
+        assert!(!ended.output.contains("\x1b[9"), "{:?}", ended.output);
+    }
+}
+
+#[test]
+fn the_logo_is_green_the_selected_entry_cyan_and_the_hint_grey() {
+    for (lang, snapshot) in [("en_US.UTF-8", "home-34.ansi"), ("C", "home-34.ascii.ansi")] {
+        let ended = press_on_home(&Fixture::new(), &[("LANG", lang)], &["q"]);
+        let output = ended.output.replace(env!("CARGO_PKG_VERSION"), "<version>");
+
+        assert_snapshot(snapshot, &output);
+    }
+}
+
+#[test]
+fn arrows_move_the_selection_and_j_and_k_do_not() {
+    let fixture = Fixture::new();
+    let dry_run = typed(&fixture, &["clean", "--dry-run"]);
+    let clean = typed(&fixture, &["clean"]);
+
+    for (keys, run) in [
+        (&[DOWN, ENTER][..], &dry_run),
+        (&[DOWN, UP, ENTER], &clean),
+        (&[DOWN, DOWN, ENTER], &dry_run),
+        (&["j", ENTER], &clean),
+        (&[DOWN, "k", ENTER], &dry_run),
+    ] {
+        let ended = press_on_home(&fixture, &[], keys);
+
+        assert_eq!(ended.status.code(), run.status.code(), "{keys:?}");
+        assert_eq!(ended.screen.lines(), run.screen.lines(), "{keys:?}");
+    }
+}
+
+#[test]
+fn a_number_starts_its_entry_from_a_screen_erased_from_the_top() {
+    let fixture = Fixture::new();
+
+    for (key, args) in [("1", &["clean"][..]), ("2", &["clean", "--dry-run"])] {
+        let ended = press_on_home(&fixture, &[], &[key]);
+        let run = typed(&fixture, args);
+
+        assert_eq!(ended.status.code(), Some(0), "{key}: {}", screen(&ended));
+        assert_eq!(ended.screen.lines(), run.screen.lines(), "{key}");
+        assert!(
+            ended.screen.lines()[0].starts_with("Clean worktrees"),
+            "{key}: {}",
+            screen(&ended)
+        );
+    }
+}
+
+#[test]
+fn balai_exits_with_the_code_of_the_run_it_started() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    let worktree = fixture.idle_worktree(&repo, "feature");
+    let logs = git_dir(&worktree).join("logs");
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o000)).expect("lock logs");
+
+    let ended = press_on_home(&fixture, &[], &["2"]);
+
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).expect("unlock logs");
+    assert_eq!(ended.status.code(), Some(1), "{}", screen(&ended));
+}
+
+#[test]
+fn a_first_run_opens_setup_in_place_of_the_home_screen() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.config_path()).expect("remove the config");
+    let pty = Pty::open();
+    let command = home_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("Folder to look in");
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert!(
+        screen(&ended).contains("Nothing saved."),
+        "{}",
+        screen(&ended)
+    );
+    assert!(!ended.output.contains(HINT), "{:?}", ended.output);
+}
+
+#[test]
+fn a_config_balai_cannot_parse_stops_bare_balai_before_the_home_screen() {
+    let fixture = Fixture::new();
+    fixture.write_config("scan_folders = [");
+    let pty = Pty::open();
+    let command = home_on(&fixture, &pty);
+    let ended = pty.spawn(command).finish();
+
+    assert_eq!(ended.status.code(), Some(1), "{}", screen(&ended));
+    assert!(
+        screen(&ended).contains("error: invalid config"),
+        "{}",
+        screen(&ended)
+    );
+    assert!(!ended.output.contains(HINT), "{:?}", ended.output);
+}
+
+#[test]
+fn a_modified_arrow_keeps_the_home_screen_open() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(HINT);
+    session.press(SHIFT_DOWN);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34.txt", &screen(&ended));
+}
+
+#[test]
+fn a_resize_keeps_the_home_screen_open() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(HINT);
+    session.set_columns(100);
+    session.wait_for_question_again(HINT, 2);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34.txt", &screen(&ended));
+}
+
+#[test]
+fn clean_typed_directly_starts_at_the_cursor_and_clears_nothing() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.arg("clean");
+    let ended = pty.spawn(command).finish();
+
+    assert_eq!(ended.screen.lines()[0], "$ balai", "{}", screen(&ended));
+    assert!(!ended.output.contains("\x1b[H"), "{:?}", ended.output);
+}

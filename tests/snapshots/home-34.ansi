@@ -1,0 +1,11 @@
+$ balai
+[?25l[H[J[32m _              _         _[0m
+[32m| |__    __ _  | |  __ _ (_)[0m
+[32m| '_ \  / _` | | | / _` || |[0m
+[32m| |_) || (_| | | || (_| || |[0m  [34mbalai <version>[0m
+[32m|_.__/  \__,_| |_| \__,_||_|[0m  [32mCleans up what development leaves on your Mac[0m
+
+[36m➤ 1  Clean     Remove what has landed, ask about the rest[0m
+  2  Dry run   Show what Clean would remove, change nothing
+
+[90m↑↓  |  Enter  |  1-2  |  Q Quit[0m[?25h

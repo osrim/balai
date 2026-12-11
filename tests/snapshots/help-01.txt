@@ -1,6 +1,6 @@
 Cleans up what software development leaves on your Mac
 
-Usage: balai <COMMAND>
+Usage: balai [COMMAND]
 
 Commands:
   clean       Remove git worktrees whose work has landed
@@ -11,3 +11,5 @@ Commands:
 Options:
   -h, --help     Print help
   -V, --version  Print version
+
+Run balai with no command to open the home screen.
