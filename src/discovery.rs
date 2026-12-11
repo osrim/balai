@@ -261,7 +261,7 @@ pub fn read(home: &Path, environment: &Environment) -> Sources {
             folders: Vec::new(),
             home_scan_stopped_early: false,
             failed_reads: Vec::new(),
-            deadline: Instant::now() + HOME_SCAN_TIME,
+            deadline: Instant::now(),
         },
     };
     for tool in &KNOWN_TOOLS {
@@ -304,6 +304,7 @@ pub fn read(home: &Path, environment: &Environment) -> Sources {
         }
     }
     let mut sources = reader.sources;
+    sources.deadline = Instant::now() + HOME_SCAN_TIME;
     let scan = home_scan::scan(home, sources.deadline);
     for found in scan.found {
         let path = fs::canonicalize(&found.folder).unwrap_or(found.folder);
@@ -1795,6 +1796,17 @@ mod tests {
             ..home.environment()
         };
         assert_eq!(home.written(&environment), ["~/.moved"]);
+    }
+
+    #[test]
+    fn the_home_scan_gets_its_whole_time_after_slow_tool_clis() {
+        let home = Home::new();
+        home.stub("ghq", "sleep 3");
+
+        let sources = home.sources();
+
+        let left = sources.deadline.saturating_duration_since(Instant::now());
+        assert!(left > HOME_SCAN_TIME - Duration::from_secs(1), "{left:?}");
     }
 
     #[test]
