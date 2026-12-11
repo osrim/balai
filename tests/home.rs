@@ -166,56 +166,143 @@ fn the_logo_is_green_the_selected_entry_cyan_and_the_hint_grey() {
     }
 }
 
+const HOME_HINT: &str = "1-2  |  Q Quit";
+const WAIT_HINT: &str = "Enter Home  |  Q Quit";
+
+/// Opens the home screen without colour, types each of `keys` once balai waits for it, and
+/// waits for the line a Clean started from home ends on.
+fn clean_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
+    let pty = Pty::open();
+    let mut command = home_on(fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+    session.wait_for_frame(QUIT_HINT);
+    let (last, before) = keys.split_last().expect("a key");
+    for key in before {
+        session.press(key);
+    }
+    session.send(last);
+    session.wait_for_frame(WAIT_HINT);
+    session
+}
+
 #[test]
 fn arrows_move_the_selection_and_j_and_k_do_not() {
     let fixture = Fixture::new();
-    let dry_run = typed(&fixture, &["clean", "--dry-run"]);
-    let clean = typed(&fixture, &["clean"]);
 
-    for (keys, run) in [
-        (&[DOWN, ENTER][..], &dry_run),
-        (&[DOWN, UP, ENTER], &clean),
-        (&[DOWN, DOWN, UP, ENTER], &dry_run),
-        (&["j", ENTER], &clean),
-        (&[DOWN, "k", ENTER], &dry_run),
+    for keys in [
+        &[DOWN, UP, ENTER][..],
+        &["j", ENTER],
+        &[DOWN, DOWN, UP, UP, ENTER],
     ] {
-        let ended = press_on_home(&fixture, &[], keys);
+        let mut session = clean_from_home(&fixture, keys);
+        session.send("q");
+        let ended = session.finish();
 
-        assert_eq!(ended.status.code(), run.status.code(), "{keys:?}");
-        assert_eq!(ended.screen.lines(), run.screen.lines(), "{keys:?}");
+        assert_eq!(ended.status.code(), Some(0), "{keys:?}: {}", screen(&ended));
     }
 }
 
 #[test]
-fn a_number_starts_its_entry_from_a_screen_erased_from_the_top() {
+fn clean_started_from_home_runs_as_typed_from_the_top_then_waits_on_enter_home() {
     let fixture = Fixture::new();
+    let typed = typed(&fixture, &["clean"]);
 
-    for (key, args) in [("1", &["clean"][..]), ("2", &["clean", "--dry-run"])] {
-        let ended = press_on_home(&fixture, &[], &[key]);
-        let run = typed(&fixture, args);
+    for keys in [&["1"][..], &[ENTER]] {
+        let mut session = clean_from_home(&fixture, keys);
+        let waiting = session.screen().lines();
+        session.send("q");
+        let ended = session.finish();
 
-        assert_eq!(ended.status.code(), Some(0), "{key}: {}", screen(&ended));
-        assert_eq!(ended.screen.lines(), run.screen.lines(), "{key}");
-        assert!(
-            ended.screen.lines()[0].starts_with("Clean"),
-            "{key}: {}",
-            screen(&ended)
-        );
+        assert_eq!(ended.status.code(), typed.status.code(), "{keys:?}");
+        let ran = &waiting[..waiting.len() - 2];
+        assert_eq!(ran, typed.screen.lines(), "{keys:?}");
+        assert_eq!(waiting[waiting.len() - 2..], ["", WAIT_HINT], "{keys:?}");
     }
 }
 
 #[test]
-fn balai_exits_with_the_code_of_the_run_it_started() {
+fn enter_on_the_wait_shows_home_with_the_new_run_status() {
+    let fixture = Fixture::new();
+    let mut session = clean_from_home(&fixture, &["1"]);
+
+    session.press_until(ENTER, HOME_HINT);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34-after-clean.txt", &screen(&ended));
+}
+
+#[test]
+fn q_on_the_wait_exits_with_the_code_of_the_clean() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let worktree = fixture.idle_worktree(&repo, "feature");
     let logs = git_dir(&worktree).join("logs");
     fs::set_permissions(&logs, fs::Permissions::from_mode(0o000)).expect("lock logs");
 
-    let ended = press_on_home(&fixture, &[], &["2"]);
+    let mut session = clean_from_home(&fixture, &["1"]);
+    session.send("q");
+    let ended = session.finish();
 
     fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).expect("unlock logs");
     assert_eq!(ended.status.code(), Some(1), "{}", screen(&ended));
+}
+
+#[test]
+fn ctrl_c_on_the_wait_exits_with_130() {
+    let mut session = clean_from_home(&Fixture::new(), &["1"]);
+    session.send(CTRL_C);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(130), "{}", screen(&ended));
+}
+
+/// A fixture with a worktree that needs your decision, so Clean opens the plan view.
+fn with_a_review() -> (Fixture, std::path::PathBuf) {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let review = fixture.worktree(&repo, "work");
+    commit(&review, "work.txt");
+    age_worktree(&review);
+    (fixture, review)
+}
+
+#[test]
+fn q_in_the_plan_view_started_from_home_returns_home_with_nothing_removed() {
+    let (fixture, review) = with_a_review();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+    session.wait_for_frame(HOME_HINT);
+    session.press("1");
+
+    session.press_until("q", HOME_HINT);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert!(review.exists());
+    assert_snapshot("home-34.txt", &screen(&ended));
+}
+
+#[test]
+fn ctrl_c_in_the_plan_view_started_from_home_exits_with_130() {
+    let (fixture, review) = with_a_review();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+    session.wait_for_frame(HOME_HINT);
+    session.press("1");
+
+    session.send(CTRL_C);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(130), "{}", screen(&ended));
+    assert!(review.exists());
 }
 
 #[test]
@@ -303,10 +390,10 @@ fn clean_typed_directly_starts_at_the_cursor_and_clears_nothing() {
     assert!(!ended.output.contains("\x1b[H"), "{:?}", ended.output);
 }
 
-const TOO_SMALL: &str = "Make the window at least 52x12 (now 52x10).  Q Quit";
+const TOO_SMALL: &str = "Make the window at least 52x11 (now 52x10).  Q Quit";
 
 /// Opens the home screen without colour, shrinks the terminal to 52x10, where the screen wraps
-/// to 12 rows, and waits for the line that asks for a bigger window.
+/// to 11 rows, and waits for the line that asks for a bigger window.
 fn shrunk_home(fixture: &Fixture, vars: &[(&str, &str)]) -> pty::Session {
     let pty = Pty::open();
     let mut command = home_on(fixture, &pty);
@@ -346,7 +433,7 @@ fn narrower_than_40_columns_the_short_line_names_the_rows_the_screen_needs_at_40
     session.wait_for_frame(QUIT_HINT);
 
     session.set_columns(36);
-    session.wait_for_frame("Need 40x15 (now 36x24).  Q Quit");
+    session.wait_for_frame("Need 40x13 (now 36x24).  Q Quit");
     session.send("q");
     let ended = session.finish();
 
@@ -463,46 +550,87 @@ fn every_line_fits_80_columns_with_ascii_glyphs_and_no_colour() {
 }
 
 const FOLDERS_QUESTION: &str = "? Where are your repositories?";
+const SCHEDULE_QUESTION: &str = "? Clean automatically?";
 
-/// Starts `command` on `pty`, sends `keys` once each is waited for, then leaves setup with
-/// Ctrl-C at its first question.
-fn leave_setup(pty: Pty, mut command: Command, keys: &[&str]) -> Ended {
-    command.env_remove("SSH_AUTH_SOCK");
+/// Opens the home screen without colour with `SSH_AUTH_SOCK` unset, and types each of `keys`
+/// until setup asks its first question.
+fn setup_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
+    let pty = Pty::open();
+    let mut command = home_on(fixture, &pty);
+    command.env("NO_COLOR", "1").env_remove("SSH_AUTH_SOCK");
     let mut session = pty.spawn(command);
-    if let Some((last, before)) = keys.split_last() {
-        session.wait_for_frame(QUIT_HINT);
-        for key in before {
-            session.press(key);
-        }
-        session.send(last);
+    session.wait_for_frame(HOME_HINT);
+    let (last, before) = keys.split_last().expect("a key");
+    for key in before {
+        session.press(key);
     }
+    session.send(last);
     session.wait_for_question(FOLDERS_QUESTION);
-    session.send(CTRL_C);
-    session.finish()
+    session
 }
 
 #[test]
-fn setup_starts_balai_setup_from_a_screen_erased_from_the_top_and_exits_with_its_code() {
+fn setup_started_from_home_returns_home_after_saving() {
+    let fixture = Fixture::new();
+    let mut session = setup_from_home(&fixture, &["2"]);
+
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.press_until(ENTER, HOME_HINT);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34.txt", &screen(&ended));
+}
+
+#[test]
+fn setup_started_from_home_returns_home_when_left_with_q_or_escape() {
+    let fixture = Fixture::new();
+    for leave in ["q", ESCAPE] {
+        let mut session = setup_from_home(&fixture, &[DOWN, ENTER]);
+
+        session.press_until(leave, HOME_HINT);
+        session.send("q");
+        let ended = session.finish();
+
+        assert_eq!(
+            ended.status.code(),
+            Some(0),
+            "{leave:?}: {}",
+            screen(&ended)
+        );
+        assert_snapshot("home-34.txt", &screen(&ended));
+    }
+}
+
+#[test]
+fn ctrl_c_in_setup_started_from_home_exits_with_130_as_typed() {
     let fixture = Fixture::new();
     let typed = {
         let pty = Pty::open();
         let mut command = fixture.command(&["setup"]);
         command
+            .env("NO_COLOR", "1")
             .env("TERM", "xterm-256color")
             .env("LANG", "en_US.UTF-8")
             .env_remove("LC_ALL")
             .env_remove("LC_CTYPE")
             .env_remove("CLICOLOR")
+            .env_remove("SSH_AUTH_SOCK")
             .stdin(pty.stdio())
             .stdout(pty.stdio())
             .stderr(pty.stdio());
-        leave_setup(pty, command, &[])
+        let mut session = pty.spawn(command);
+        session.wait_for_question(FOLDERS_QUESTION);
+        session.send(CTRL_C);
+        session.finish()
     };
 
-    for keys in [&["3"][..], &[DOWN, DOWN, DOWN, ENTER]] {
-        let pty = Pty::open();
-        let command = home_on(&fixture, &pty);
-        let ended = leave_setup(pty, command, keys);
+    for keys in [&["2"][..], &[DOWN, ENTER]] {
+        let mut session = setup_from_home(&fixture, keys);
+        session.send(CTRL_C);
+        let ended = session.finish();
 
         assert_eq!(
             ended.status.code(),

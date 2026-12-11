@@ -152,10 +152,13 @@ run unattended and whether automatic runs fetch. It writes the
 
 `balai` with no command opens the home screen at the top of your terminal.
 Under the name, a status line shows when the last clean ran and what it did,
-and when the automatic run is due. It starts Clean (`balai clean`), Dry run (`balai clean --dry-run`) or Setup
-(`balai setup`): pick one with the arrow keys and Enter, or with its number. `q`, Esc or Ctrl-C quits
-and leaves the screen above the prompt. balai exits when the run ends, with
-the run's exit code. The home screen needs a terminal; `balai --help` lists
+and when the automatic run is due. It starts Clean (`balai clean`) or Setup
+(`balai setup`): pick one with the arrow keys and Enter, or with its number.
+`q`, Esc or Ctrl-C quits and leaves the screen above the prompt. A run started
+there comes back to it: Clean waits on `Enter Home  |  Q Quit` after its
+summary, and `q` exits with the run's exit code. Quitting the plan view with
+`q` and leaving or finishing Setup come back at once. Ctrl-C in a run exits
+with 130. The home screen needs a terminal; `balai --help` lists
 the commands.
 
 After an automatic run, the home screen shows one notice line when there is
