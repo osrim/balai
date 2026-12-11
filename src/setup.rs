@@ -757,11 +757,22 @@ impl ScanFolderAnswers {
         for (at, answer) in self.configured.iter().enumerate().rev() {
             match answer {
                 None => {
-                    let removed = written.remove(at);
-                    if let (0, Some(first), Some(prefix)) =
-                        (at, written.get_mut(0), removed.decor().prefix())
-                    {
-                        first.decor_mut().set_prefix(prefix.clone());
+                    let removed = prefix_of(written.remove(at).decor());
+                    let (line_end, layout) = at_line_end(&removed);
+                    let next = match written.get(at) {
+                        Some(next) => prefix_of(next.decor()),
+                        None => raw(written.trailing()),
+                    };
+                    let (_, own) = at_line_end(&next);
+                    let own = if at == 0 && !own.contains('\n') {
+                        layout
+                    } else {
+                        own
+                    };
+                    let joined = format!("{line_end}{own}");
+                    match written.get_mut(at) {
+                        Some(next) => next.decor_mut().set_prefix(joined),
+                        None => written.set_trailing(joined),
                     }
                 }
                 Some(answer) => {
@@ -790,10 +801,29 @@ impl ScanFolderAnswers {
             if written.is_empty() {
                 written.push(added.clone());
             } else {
-                written.push_formatted(added.clone().decorated(indent, ""));
+                let trailing = raw(written.trailing());
+                let (line_end, rest) = at_line_end(&trailing);
+                written.push_formatted(added.clone().decorated(format!("{line_end}{indent}"), ""));
+                written.set_trailing(rest);
             }
         }
     }
+}
+
+/// Splits the space before an array entry into the end of the line above, which holds the
+/// comment after the previous entry, and the rest, which holds the entry's own comments.
+fn at_line_end(prefix: &str) -> (&str, &str) {
+    prefix
+        .find('\n')
+        .map_or(("", prefix), |at| prefix.split_at(at))
+}
+
+fn prefix_of(decor: &toml_edit::Decor) -> String {
+    decor.prefix().map(raw).unwrap_or_default()
+}
+
+fn raw(text: &toml_edit::RawString) -> String {
+    text.as_str().unwrap_or_default().to_owned()
 }
 
 /// Sets `key` to `answer`, keeping the comment on its line.
@@ -926,6 +956,21 @@ mod tests {
                 false
             ),
             "scan_folders = [\n  { path = \"~/wt\", depth = 2 }, # tools\n  \"~/code\",\n  \"~/new\",\n]\n"
+        );
+    }
+
+    #[test]
+    fn comments_stay_with_their_scan_folders_when_entries_leave_or_join() {
+        let text = "scan_folders = [\n  \"~/old\",\n  # tools\n  \"~/wt\", # last\n]\n";
+
+        assert_eq!(
+            written(
+                text,
+                (&[None, Some(r#""~/wt""#)], &[r#""~/new""#]),
+                &ALL_ON,
+                false
+            ),
+            "scan_folders = [\n  # tools\n  \"~/wt\", # last\n  \"~/new\",\n]\n"
         );
     }
 
