@@ -390,7 +390,7 @@ impl Reader<'_> {
             self.add(tool, &folder, WORKTREES_DEPTH);
         }
         let key = "previousWorktreesDirectories";
-        self.read_previous(tool, &settings, json, key, WORKTREES_DEPTH);
+        self.read_previous(tool, &settings, json, key, None, WORKTREES_DEPTH);
         let Some(base) = self.read_folder(
             tool,
             &settings,
@@ -418,17 +418,19 @@ impl Reader<'_> {
         self.add(tool, &base, depth);
     }
 
-    /// Names the previous worktrees folders in the list at `key` that still exist.
+    /// Names the previous worktrees folders in the list at `key`, or at `field` in each of its
+    /// objects, that still exist.
     fn read_previous(
         &mut self,
         tool: &'static str,
         file: &Path,
         json: Option<&Json>,
         key: &str,
+        field: Option<&str>,
         depth: u32,
     ) {
         let placement = Placement::AbsoluteOrPerRepository;
-        match json.map_or(Ok(None), |json| json.strings(key)) {
+        match json.map_or(Ok(None), |json| json.strings(key, field)) {
             Ok(values) => {
                 let values = values.unwrap_or_default();
                 self.add_each(tool, file, key, &values, depth, None, placement);
@@ -449,28 +451,32 @@ impl Reader<'_> {
             }
         };
         let json = json.as_ref();
-        let Some(folder) = self.read_folder(
+        let folder = self.read_folder(
             tool,
             &profile_state,
             json,
             "workspaceDir",
             Some(default),
             Placement::AbsoluteOrPerRepository,
-        ) else {
-            return;
-        };
+        );
         let depth = match json.map_or(Ok(None), |json| json.bool("nestWorkspaces")) {
             Ok(Some(true)) => 2,
             Ok(_) => 1,
             Err(WrongType) => {
-                let default = format!("depth 1 for {}", self.shown(&folder));
+                let default = match &folder {
+                    Some(folder) => format!("depth 1 for {}", self.shown(folder)),
+                    None => "depth 1".to_owned(),
+                };
                 let problem = "nestWorkspaces isn't true or false";
                 self.fail(tool, &profile_state, problem, Some(default));
                 1
             }
         };
-        self.add(tool, &folder, depth);
-        self.read_previous(tool, &profile_state, json, "workspaceDirHistory", depth);
+        if let Some(folder) = folder {
+            self.add(tool, &folder, depth);
+        }
+        let history = "workspaceDirHistory";
+        self.read_previous(tool, &profile_state, json, history, Some("path"), depth);
     }
 
     /// Orca's settings document, none when Orca keeps no profile state, or what's wrong.
@@ -915,15 +921,17 @@ impl<'a> Json<'a> {
             .map(|value| value == "true"))
     }
 
-    fn strings(&self, key: &str) -> Result<Option<Vec<String>>, WrongType> {
+    /// The strings in the list at `key`, or at `field` in each of its objects.
+    fn strings(&self, key: &str, field: Option<&str>) -> Result<Option<Vec<String>>, WrongType> {
         let key = escaped(key);
         let Some(count) = self.value(&key, "array")? else {
             return Ok(None);
         };
         let count: usize = count.parse().map_err(|_| WrongType)?;
+        let field = field.map_or(String::new(), |field| format!(".{}", escaped(field)));
         (0..count)
             .map(|at| {
-                self.value(&format!("{key}.{at}"), "string")?
+                self.value(&format!("{key}.{at}{field}"), "string")?
                     .ok_or(WrongType)
             })
             .collect::<Result<_, _>>()
@@ -2106,16 +2114,40 @@ mod tests {
             &home,
             Some(
                 r#"{"workspaceDir": "~/.chosen", "nestWorkspaces": true,
-                    "workspaceDirHistory": ["~/.old", "~/.gone", "~/.chosen"]}"#,
+                    "workspaceDirHistory": [
+                        {"path": "~/.old", "nestWorkspaces": false},
+                        {"path": "~/.gone", "nestWorkspaces": true},
+                        {"path": "~/.chosen", "nestWorkspaces": false}]}"#,
+            ),
+        );
+
+        let (suggested, failed) = home.read(&home.environment());
+
+        assert_eq!(
+            shown(&suggested),
+            [
+                ("~/.chosen", add(2), vec!["Orca"], 1),
+                ("~/.old", add(2), vec!["Orca"], 1)
+            ]
+        );
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    fn orcas_previous_worktrees_folders_count_when_its_worktrees_folder_is_repository_relative() {
+        let home = Home::new();
+        home.repo(&nested(".old", 2));
+        orca(
+            &home,
+            Some(
+                r#"{"workspaceDir": ".orca/worktrees", "nestWorkspaces": true,
+                    "workspaceDirHistory": [{"path": "~/.old", "nestWorkspaces": true}]}"#,
             ),
         );
 
         assert_eq!(
             shown(&home.read(&home.environment()).0),
-            [
-                ("~/.chosen", add(2), vec!["Orca"], 1),
-                ("~/.old", add(2), vec!["Orca"], 1)
-            ]
+            [("~/.old", add(2), vec!["Orca"], 1)]
         );
     }
 
