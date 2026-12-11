@@ -1,1 +1,1 @@
-⠹ Finding repositories under ~/projects, ~/work
+⠹ Finding repositories in ~/projects, ~/work

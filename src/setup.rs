@@ -22,25 +22,29 @@ use crate::run_log;
 use crate::schedule::{self, Days, Schedule, Time};
 use crate::screen::Screen;
 use crate::style;
+use crate::target;
 use crate::term::Decision;
 use crate::{STOPPED_BY_CTRL_C, SUCCEEDED, Terminal, term};
 
 const WEEKLY_CHECK: &str = "Library/Application Support/balai/weekly-check.toml";
-const FOLDERS_QUESTION: &str = "Which folders should balai look in for repositories?";
-const TARGETS_QUESTION: &str = "Which targets should run unattended?";
-const FETCH_QUESTION: &str = "Fetch before each unattended run?";
-const FETCH_EXPLANATION: &str = "Unattended runs don't fetch, so they compare with the default \
-    branch as last fetched, and a worktree that landed since waits for a later run. Turn fetching \
-    on to compare with the default branch as it is now. An SSH agent that asks for approval, such \
-    as 1Password or Secretive, may then prompt with nobody at the Mac.";
-const SHELL_AGENT_WARNING: &str = "Your shell's SSH_AUTH_SOCK isn't launchd's, so unattended \
-    fetches won't use your shell's SSH agent. To use it, set IdentityAgent in ~/.ssh/config.";
-const ANOTHER_FOLDER: &str = "Type another folder...";
-const FOLDER_FIELD: &str = "Folder to look in:";
-const SCHEDULE_QUESTION: &str = "Run balai clean --unattended on a schedule?";
+const FOLDERS_QUESTION: &str = "Where are your repositories?";
+const TARGETS_QUESTION: &str = "What should the automatic run clean?";
+const FETCH_QUESTION: &str = "Fetch first, to catch work merged since your last fetch?";
+const FETCH_EXPLANATION: &str = "Without a fetch, the automatic run only sees merges your Mac \
+    already knows about, and the rest wait for a later run. With a fetch it sees them all, but an \
+    SSH agent that asks for approval, such as 1Password or Secretive, may pop up while you're \
+    away.";
+const SHELL_AGENT_WARNING: &str = "Automatic fetches won't use your shell's SSH agent. To use \
+    it, set IdentityAgent in ~/.ssh/config.";
+const HOME_SCAN: &str = "found in home folder";
+const ANOTHER_FOLDER: &str = "Add a folder...";
+const FOLDER_FIELD: &str = "Folder:";
+const SCHEDULE_QUESTION: &str = "Clean automatically?";
+const SCHEDULE_EXPLANATION: &str = "Removes merged worktrees and old files on its own. Worktrees \
+    that need your decision wait for you.";
 const SCHEDULE_KEYS: &str =
     "up/down or a letter to move, enter to choose, q to leave, ctrl-c to stop";
-const TIME_FIELD: &str = "Time:";
+const TIME_FIELD: &str = "Time (24-hour):";
 
 /// Asks about the settings, then writes the config and the LaunchAgent, or nothing when the
 /// person leaves early.
@@ -59,9 +63,9 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         config::read(&path, &home)?
     } else {
         screen.show(&format!(
-            "Setup  first run\n\
-             No config yet. Answers go to {shown}.\n\
-             Setup removes nothing. Each run asks before it removes.\n\n"
+            "Welcome to balai\n\
+             A few questions, then you're set. Nothing is removed here.\n\
+             Answers are saved to {shown}\n\n"
         ))?;
         config::defaults(&home)
     };
@@ -81,9 +85,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         Err(error) => return Err(error),
     };
     if read_text(&path)? != text {
-        bail!(
-            "{shown} changed while setup was open, so setup saved nothing: run balai setup again"
-        );
+        bail!("{shown} changed while setup was open, so nothing was saved: run balai setup again");
     }
     answers.write_to(&mut document, &config);
     if let Some(folder) = path.parent() {
@@ -91,16 +93,16 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     }
     fs::write(&path, document.to_string()).with_context(|| format!("can't write {shown}"))?;
     write_weekly_check(&home)?;
-    terminal.screen.show(&format!("\nSaved {shown}\n"))?;
+    terminal.screen.show(&format!("\nSaved to {shown}\n"))?;
     match (answers.schedule, current_schedule) {
         (Some(schedule), _) => schedule::turn_on(&home, schedule)?,
         (None, Some(_)) => schedule::turn_off(&home)?,
         (None, None) => {}
     }
     let dry_run = if answers.schedule.is_some() {
-        "Run balai clean --unattended --dry-run to see what an unattended run would do."
+        "See what the automatic run would remove: balai clean --unattended --dry-run"
     } else {
-        "Run balai clean --dry-run to see what a run would do."
+        "See what Clean would remove: balai clean --dry-run"
     };
     terminal.screen.show(&format!("{dry_run}\n"))?;
     Ok(SUCCEEDED)
@@ -177,9 +179,9 @@ impl Lettered for ScheduleChoice {
 impl std::fmt::Display for ScheduleChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Off => f.write_str("Off"),
+            Self::Off => f.write_str("No, only when I run it"),
             Self::On(schedule) => write!(f, "{schedule}"),
-            Self::ChangeTime => f.write_str("Change the time..."),
+            Self::ChangeTime => f.write_str("Pick another time..."),
         }
     }
 }
@@ -233,6 +235,8 @@ fn ask(
 fn ask_schedule(terminal: &mut Terminal, current: Option<Schedule>) -> Result<Option<Schedule>> {
     let mut time = current.map_or(Time::NOON, |schedule| schedule.time);
     let mut days = current.map(|schedule| schedule.days);
+    let lines = display::wrap(SCHEDULE_EXPLANATION, terminal.width()).join("\n");
+    terminal.screen.show(&format!("\n{lines}\n"))?;
     loop {
         let on = |days| ScheduleChoice::On(Schedule { days, time });
         let choices = [
@@ -275,7 +279,7 @@ fn ask_time(terminal: &mut Terminal) -> Result<Option<Time>> {
             return Ok(Some(time));
         }
         terminal.screen.show(&format!(
-            "{} isn't a time: type it as HH:MM, such as 09:30\n",
+            "{} isn't a time. Type it as HH:MM, such as 09:30\n",
             display::escaped(typed)
         ))?;
     }
@@ -387,7 +391,7 @@ fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(Strin
     let targets = unattended_targets(config);
     let lines = targets
         .iter()
-        .map(|(name, unattended)| ((*name).to_owned(), *unattended))
+        .map(|(name, unattended)| (checklist_row(name), *unattended))
         .collect();
     let checked = terminal.ask(TARGETS_QUESTION, Leaving(Checklist::new(lines)))?;
     Ok(targets
@@ -443,7 +447,7 @@ fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Folder> {
             })));
         }
         terminal.screen.show(&format!(
-            "{} isn't a scan folder: start it with / or ~/\n",
+            "{} isn't a full path. Start it with / or ~/\n",
             display::escaped(typed)
         ))?;
     }
@@ -583,37 +587,41 @@ impl Row {
             Origin::Configured { raise: None, .. } | Origin::Typed(_) => return String::new(),
         };
         match change {
-            Change::Add(_) => "add".to_owned(),
+            Change::Add(_) => "new".to_owned(),
             Change::Raise { from, to } => {
-                format!("depth {from} {} {to}", decision.glyph(style::ARROW))
+                format!("{from} {} {to} levels deep", decision.glyph(style::ARROW))
             }
         }
     }
 
-    /// The known tools that name the folder, `home scan`, or nothing for a folder no source names.
-    fn sources(&self) -> String {
+    /// The suggestion behind the row, `None` for a folder no source names.
+    fn suggested(&self) -> Option<&Suggested> {
         match &self.origin {
             Origin::Configured {
                 raise: Some(suggested),
                 ..
             }
-            | Origin::Suggested(suggested) => {
-                if suggested.tools.is_empty() {
-                    "home scan".to_owned()
-                } else {
-                    suggested.tools.join(", ")
-                }
-            }
-            Origin::Configured { raise: None, .. } | Origin::Typed(_) => String::new(),
+            | Origin::Suggested(suggested) => Some(suggested),
+            Origin::Configured { raise: None, .. } | Origin::Typed(_) => None,
+        }
+    }
+
+    /// The sources column: the known tools that name the folder, or `found in home folder`.
+    fn sources(&self) -> String {
+        match self.suggested() {
+            Some(suggested) if suggested.tools.is_empty() => HOME_SCAN.to_owned(),
+            Some(suggested) => suggested.tools.join(", "),
+            None => String::new(),
         }
     }
 
     /// The line about the row while it has `mark`.
     fn about(&self, mark: Mark) -> String {
         let (depth, state) = match (&self.origin, mark) {
-            (Origin::Configured { .. }, Mark::Unchecked) => {
-                (None, Some("Unchecked, setup removes it.".to_owned()))
-            }
+            (Origin::Configured { .. }, Mark::Unchecked) => (
+                None,
+                Some("Unchecked, balai stops looking here.".to_owned()),
+            ),
             (
                 Origin::Configured {
                     raise: Some(raise), ..
@@ -630,26 +638,35 @@ impl Row {
             ) => (
                 Some(*depth),
                 Some(format!(
-                    "Kept at depth {depth}, the weekly check asks again."
+                    "Stays at {}, balai asks again next week.",
+                    display::count(depth.get() as usize, "level")
                 )),
             ),
             (Origin::Configured { depth, .. }, _) => (Some(*depth), None),
             (Origin::Suggested(suggested), Mark::Checked) => (Some(suggested.change.depth()), None),
             (Origin::Suggested(suggested), _) => (
                 Some(suggested.change.depth()),
-                Some("Unchecked, the weekly check asks again.".to_owned()),
+                Some("Unchecked, balai asks again next week.".to_owned()),
             ),
             (Origin::Typed(_), Mark::Checked) => (Some(NonZeroU32::MIN), None),
-            (Origin::Typed(_), _) => (None, Some("Unchecked, setup leaves it out.".to_owned())),
+            (Origin::Typed(_), _) => (None, Some("Unchecked, not added.".to_owned())),
         };
-        let sources = self.sources();
+        let sources = self
+            .suggested()
+            .map(|suggested| match suggested.tools.as_slice() {
+                [] => HOME_SCAN.to_owned(),
+                tools => {
+                    let tools: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
+                    format!("used by {}", display::join_and(&tools))
+                }
+            });
         let parts: Vec<String> = [
-            (!sources.is_empty()).then_some(sources),
+            sources,
             self.repositories
                 .map(|repositories| display::count(repositories, "repo")),
             depth.map(|depth| {
                 format!(
-                    "looks {} down",
+                    "looks {} deep",
                     display::count(depth.get() as usize, "level")
                 )
             }),
@@ -711,6 +728,14 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 
 /// Every target the config turns on, in the order a run plans them, with whether it runs
 /// unattended.
+/// A built-in target's label, or a user's target by its config name as written.
+fn checklist_row(name: &str) -> String {
+    target::label(name).map_or_else(
+        || name.to_owned(),
+        |label| display::sentence_case(label.whole),
+    )
+}
+
 fn unattended_targets(config: &Config) -> Vec<(&str, bool)> {
     let targets = &config.targets;
     let switch =
@@ -956,6 +981,13 @@ mod tests {
 
     /// Each target's default: `tmp` and `containers` don't run unattended.
     const ALL_ON: [bool; 9] = [true, true, true, true, true, false, true, true, false];
+
+    #[test]
+    fn the_checklist_shows_a_built_in_label_and_a_users_name_as_written() {
+        assert_eq!(checklist_row("worktrees"), "Merged worktrees");
+        assert_eq!(checklist_row("project-logs"), "project-logs");
+        assert_eq!(checklist_row("Project-logs"), "Project-logs");
+    }
 
     #[test]
     fn unchanged_answers_leave_the_file_as_it_was() {
@@ -1292,15 +1324,15 @@ mod tests {
                 new.about(Mark::Unchecked),
             ],
             [
-                "~/worktrees: Conductor, 2 repos, looks 2 levels down.",
-                "~/worktrees: Conductor, 2 repos, looks 1 level down. Kept at depth 1, the weekly \
-                 check asks again.",
-                "~/worktrees: Conductor, 2 repos. Unchecked, setup removes it.",
-                "~/code: 3 repos, looks 1 level down.",
-                "~/code: 3 repos. Unchecked, setup removes it.",
-                "~/.windsurf/worktrees: Windsurf, 14 repos, looks 2 levels down.",
-                "~/.windsurf/worktrees: Windsurf, 14 repos, looks 2 levels down. Unchecked, the \
-                 weekly check asks again.",
+                "~/worktrees: used by Conductor, 2 repos, looks 2 levels deep.",
+                "~/worktrees: used by Conductor, 2 repos, looks 1 level deep. Stays at 1 level, \
+                 balai asks again next week.",
+                "~/worktrees: used by Conductor, 2 repos. Unchecked, balai stops looking here.",
+                "~/code: 3 repos, looks 1 level deep.",
+                "~/code: 3 repos. Unchecked, balai stops looking here.",
+                "~/.windsurf/worktrees: used by Windsurf, 14 repos, looks 2 levels deep.",
+                "~/.windsurf/worktrees: used by Windsurf, 14 repos, looks 2 levels deep. \
+                 Unchecked, balai asks again next week.",
             ]
         );
     }

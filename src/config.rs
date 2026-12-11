@@ -14,7 +14,7 @@ use crate::display;
 use crate::error::Hinted;
 use crate::safety;
 
-const CREATE_HINT: &str = "run balai setup to choose the folders that hold your projects";
+const CREATE_HINT: &str = "run balai setup to choose where your repositories are";
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
@@ -257,7 +257,7 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             bail!(Hinted::new(
-                format!("balai has no config at {shown}"),
+                format!("balai isn't set up yet: no config at {shown}"),
                 CREATE_HINT
             ));
         }
@@ -270,14 +270,14 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     };
     let file: File = toml::from_str(&text).map_err(|error| {
         Hinted::new(
-            format!("invalid config at {shown}\n{error}"),
+            format!("the config at {shown} has a mistake\n{error}"),
             "fix the line shown",
         )
     })?;
     let Some(scan_folders) = file.scan_folders else {
         bail!(Hinted::new(
-            format!("the config at {shown} has no scan_folders key"),
-            r#"list the folders that hold your projects: scan_folders = ["~/projects"]"#,
+            format!("the config at {shown} doesn't say where to look (scan_folders)"),
+            r#"add the folders that hold your repositories: scan_folders = ["~/projects"]"#,
         ));
     };
     let scan_folders = scan_folders
@@ -292,7 +292,7 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
             if !expanded.is_absolute() {
                 bail!(Hinted::new(
                     format!(
-                        "a never_suggest entry in {shown} is not absolute:\n{}",
+                        "a never_suggest entry in {shown} needs a full path:\n{}",
                         written.display()
                     ),
                     "start it with / or ~/",
@@ -344,7 +344,7 @@ fn read_scan_folder(entry: toml::Value, shown: &str, home: &Path) -> Result<Scan
     };
     let Some(path) = scan_folder(Path::new(&written), home) else {
         bail!(Hinted::new(
-            format!("a scan folder in {shown} is not absolute: {written}"),
+            format!("the folder {written} in {shown} needs a full path"),
             "start it with / or ~/",
         ));
     };
@@ -769,7 +769,7 @@ mod tests {
 
         assert_eq!(
             plain_report(&read(&path, home.path()).unwrap_err()),
-            "error: a scan folder in ~/.config/balai/config.toml is not absolute: worktrees\n\
+            "error: the folder worktrees in ~/.config/balai/config.toml needs a full path\n\
              hint: start it with / or ~/\n"
         );
     }
@@ -786,7 +786,7 @@ mod tests {
             assert_eq!(
                 error,
                 format!(
-                    "a scan folder in {} is not absolute: {scan_folder}",
+                    "the folder {scan_folder} in {} needs a full path",
                     path.display()
                 )
             );
@@ -926,8 +926,8 @@ mod tests {
 
         assert_eq!(
             plain_report(&error),
-            "error: a scan folder in ~/.config/balai/config.toml is not absolute: projects\\u{1b}[2J\n\
-             hint: start it with / or ~/\n"
+            "error: the folder projects\\u{1b}[2J in ~/.config/balai/config.toml needs a full \
+             path\nhint: start it with / or ~/\n"
         );
     }
 
@@ -1524,7 +1524,10 @@ mod tests {
 
         let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
 
-        assert!(error.ends_with("has no scan_folders key"), "{error}");
+        assert!(
+            error.ends_with("doesn't say where to look (scan_folders)"),
+            "{error}"
+        );
         assert!(!error.contains("TOML parse error"), "{error}");
     }
 }

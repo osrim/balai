@@ -130,14 +130,14 @@ mod tests {
     #[test]
     fn a_hint_is_its_own_line_after_the_error() {
         let error = anyhow!(Hinted::new(
-            "another balai run is in progress",
-            "wait for it to finish, then run balai clean again"
+            "balai is already running",
+            "wait for it to finish, then try again"
         ));
 
         assert_eq!(
             plain(&error),
-            "error: another balai run is in progress\n\
-             hint: wait for it to finish, then run balai clean again\n"
+            "error: balai is already running\n\
+             hint: wait for it to finish, then try again\n"
         );
     }
 

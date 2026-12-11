@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 use fixture::{Fixture, assert_all_ended, init_repo};
 use pty::{Ended, Pty};
 
-const FOLDERS_QUESTION: &str = "? Which folders should balai look in for repositories?";
-const TARGETS_QUESTION: &str = "? Which targets should run unattended?";
-const FETCH_QUESTION: &str = "? Fetch before each unattended run?";
-const SCHEDULE_QUESTION: &str = "? Run balai clean --unattended on a schedule?";
+const FOLDERS_QUESTION: &str = "? Where are your repositories?";
+const TARGETS_QUESTION: &str = "? What should the automatic run clean?";
+const FETCH_QUESTION: &str = "? Fetch first, to catch work merged since your last fetch?";
+const SCHEDULE_QUESTION: &str = "? Clean automatically?";
 const SPACE: &str = " ";
 const ENTER: &str = "\r";
 
@@ -104,14 +104,16 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(
         screen.contains(
-            "Setup  first run\n\
-             No config yet. Answers go to ~/.config/balai/config.toml.\n\
-             Setup removes nothing. Each run asks before it removes."
+            "Welcome to balai\n\
+             A few questions, then you're set. Nothing is removed here.\n\
+             Answers are saved to ~/.config/balai/config.toml"
         ),
         "{screen}"
     );
     assert!(
-        ended.output.contains("~/code  add  home scan  2 repos"),
+        ended
+            .output
+            .contains("~/code  new  found in home folder  2 repos"),
         "{:?}",
         ended.output
     );
@@ -120,7 +122,7 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
         "scan_folders = [\"~/code\"]\n"
     );
     assert!(
-        screen.contains("? Run balai clean --unattended on a schedule? Off\n"),
+        screen.contains("? Clean automatically? No, only when I run it\n"),
         "{screen}"
     );
     assert!(!screen.contains(TARGETS_QUESTION), "{screen}");
@@ -128,8 +130,8 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
     assert_eq!(launchctl_calls(&fixture), "");
     assert!(
         screen.contains(
-            "Saved ~/.config/balai/config.toml\n\
-             Run balai clean --dry-run to see what a run would do."
+            "Saved to ~/.config/balai/config.toml\n\
+             See what Clean would remove: balai clean --dry-run"
         ),
         "{screen}"
     );
@@ -204,7 +206,7 @@ fn turning_the_schedule_on_writes_and_loads_a_launch_agent_that_runs_an_unattend
          bootstrap gui/<uid> <root>/home/Library/LaunchAgents/io.github.osrim.balai.plist\n"
     );
     assert!(
-        screen.contains("? Run balai clean --unattended on a schedule? Weekdays at 12:00"),
+        screen.contains("? Clean automatically? Weekdays at 12:00"),
         "{screen}"
     );
 }
@@ -351,7 +353,7 @@ fn ctrl_c_while_a_tool_cli_runs_ends_setup_and_the_cli() {
     assert_all_ended(&pids);
 }
 
-const FOLDER_FIELD: &str = "? Folder to look in:";
+const FOLDER_FIELD: &str = "? Folder:";
 
 #[test]
 fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_checked() {
@@ -377,12 +379,12 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
     let screen = screen(&ended);
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(
-        ended.output.contains("+   Type another folder..."),
+        ended.output.contains("+   Add a folder..."),
         "{:?}",
         ended.output
     );
     assert!(
-        screen.contains("projects isn't a scan folder: start it with / or ~/"),
+        screen.contains("projects isn't a full path. Start it with / or ~/"),
         "{screen}"
     );
     assert_eq!(
@@ -452,12 +454,16 @@ fn the_home_scan_never_suggests_a_folder_never_suggest_leaves_out() {
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert!(
-        ended.output.contains("~/code     add  home scan  1 repo"),
+        ended
+            .output
+            .contains("~/code     new  found in home folder  1 repo"),
         "{:?}",
         ended.output
     );
     assert!(
-        ended.output.contains("~/scratch  add  home scan  1 repo"),
+        ended
+            .output
+            .contains("~/scratch  new  found in home folder  1 repo"),
         "{:?}",
         ended.output
     );
@@ -494,10 +500,10 @@ fn the_fetch_step_explains_what_fetching_changes_and_warns_about_agents_that_ask
     let screen = fetch_step_with("/private/tmp/com.apple.launchd.AbC123/Listeners");
 
     for text in [
-        "Unattended runs don't fetch",
-        "a worktree that landed since waits for a later run",
-        "An SSH agent that asks for approval",
-        "may then prompt with nobody at the Mac",
+        "Without a fetch, the automatic run only sees merges your Mac already knows about",
+        "the rest wait for a later run",
+        "an SSH agent that asks for approval",
+        "may pop up while you're away",
     ] {
         assert!(screen.contains(text), "{text}: {screen}");
     }
@@ -509,8 +515,7 @@ fn a_shell_agent_other_than_launchds_gets_a_warning_that_points_to_identity_agen
     let screen = fetch_step_with("/Users/someone/.1password/agent.sock");
 
     for text in [
-        "Your shell's SSH_AUTH_SOCK isn't launchd's",
-        "unattended fetches won't use your shell's SSH agent",
+        "Automatic fetches won't use your shell's SSH agent",
         "IdentityAgent in ~/.ssh/config",
     ] {
         assert!(screen.contains(text), "{text}: {screen}");
@@ -527,7 +532,7 @@ fn setup_without_a_terminal_stops_with_an_error_and_writes_nothing() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert_eq!(
         stderr,
-        "error: balai setup asks about each setting, so it needs a terminal\n\
+        "error: balai setup asks about each setting, so run it in a terminal\n\
          hint: run balai setup in a terminal\n"
     );
     assert!(!config_path(&fixture).exists());
@@ -662,12 +667,12 @@ fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_u
         config
     );
     assert!(
-        screen.ends_with("Run balai clean --dry-run to see what a run would do."),
+        screen.ends_with("See what Clean would remove: balai clean --dry-run"),
         "{screen}"
     );
 }
 
-const TIME_FIELD: &str = "? Time:";
+const TIME_FIELD: &str = "? Time (24-hour):";
 
 #[test]
 fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_choices() {
@@ -696,11 +701,11 @@ fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_c
     let screen = screen(&ended);
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(
-        screen.contains("25:00 isn't a time: type it as HH:MM, such as 09:30"),
+        screen.contains("25:00 isn't a time. Type it as HH:MM, such as 09:30"),
         "{screen}"
     );
     assert!(
-        screen.contains("? Run balai clean --unattended on a schedule? Weekdays at 07:30"),
+        screen.contains("? Clean automatically? Weekdays at 07:30"),
         "{screen}"
     );
     let plist = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
@@ -727,7 +732,7 @@ fn a_launch_agent_setup_did_not_write_stops_setup_before_it_asks() {
     assert_eq!(ended.status.code(), Some(1), "{screen}");
     assert!(
         screen.contains(
-            "error: can't read the schedule in ~/Library/LaunchAgents/io.github.osrim.balai.plist\n\
+            "error: can't read the automatic run's settings in ~/Library/LaunchAgents/io.github.osrim.balai.plist\n\
              hint: run launchctl bootout gui/<uid>/io.github.osrim.balai, remove the file, \
              then run balai setup again"
         ),
@@ -762,7 +767,7 @@ fn a_launch_agent_launchd_refuses_fails_setup_with_launchctls_error() {
     assert_eq!(ended.status.code(), Some(1), "{screen}");
     assert!(
         screen.ends_with(
-            "Saved ~/.config/balai/config.tomlerror: launchctl bootstrap failed with exit code \
+            "Saved to ~/.config/balai/config.tomlerror: launchctl bootstrap failed with exit code \
              5: Bootstrap failed: 5: Input/output error"
         ),
         "{screen}"
@@ -841,7 +846,7 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
     assert_eq!(ended.status.code(), Some(1), "{screen}");
     assert!(
         ended.output.contains(
-            "~/.config/balai/config.toml changed while setup was open, so setup saved nothing: \
+            "~/.config/balai/config.toml changed while setup was open, so nothing was saved: \
              run balai setup again"
         ),
         "{:?}",
@@ -886,14 +891,14 @@ fn a_tools_folder_starts_unchecked_says_the_weekly_check_asks_again_and_saving_w
     assert!(
         ended
             .output
-            .contains("[ ] ~/conductor/workspaces  add  Conductor  1 repo"),
+            .contains("[ ] ~/conductor/workspaces  new  Conductor  1 repo"),
         "{:?}",
         ended.output
     );
     assert!(
         ended.output.contains(
-            "~/conductor/workspaces: Conductor, 1 repo, looks 2 levels down. \
-             Unchecked, the weekly check asks again."
+            "~/conductor/workspaces: used by Conductor, 1 repo, looks 2 levels deep. \
+             Unchecked, balai asks again next week."
         ),
         "{:?}",
         ended.output
@@ -964,14 +969,14 @@ fn a_scan_folder_too_shallow_for_a_tool_starts_on_its_new_depth() {
     assert!(
         ended
             .output
-            .contains("[x] ~/conductor/workspaces  depth 1 \u{2192} 2  Conductor  1 repo"),
+            .contains("[x] ~/conductor/workspaces  1 \u{2192} 2 levels deep  Conductor  1 repo"),
         "{:?}",
         ended.output
     );
     assert!(
         ended
             .output
-            .contains("[x] ~/code                                          1 repo"),
+            .contains("[x] ~/code                                                1 repo"),
         "{:?}",
         ended.output
     );
@@ -989,8 +994,8 @@ fn space_keeps_a_too_shallow_scan_folders_depth_then_removes_it() {
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert!(
         ended.output.contains(
-            "~/conductor/workspaces: Conductor, 1 repo, looks 1 level down. \
-             Kept at depth 1, the weekly check asks again."
+            "~/conductor/workspaces: used by Conductor, 1 repo, looks 1 level deep. \
+             Stays at 1 level, balai asks again next week."
         ),
         "{:?}",
         ended.output
@@ -1005,7 +1010,7 @@ fn space_keeps_a_too_shallow_scan_folders_depth_then_removes_it() {
     assert!(
         ended
             .output
-            .contains("~/conductor/workspaces: Conductor, 1 repo. Unchecked, setup removes it."),
+            .contains("~/conductor/workspaces: used by Conductor, 1 repo. Unchecked, balai stops looking here."),
         "{:?}",
         ended.output
     );
@@ -1038,11 +1043,11 @@ fn a_tool_config_setup_cant_read_shows_dimmed_below_the_scan_folder_rows() {
             .unwrap_or_else(|| panic!("{text:?} in {:?}", ended.output))
     };
     let lines = [
-        "[ ] ~/.t3/worktrees  add  T3 Code  1 repo",
+        "[ ] ~/.t3/worktrees  new  T3 Code  1 repo",
         "\x1b[2mtool config unreadable: T3 Code",
         "\x1b[2m  ~/.t3/userdata/settings.json: worktreesDirectory isn't a path",
         "\x1b[2m  default used: ~/.t3/worktrees",
-        "+   Type another folder...",
+        "+   Add a folder...",
     ];
     let positions: Vec<usize> = lines.iter().map(|line| at(line)).collect();
     assert!(positions.is_sorted(), "{:?}", ended.output);
@@ -1064,7 +1069,7 @@ fn a_tool_cli_that_runs_past_2_seconds_falls_back_to_the_tools_config() {
     let ended = session.finish();
 
     assert!(
-        ended.output.contains("[ ] ~/src  add  ghq  1 repo"),
+        ended.output.contains("[ ] ~/src  new  ghq  1 repo"),
         "{:?}",
         ended.output
     );

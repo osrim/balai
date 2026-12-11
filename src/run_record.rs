@@ -224,7 +224,7 @@ mod tests {
         };
         let worktrees = LeftBehind {
             failed_steps: vec!["app: can't fetch".to_owned()],
-            skipped_checks: vec!["pull request check: can't find gh".to_owned()],
+            skipped_checks: vec!["pull requests: can't find gh".to_owned()],
             reviews: vec![Held::path(
                 "worktrees",
                 Path::new("/w/app-work"),

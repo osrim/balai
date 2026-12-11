@@ -1,2 +1,2 @@
 error: balai clean needs a terminal that can move the cursor (TERM=dumb)
-hint: run balai clean --dry-run to see the plan
+hint: run balai clean --dry-run to see what it would remove

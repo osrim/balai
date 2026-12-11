@@ -20,7 +20,7 @@ use crate::style;
 use crate::term::Decision;
 
 const NAME: &str = "containers";
-const NO_RUNTIME: &str = "containers: no Docker daemon or Podman machine is running";
+const NO_RUNTIME: &str = "containers: Docker and Podman aren't running";
 const AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const CHECKING: &str = "Checking";
 const PRUNING: &str = "Pruning";
@@ -428,8 +428,8 @@ impl<'a> Containers<'a> {
         let parts: Vec<String> = [
             (
                 count("container"),
-                "stopped container with its data",
-                "stopped containers with their data",
+                "stopped container and its data",
+                "stopped containers and their data",
             ),
             (count("image"), "image", "images"),
             (count("network"), "network", "networks"),
@@ -514,6 +514,7 @@ impl Target for Containers<'_> {
         Box::new(Listing {
             containers: self,
             width: view.width,
+            dry_run: view.dry_run,
         })
     }
 
@@ -637,6 +638,7 @@ impl Target for Containers<'_> {
 struct Listing<'a> {
     containers: &'a Containers<'a>,
     width: usize,
+    dry_run: bool,
 }
 
 impl Render for Listing<'_> {
@@ -644,13 +646,12 @@ impl Render for Listing<'_> {
         let containers = self.containers;
         for planned in containers.with_work() {
             writeln!(f)?;
-            plan::write_heading(
+            plan::write_action(
                 f,
                 decision,
-                self.width,
-                (style::DONE_MARK, style::DONE),
+                (self.width, self.dry_run),
                 &format!("Prune {}", planned.runtime.name()),
-                "size unknown",
+                "size unknown until it runs",
             )?;
             let kind_width = planned
                 .candidates
@@ -665,7 +666,7 @@ impl Render for Listing<'_> {
         if containers.planned.is_empty() && containers.plan_failures.is_empty() {
             writeln!(f)?;
             let heading = decision.style(style::HEADING);
-            writeln!(f, "{heading}Skipped checks{heading:#}")?;
+            writeln!(f, "{heading}Couldn't check{heading:#}")?;
             writeln!(f, "  {NO_RUNTIME}")?;
             plan::write_hint(
                 f,
@@ -698,7 +699,7 @@ impl Render for Outcome<'_> {
                 writeln!(f)?;
                 writeln!(
                     f,
-                    "Didn't prune {}.",
+                    "Skipped pruning {}.",
                     join_and(&self.containers.names_with_work())
                 )?;
             }
@@ -890,7 +891,7 @@ mod tests {
 
         assert_eq!(
             render(&*containers.listing(VIEW)),
-            "\n+ Prune Docker  size unknown\n  \
+            "\n+ Prune Docker  size unknown until it runs\n  \
              container  old-web-1\n  \
              container  never-started\n  \
              image      redis:7.0, redis:7\n  \
@@ -940,7 +941,7 @@ mod tests {
 
         assert_eq!(
             render(&*containers.listing(VIEW)),
-            "\n+ Prune Docker  size unknown\n  container  old-web-1\n  image      redis:7\n"
+            "\n+ Prune Docker  size unknown until it runs\n  container  old-web-1\n  image      redis:7\n"
         );
         assert!(!containers.has_failed_steps());
     }
@@ -957,7 +958,7 @@ mod tests {
         applied.unwrap();
         assert_eq!(
             script.questions,
-            ["Remove 2 stopped containers with their data, 2 images and 1 network from Docker?"]
+            ["Remove 2 stopped containers and their data, 2 images and 1 network from Docker?"]
         );
         assert_eq!(
             fakes.calls()[6..],
@@ -1028,7 +1029,7 @@ mod tests {
         assert_eq!(containers.planned_size(), Some(Size::UNKNOWN));
         assert_eq!(
             render(&*containers.listing(VIEW)),
-            "\n+ Prune Podman  size unknown\n  container  old-web-1\n  network    old_net\n  \
+            "\n+ Prune Podman  size unknown until it runs\n  container  old-web-1\n  network    old_net\n  \
              network    old_default\n"
         );
         assert_eq!(
@@ -1042,7 +1043,7 @@ mod tests {
         applied.unwrap();
         assert_eq!(
             script.questions,
-            ["Remove 1 stopped container with its data and 2 networks from Podman?"]
+            ["Remove 1 stopped container and its data and 2 networks from Podman?"]
         );
         assert_eq!(
             fakes.calls()[6..],
@@ -1091,14 +1092,14 @@ mod tests {
         assert!(script.questions.is_empty());
         assert_eq!(
             render(&*containers.listing(VIEW)),
-            "\nSkipped checks\n  containers: no Docker daemon or Podman machine is running\n    \
+            "\nCouldn't check\n  containers: Docker and Podman aren't running\n    \
              hint: start Docker or a Podman machine, or set enabled = false in \
              [targets.containers]\n"
         );
         assert!(!containers.has_failed_steps());
         assert_eq!(
             containers.left_behind().skipped_checks,
-            ["containers: no Docker daemon or Podman machine is running"]
+            ["containers: Docker and Podman aren't running"]
         );
     }
 
@@ -1166,7 +1167,7 @@ mod tests {
         assert!(!fakes.calls().iter().any(|call| call.contains("prune")));
         assert_eq!(
             render(&*containers.outcome(VIEW)),
-            "\nDidn't prune Docker.\n"
+            "\nSkipped pruning Docker.\n"
         );
         assert_eq!(containers.freed(), None);
         let held: Vec<String> = containers
@@ -1198,7 +1199,7 @@ mod tests {
 
         assert_eq!(
             render(&*containers.listing(VIEW)),
-            "\n+ Prune Docker  size unknown\n  container  web\\u{1b}[2J\n"
+            "\n+ Prune Docker  size unknown until it runs\n  container  web\\u{1b}[2J\n"
         );
     }
 

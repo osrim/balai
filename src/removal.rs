@@ -306,7 +306,11 @@ impl Render for Report<'_> {
             }
         }
         if summary.pruned > 0 {
-            writeln!(f, "Pruned {}.", count(summary.pruned, "stale record"))?;
+            writeln!(
+                f,
+                "Cleaned up git's records of {}.",
+                count(summary.pruned, "deleted worktree")
+            )?;
         }
         let kept = summary.kept_clauses();
         for line in display::wrap_units(kept.iter().map(String::as_str), self.width, 2) {
@@ -339,13 +343,13 @@ impl Summary {
     /// The Kept line's clauses, each a unit it may wrap between; empty when nothing was kept.
     fn kept_clauses(&self) -> Vec<String> {
         let clauses: Vec<String> = [
-            (self.kept_landed, "landed worktree"),
-            (self.kept_reviews, "reviewed worktree"),
-            (self.unreviewed, "unreviewed worktree"),
+            (self.kept_landed, "merged worktree", ""),
+            (self.kept_reviews, "worktree", " you decided on"),
+            (self.unreviewed, "undecided worktree", ""),
         ]
         .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, noun)| count(n, noun))
+        .filter(|(n, _, _)| *n > 0)
+        .map(|(n, noun, rest)| format!("{}{rest}", count(n, noun)))
         .collect();
         let last = clauses.len().saturating_sub(1);
         clauses
@@ -372,14 +376,14 @@ impl Summary {
     /// What was removed, each kind with the verb of its outcome line; `None` when nothing was.
     fn removed_clauses(&self) -> Option<String> {
         let landed = self.removed - self.removed_reviews;
-        let reviewed = count(self.removed_reviews, "reviewed worktree");
+        let reviewed = format!("{} you chose", count(self.removed_reviews, "worktree"));
         match (landed, self.removed_reviews) {
             (0, 0) => None,
             (0, _) => Some(format!("Deleted {reviewed}")),
-            (_, 0) => Some(format!("Removed {}", count(landed, "landed worktree"))),
+            (_, 0) => Some(format!("Removed {}", count(landed, "merged worktree"))),
             (_, _) => Some(format!(
                 "Removed {} and deleted {reviewed}",
-                count(landed, "landed worktree")
+                count(landed, "merged worktree")
             )),
         }
     }
@@ -407,7 +411,7 @@ mod tests {
         worktree_on_non_utf8_branch,
     };
 
-    const QUESTION: &str = "? What should balai do with this worktree?";
+    const QUESTION: &str = "? What should happen to this worktree?";
 
     fn size(bytes: u64) -> Size {
         Size {
@@ -450,7 +454,7 @@ mod tests {
         unicode
     }
 
-    /// Screen 18: four landed worktrees and a review removed, four reviews kept.
+    /// Screen 18: four merged worktrees and a review removed, four reviews kept.
     fn screen_18() -> Summary {
         Summary {
             asked: true,
@@ -468,7 +472,7 @@ mod tests {
         }
     }
 
-    /// Screen 19: one of four landed worktrees kept because its HEAD moved.
+    /// Screen 19: one of four merged worktrees kept because its HEAD moved.
     fn screen_19() -> Summary {
         Summary {
             asked: true,
@@ -508,7 +512,7 @@ mod tests {
         let styled = render(&screen_19(), STYLED);
 
         assert!(
-            styled.starts_with("\n\x1b[1mRemoved 3 landed worktrees. Freed 44.6 MB.\x1b[0m\n"),
+            styled.starts_with("\n\x1b[1mRemoved 3 merged worktrees. Freed 44.6 MB.\x1b[0m\n"),
             "{styled:?}"
         );
         assert!(
@@ -542,7 +546,7 @@ mod tests {
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nRemoved 2 landed worktrees. Freed at least 24.6 kB.\n"
+            "\nRemoved 2 merged worktrees. Freed at least 24.6 kB.\n"
         );
     }
 
@@ -561,8 +565,8 @@ mod tests {
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nRemoved 1 landed worktree and deleted 1 reviewed worktree. Freed 2.0 kB.\n\
-Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktree.\n"
+            "\nRemoved 1 merged worktree and deleted 1 worktree you chose. Freed 2.0 kB.\n\
+Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.\nKept 1 worktree you decided on.\n"
         );
     }
 
@@ -578,7 +582,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nDeleted 2 reviewed worktrees. Freed 2.0 kB.\n"
+            "\nDeleted 2 worktrees you chose. Freed 2.0 kB.\n"
         );
     }
 
@@ -592,7 +596,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nNothing removed.\nKept 2 reviewed worktrees.\n"
+            "\nNothing removed.\nKept 2 worktrees you decided on.\n"
         );
     }
 
@@ -626,20 +630,20 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         for (summary, line) in [
             (
                 kept(0, 3, 28),
-                "Kept 3 reviewed worktrees and 28 unreviewed worktrees.",
+                "Kept 3 worktrees you decided on and 28 undecided worktrees.",
             ),
             (
                 kept(0, 1, 1),
-                "Kept 1 reviewed worktree and 1 unreviewed worktree.",
+                "Kept 1 worktree you decided on and 1 undecided worktree.",
             ),
             (
                 kept(2, 3, 0),
-                "Kept 2 landed worktrees and 3 reviewed worktrees.",
+                "Kept 2 merged worktrees and 3 worktrees you decided on.",
             ),
-            (kept(0, 0, 3), "Kept 3 unreviewed worktrees."),
+            (kept(0, 0, 3), "Kept 3 undecided worktrees."),
             (
                 kept(2, 1, 2),
-                "Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
+                "Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
             ),
         ] {
             assert_eq!(kept_line(&summary, 80), format!("{line}\n"));
@@ -651,15 +655,15 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         for (summary, lines) in [
             (
                 kept(0, 1, 2),
-                "Kept 1 reviewed worktree\n  and 2 unreviewed worktrees.\n",
+                "Kept 1 worktree you decided on\n  and 2 undecided worktrees.\n",
             ),
             (
                 kept(2, 1, 2),
-                "Kept 2 landed worktrees, 1 reviewed worktree\n  and 2 unreviewed worktrees.\n",
+                "Kept 2 merged worktrees,\n  1 worktree you decided on\n  and 2 undecided worktrees.\n",
             ),
             (
                 kept(120, 13, 67),
-                "Kept 120 landed worktrees, 13 reviewed worktrees\n  and 67 unreviewed worktrees.\n",
+                "Kept 120 merged worktrees,\n  13 worktrees you decided on\n  and 67 undecided worktrees.\n",
             ),
         ] {
             assert_eq!(kept_line(&summary, 48), lines);
@@ -672,7 +676,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
 
         assert!(
             styled.ends_with(
-                "\nKept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.\n"
+                "\nKept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.\n"
             ),
             "{styled:?}"
         );
@@ -696,7 +700,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         assert_eq!(summary.kept_landed, 2);
         assert_eq!(
             report(&summary),
-            "\nNothing removed.\nKept 2 landed worktrees.\n"
+            "\nNothing removed.\nKept 2 merged worktrees.\n"
         );
     }
 
@@ -765,8 +769,8 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
 
         assert_eq!(
             shown,
-            "\n\x1b[1mRemoved 2 landed worktrees and deleted 1\x1b[0m\n\
-\x1b[1m  reviewed worktree. Freed 41.0 kB.\x1b[0m\n"
+            "\n\x1b[1mRemoved 2 merged worktrees and deleted 1\x1b[0m\n\
+\x1b[1m  worktree you chose. Freed 41.0 kB.\x1b[0m\n"
         );
     }
 
@@ -863,7 +867,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         )
     }
 
-    /// Two landed worktrees, `failing` and `other`, where `failing` moved on since the plan.
+    /// Two merged worktrees, `failing` and `other`, where `failing` moved on since the plan.
     fn two_removals_one_failing(on_terminal: bool) -> (Fixture, Summary, Script) {
         let fixture = Fixture::new();
         let failing = fixture.worktree("failing");
@@ -889,7 +893,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
                 r#"Removing worktrees ["app failing", "app other"]"#.to_owned(),
                 "started 0".to_owned(),
                 "finished 0".to_owned(),
-                "  x failed   app  failing  HEAD moved since the plan\n".to_owned(),
+                "  x failed   app  failing  new commit since balai looked\n".to_owned(),
                 "started 1".to_owned(),
                 "finished 1".to_owned(),
                 format!("  + removed  app  other    {other_size}\n"),
@@ -911,7 +915,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
                 "started 0".to_owned(),
                 removing("failing", &fixture),
                 "finished 0".to_owned(),
-                "  failed: HEAD moved since the plan\n".to_owned(),
+                "  failed: new commit since balai looked\n".to_owned(),
                 "started 1".to_owned(),
                 removing("other", &fixture),
                 "finished 1".to_owned(),
@@ -1105,10 +1109,10 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
 
         assert_eq!(answer.questions.len(), 1);
         let question = &answer.questions[0];
-        assert!(question.contains("2 landed worktrees"), "{question}");
+        assert!(question.contains("2 merged worktrees"), "{question}");
         assert!(question.contains(" kB"), "{question}");
         assert!(
-            question.ends_with(" and prune stale records in 1 repository?"),
+            question.ends_with(" and clean up git's records of deleted worktrees in 1 repository?"),
             "{question}"
         );
     }
@@ -1132,7 +1136,10 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
 
         run(&plan, Path::new("/Users/dev"), &mut answer);
 
-        assert_eq!(answer.questions, ["Prune stale records in 2 repositories?"]);
+        assert_eq!(
+            answer.questions,
+            ["Clean up git's records of deleted worktrees in 2 repositories?"]
+        );
     }
 
     #[test]
@@ -1176,11 +1183,13 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         assert!(!fixture.records().contains(&text(&gone)));
         assert_eq!(summary.pruned, 1);
         assert!(
-            report(&summary).contains("\nPruned 1 stale record.\n"),
+            report(&summary).contains("\nCleaned up git's records of 1 deleted worktree.\n"),
             "{summary}"
         );
         assert!(
-            report(&summary).starts_with("\nNothing removed.\nPruned 1 stale record.\n"),
+            report(&summary).starts_with(
+                "\nNothing removed.\nCleaned up git's records of 1 deleted worktree.\n"
+            ),
             "{summary}"
         );
     }
@@ -1436,7 +1445,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         assert!(fixture.has_branch("feature"));
         assert_eq!(summary.removed, 0);
         let failure = format!("{:#}", summary.failures[0].error);
-        assert!(failure.contains("branch changed"), "{failure}");
+        assert!(failure.contains("switched branch"), "{failure}");
     }
 
     #[test]
@@ -1604,6 +1613,6 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
         let failure = format!("{:#}", summary.failures[0].error);
-        assert!(failure.contains("HEAD moved"), "{failure}");
+        assert!(failure.contains("new commit since"), "{failure}");
     }
 }

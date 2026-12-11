@@ -23,7 +23,7 @@ use crate::worktrees::Found;
 
 /// git's own grace period before `git prune` removes a temporary file.
 const MINIMUM_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
-const REMOVING: &str = "Removing git temporary files";
+const REMOVING: &str = "Removing leftover git fetch files";
 
 /// The temporary files a fetch that stopped halfway left in each repository's objects, once
 /// they are 14 days old.
@@ -71,10 +71,7 @@ impl<'a> GitTmp<'a> {
             files: Vec::new(),
             skipped_checks: unreported_discovery.skipped_checks,
             failures: unreported_discovery.failures,
-            noun: Noun {
-                one: "git temporary file".to_owned(),
-                many: "git temporary files".to_owned(),
-            },
+            noun: Noun::of("git-tmp"),
             removal: Removal::default(),
         }
     }
@@ -172,6 +169,7 @@ impl Target for GitTmp<'_> {
         Box::new(Listing {
             tmp: self,
             width: view.width,
+            dry_run: view.dry_run,
         })
     }
 
@@ -299,6 +297,7 @@ fn temporary_files(folder: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
 struct Listing<'a> {
     tmp: &'a GitTmp<'a>,
     width: usize,
+    dry_run: bool,
 }
 
 impl Render for Listing<'_> {
@@ -306,11 +305,10 @@ impl Render for Listing<'_> {
         let tmp = self.tmp;
         if !tmp.files.is_empty() {
             writeln!(f)?;
-            plan::write_heading(
+            plan::write_action(
                 f,
                 decision,
-                self.width,
-                (style::DONE_MARK, style::DONE),
+                (self.width, self.dry_run),
                 &format!("Remove {}", tmp.noun.count(tmp.files.len())),
                 &tmp.total().to_string(),
             )?;
@@ -478,7 +476,7 @@ mod tests {
             ]
         );
         assert!(tmp.total().bytes >= 10_030, "{:?}", tmp.files);
-        assert_eq!(tmp.dry_run_work(), ["remove 4 git temporary files"]);
+        assert_eq!(tmp.dry_run_work(), ["remove 4 leftover git fetch files"]);
     }
 
     #[test]
@@ -558,7 +556,7 @@ mod tests {
 
         assert_eq!(
             render(&*tmp.listing(VIEW)),
-            "\n+ Remove 3 git temporary files  800.0 MB\n  \
+            "\n+ Remove 3 leftover git fetch files  800.0 MB\n  \
              app    2 files  800.0 MB\n  \
              infra  1 file     1.0 kB\n"
         );
@@ -581,12 +579,12 @@ mod tests {
         applied.unwrap();
         assert_eq!(
             script.questions,
-            [format!("Remove 2 git temporary files ({total})?")]
+            [format!("Remove 2 leftover git fetch files ({total})?")]
         );
         assert!(!one.exists() && !two.exists());
         assert_eq!(
             render(&*tmp.outcome(VIEW)),
-            format!("\nRemoved 2 git temporary files. Freed {total}.\n")
+            format!("\nRemoved 2 leftover git fetch files. Freed {total}.\n")
         );
         assert_eq!(tmp.freed(), Some(total));
         assert!(!tmp.has_failed_steps());
@@ -606,7 +604,7 @@ mod tests {
         assert!(kept.exists());
         assert_eq!(
             render(&*tmp.outcome(VIEW)),
-            "\nKept 1 git temporary file.\n"
+            "\nKept 1 leftover git fetch file.\n"
         );
     }
 
@@ -639,7 +637,7 @@ mod tests {
         assert!(resumed.exists());
         assert_eq!(
             render(&*tmp.outcome(VIEW)),
-            "\nKept 1 git temporary file.\n"
+            "\nKept 1 leftover git fetch file.\n"
         );
         assert!(!tmp.has_failed_steps());
     }
@@ -658,7 +656,7 @@ mod tests {
         assert_eq!(
             render(&*tmp.listing(VIEW)),
             format!(
-                "\nFailed\n  x {}: refused to remove a path outside your home folder\n",
+                "\nFailed\n  x {}: won't remove a path outside your home folder\n",
                 kept.display()
             )
         );

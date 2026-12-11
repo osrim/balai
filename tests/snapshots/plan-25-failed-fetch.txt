@@ -1,9 +1,9 @@
-Clean worktrees  dry run
+Clean  dry run, nothing will be removed
 
-✓ Remove 1 landed worktree  42.0 MB · deletes 1 branch
+✓ Would remove 1 merged worktree  42.0 MB · and its branch
   in webapp
 
-? Review 2 worktrees  876.5 kB
+? Decide on 2 worktrees  876.5 kB
   ✗ fetch failed  infra  feat/alerts-v2       401.4 kB
   ✗ fetch failed  infra  spike/eks-karpenter  475.1 kB  PR #74 closed
 
@@ -15,5 +15,6 @@ Failed
     and the repository exists.
     hint: check the URL of origin and your network, then run balai again
 
-Dry run, nothing removed. Run balai clean to remove 1 worktree and review 2.
---verbose lists every worktree and its folder.
+Dry run complete, nothing removed. Run balai clean to remove 1 worktree and
+decide on 2.
+Add --verbose to see every worktree and its folder.

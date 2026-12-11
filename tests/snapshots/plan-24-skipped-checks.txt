@@ -1,14 +1,14 @@
-Clean worktrees  dry run
+Clean  dry run, nothing will be removed
 
-? Review 2 worktrees  2.5 MB
+? Decide on 2 worktrees  2.5 MB
   > PR open    balai  fix/size-lower-bound    2.0 MB  #67
   x PR closed  infra  spike/eks-karpenter   475.1 kB  #74
 
-Skipped checks
-  pull request check: gh can't confirm a login to github.com
-    2 worktrees stay under Review
+Couldn't check
+  pull requests: gh isn't logged in to github.com
+    2 worktrees wait for your decision
     hint: run gh auth login, then run balai again
-  scan folder not found: ~/code
+  folder not found: ~/code
     hint: fix scan_folders in ~/.config/balai/config.toml
-  scan folder has no repositories 1 level down: ~/work
-    hint: set a depth if repositories sit deeper
+  no repositories 1 level down: ~/work
+    hint: if repositories sit deeper, set a depth for it in the config

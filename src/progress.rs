@@ -9,8 +9,8 @@ use crate::style;
 use crate::term::Decision;
 
 pub const CHECKING: &str = "Checking worktrees";
-pub const FETCHING: &str = "Fetching repositories";
-pub const LOOKING_UP: &str = "Looking up pull requests";
+pub const FETCHING: &str = "Fetching latest changes";
+pub const LOOKING_UP: &str = "Checking pull requests on GitHub";
 pub const MEASURING: &str = "Measuring sizes";
 pub const REMOVING: &str = "Removing worktrees";
 
@@ -72,7 +72,7 @@ impl State {
     fn new(phase: Phase, now: Instant) -> Self {
         let (activity, items, count) = match phase {
             Phase::Discovery { scan_folders } => (
-                format!("Finding repositories under {}", scan_folders.join(", ")),
+                format!("Finding repositories in {}", scan_folders.join(", ")),
                 Vec::new(),
                 None,
             ),
@@ -373,7 +373,7 @@ mod tests {
         [
             (
                 "progress-03-discovery",
-                line("Finding repositories under ~/projects, ~/work", None, None),
+                line("Finding repositories in ~/projects, ~/work", None, None),
             ),
             (
                 "progress-04-fetch",
@@ -441,7 +441,7 @@ mod tests {
         let slow = &screens()[2].1;
         assert_eq!(
             slow.render(80, STYLED),
-            "⠹ Fetching repositories, 11 of 12: legacy-api \x1b[2m(24 s)\x1b[0m"
+            "⠹ Fetching latest changes, 11 of 12: legacy-api \x1b[2m(24 s)\x1b[0m"
         );
     }
 
@@ -451,7 +451,7 @@ mod tests {
 
         assert_eq!(
             ascii.render(80, ASCII),
-            "Fetching repositories, 11 of 12: legacy-api (24 s)"
+            "Fetching latest changes, 11 of 12: legacy-api (24 s)"
         );
     }
 
@@ -461,7 +461,7 @@ mod tests {
 
         assert_eq!(
             line.render(40, NO_COLOR),
-            "⠹ Fetching repositories, 3 of 12: a-ver"
+            "⠹ Fetching latest changes, 3 of 12: a-v"
         );
         assert_eq!(measure_text_width(&line.render(40, NO_COLOR)), 39);
     }
@@ -471,10 +471,10 @@ mod tests {
         let line = line(LOOKING_UP, Some((2, 3)), Some("webapp"));
 
         assert_eq!(
-            line.render(36, NO_COLOR),
-            "⠹ Looking up pull requests, 2 of 3"
+            line.render(44, NO_COLOR),
+            "⠹ Checking pull requests on GitHub, 2 of 3"
         );
-        assert_eq!(line.render(30, NO_COLOR), "⠹ Looking up pull req, 2 of 3");
+        assert_eq!(line.render(30, NO_COLOR), "⠹ Checking pull reque, 2 of 3");
     }
 
     #[test]
@@ -484,7 +484,7 @@ mod tests {
             ..line(FETCHING, Some((11, 12)), Some("legacy-api"))
         };
 
-        assert_eq!(line.render(30, NO_COLOR), "⠹ Fetching r, 11 of 12 (24 s)");
+        assert_eq!(line.render(30, NO_COLOR), "⠹ Fetching l, 11 of 12 (24 s)");
     }
 
     #[test]
@@ -504,7 +504,7 @@ mod tests {
 
         assert_eq!(
             state.line(Instant::now(), SPINNING),
-            line("Finding repositories under ~/projects, ~/work", None, None)
+            line("Finding repositories in ~/projects, ~/work", None, None)
         );
     }
 
@@ -653,7 +653,7 @@ mod tests {
         assert!(
             written
                 .text()
-                .starts_with("\r⠋ Finding repositories under ~/projects\x1b[K"),
+                .starts_with("\r⠋ Finding repositories in ~/projects\x1b[K"),
             "{:?}",
             written.text()
         );
@@ -690,7 +690,7 @@ mod tests {
 
         assert_eq!(
             written.text(),
-            "\rFinding repositories under ~/projects\x1b[K\r\x1b[K"
+            "\rFinding repositories in ~/projects\x1b[K\r\x1b[K"
         );
     }
 
@@ -720,7 +720,7 @@ mod tests {
 
         assert_eq!(
             text,
-            "\rFinding repositories under ~/projects\x1b[K\r\x1b[K  + removed  app  feature  1.2 kB\n\rFinding repositories under ~/projects\x1b[K"
+            "\rFinding repositories in ~/projects\x1b[K\r\x1b[K  + removed  app  feature  1.2 kB\n\rFinding repositories in ~/projects\x1b[K"
         );
     }
 

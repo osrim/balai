@@ -10,8 +10,8 @@ Mac.
 
 ## Features
 
-- Removes git worktrees whose work has landed in the default branch or in a
-  merged pull request, along with a local branch that points at the landed
+- Removes git worktrees whose work is merged into the default branch or
+  through a pull request, along with a local branch that points at the merged
   commit.
 - Asks about every other idle worktree, one at a time. You can keep it, keep
   it and the rest without more questions, open its pull request in your
@@ -32,22 +32,22 @@ Mac.
 
 ## Safety
 
-balai removes a worktree automatically only when its work has landed, which
+balai removes a worktree automatically only when its work is merged, which
 means one of these is true:
 
 - The worktree's HEAD is in the default branch.
 - The worktree's HEAD is the exact commit of a merged pull request.
 
-Removing a landed worktree also removes its gitignored files, such as `.env`
+Removing a merged worktree also removes its gitignored files, such as `.env`
 and local config.
 
-When balai can't be certain that the work landed, it keeps the worktree, and
+When balai can't be certain that the work is merged, it keeps the worktree, and
 interactive mode asks you about it. Two common cases:
 
 - The pull request was closed without merging. balai asks about each of these
   worktrees, and offers to open the repository before you decide.
 - The remote branch was deleted. A deleted branch alone doesn't prove that the
-  work landed.
+  work is merged.
 
 ## Install
 
@@ -147,19 +147,20 @@ folder, setup suggests that one, and lists a settings file it can't read below
 the suggestions. A suggestion starts unchecked, and a scan folder too shallow
 for a tool's folder starts on the deeper depth. Then setup asks whether to turn on the
 [schedule](#schedule). While the schedule is on, it also asks which targets
-run unattended and whether unattended runs fetch. It writes the
+run unattended and whether automatic runs fetch. It writes the
 [config](#config), and the LaunchAgent when the schedule is on.
 
-`balai` with no command opens the home screen at the top of your terminal. It
-starts Clean (`balai clean`), Dry run (`balai clean --dry-run`) or Setup
+`balai` with no command opens the home screen at the top of your terminal.
+Under the name, a status line shows when the last clean ran and what it did,
+and when the automatic run is due. It starts Clean (`balai clean`), Dry run (`balai clean --dry-run`) or Setup
 (`balai setup`): pick one with the arrow keys and Enter, or with its number. `q`, Esc or Ctrl-C quits
 and leaves the screen above the prompt. balai exits when the run ends, with
 the run's exit code. The home screen needs a terminal; `balai --help` lists
 the commands.
 
-After an unattended run, the home screen shows one notice line when there is
+After an automatic run, the home screen shows one notice line when there is
 something to do: the schedule missed two runs, a setup error stopped the run,
-a step failed, or candidates wait for you. Clean clears it.
+a step failed, or worktrees and other items wait for you. Clean clears it.
 
 1. See the plan. A dry run (`--dry-run`, or `-n`) removes nothing and asks
    nothing:
@@ -168,7 +169,7 @@ a step failed, or candidates wait for you. Clean clears it.
    balai clean --dry-run
    ```
 
-   A dry run sums up the landed worktrees in one line. To list every worktree
+   A dry run sums up the merged worktrees in one line. To list every worktree
    with its folder, add `--verbose` (or `-v`):
 
    ```sh
@@ -182,7 +183,7 @@ a step failed, or candidates wait for you. Clean clears it.
    ```
 
    balai shows the plan in a full-screen view and asks every question there
-   before it removes anything: once for the landed worktrees, then about each
+   before it removes anything: once for the merged worktrees, then about each
    remaining idle worktree, then once for the
    [Worktrunk](https://github.com/max-sixty/worktrunk) trash older than 24
    hours, and once for git's temporary files older than 14 days. Each answer
@@ -207,18 +208,18 @@ scan folders. To select only one of them, give its path. `--repo` limits the
 worktrees, the Worktrunk trash, and git's temporary files to the repositories
 you name, and leaves out the path, command, and container targets.
 
-For a scheduler, such as a LaunchAgent or cron, run an unattended run:
+For a scheduler, such as a LaunchAgent or cron, start an automatic run:
 
 ```sh
 balai clean --unattended
 ```
 
-An unattended run needs no terminal and asks nothing. It removes what meets
+An automatic run needs no terminal and asks nothing. It removes what meets
 the rules and keeps every review. Unless you set `unattended_fetch = true`, it
-doesn't fetch, so the landed check uses the default branch as last fetched,
-and a worktree that landed since then waits for a later run. It runs only the
-targets whose table sets `unattended = true` (see [Config](#config)). When
-another run holds the lock, it says so and exits with 0. Each unattended run
+doesn't fetch, so the merge check uses the default branch as last fetched,
+and a worktree that was merged since then waits for a later run. It runs only
+the targets whose table sets `unattended = true` (see [Config](#config)). When
+another run holds the lock, it says so and exits with 0. Each automatic run
 appends what it did to `~/Library/Logs/balai/balai.log`, which keeps the last
 30 runs. To see what it would do, add `--dry-run`:
 
@@ -326,11 +327,11 @@ unattended = true
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees whose
   files and git state haven't changed for this many days.
 - `targets.worktrees.unattended_fetch` (default `false`): set it to `true` so
-  an unattended run fetches the default branch before the landed check, as an
+  an automatic run fetches the default branch before the merge check, as an
   interactive run does. The fetch can then ask for an SSH passphrase, or an SSH
   agent such as 1Password or Secretive can show an approval dialog, while
   nobody is at the Mac. A fetch that gets no answer in 30 seconds fails, and
-  the run exits with 1. Without the fetch, a worktree that landed since the
+  the run exits with 1. Without the fetch, a worktree that was merged since the
   last fetch waits for a later run, and after someone force-pushes a rewrite
   of the default branch, balai can remove a worktree whose commit the rewrite
   dropped. See
@@ -347,7 +348,7 @@ unattended = true
 - `targets.<name>`: a path target or a command target. Set `enabled = false`
   to turn a target off. To change a built-in target, set only the keys you
   change, such as `older_than = "30d"` in `[targets.codex-tmp]`.
-- `targets.<name>.unattended`: whether an unattended run runs the target. Every
+- `targets.<name>.unattended`: whether an automatic run runs the target. Every
   table takes it. It defaults to `true` for the built-in targets except
   `containers` and `tmp`, and to `false` for those two and for every target
   you add.
@@ -379,8 +380,8 @@ an entry inside `/private/tmp` that you own, but never `/private/tmp` itself.
 The `tmp` target cleans `/private/tmp` and each Claude Code session folder in
 it. It skips an entry that a running process of yours has as its working
 folder, or that holds such a folder, from one `lsof` call. When `lsof` fails,
-balai skips the target and lists it under Skipped checks. It leaves
-`$TMPDIR` to macOS. An unattended run reads the `$TMPDIR` launchd gives it,
+balai skips the target and lists it under Couldn't check. It leaves
+`$TMPDIR` to macOS. An automatic run reads the `$TMPDIR` launchd gives it,
 not one that only your shell sets.
 
 A command target runs a tool's own cleanup command when the tool is
@@ -389,7 +390,7 @@ installed:
 - `command`: the program and its arguments. balai runs it without a shell,
   from your home folder.
 - `requires`: the program that must be on `PATH`. Without it, balai skips the
-  target and lists it under Skipped checks.
+  target and lists it under Couldn't check.
 - `dry_run` (optional): the program and its arguments that show what
   `command` would do. balai runs it the way it runs `command`. The plan shows
   their output, or `command` when the target has no `dry_run`. A dry run
@@ -412,7 +413,7 @@ containers, unused images, and unused networks created more than 7 days ago,
 and never pods or volumes. The plan lists them for each runtime, and the
 summary shows the space Docker reports as freed. After the prune, balai trims
 the disk of a Colima or Podman VM, so macOS gets the space back. When no
-runtime is running, the plan lists the target under Skipped checks.
+runtime is running, the plan lists the target under Couldn't check.
 
 balai stops with an error when the config has a key it doesn't know, when a
 `never_suggest` entry doesn't start with `/` or `~/`, when a path target lacks

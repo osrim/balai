@@ -1,10 +1,10 @@
-Clean  <size> in 2 targets                                                3 / 3
+Clean  <size> to free in 2 cleanups                             question 3 of 3
 ────────────────────────────────────────────────────────────────────────────────
 
-✓ Removing 1 landed worktree  <size>
-✓ Reviewed 1 worktree: deleting 0, keeping 1
+✓ Will remove 1 merged worktree  <size>
+✓ Decided on 1 worktree: deleting 0, keeping 1
 
-➤ Remove 1 codex-tmp path  <size>
+➤ Remove 1 Codex temporary checkout  <size>
   ~/.codex/.tmp/git-old  <size>
 
 
@@ -18,7 +18,7 @@ Clean  <size> in 2 targets                                                3 / 3
 
 
 ────────────────────────────────────────────────────────────────────────────────
-? Remove 1 codex-tmp path (<size>)?
+? Remove 1 Codex temporary checkout (<size>)?
   y  Yes
 > n  No
 ↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

@@ -307,7 +307,7 @@ mod tests {
             };
             assert_eq!(
                 without_escapes(&log),
-                ["live: Finding repositories under ~/projects", expected]
+                ["live: Finding repositories in ~/projects", expected]
             );
             assert!(log.lock().unwrap()[1].ends_with("\r\x1b[K"), "{log:?}");
         }
@@ -327,10 +327,10 @@ mod tests {
         assert_eq!(
             *log.lock().unwrap(),
             [
-                "live: \rFinding repositories under ~/projects\x1b[K",
+                "live: \rFinding repositories in ~/projects\x1b[K",
                 "live: \r\x1b[K",
                 "out:   + removed  app  feature  1.2 kB\n",
-                "live: \rFinding repositories under ~/projects\x1b[K",
+                "live: \rFinding repositories in ~/projects\x1b[K",
                 "live: \r\x1b[K",
             ]
         );

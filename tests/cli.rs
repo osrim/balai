@@ -184,11 +184,11 @@ fn a_missing_config_names_its_path_and_hints_at_setup() {
     assert_eq!(output.status.code(), Some(1), "{lines:?}");
     assert_eq!(
         lines[0],
-        "error: balai has no config at ~/.config/balai/config.toml"
+        "error: balai isn't set up yet: no config at ~/.config/balai/config.toml"
     );
     assert_eq!(
         hint(&lines),
-        Some("run balai setup to choose the folders that hold your projects")
+        Some("run balai setup to choose where your repositories are")
     );
 }
 
@@ -203,7 +203,7 @@ fn a_config_syntax_error_shows_toml_s_caret_block_then_a_hint() {
     assert_eq!(
         lines,
         [
-            "error: invalid config at ~/.config/balai/config.toml",
+            "error: the config at ~/.config/balai/config.toml has a mistake",
             "  TOML parse error at line 3, column 1",
             "    |",
             "  3 | [targets.worktrees]",
@@ -224,8 +224,8 @@ fn a_config_without_scan_folders_hints_at_the_key_instead_of_showing_toml() {
     assert_eq!(
         lines,
         [
-            "error: the config at ~/.config/balai/config.toml has no scan_folders key",
-            "hint: list the folders that hold your projects: scan_folders = [\"~/projects\"]",
+            "error: the config at ~/.config/balai/config.toml doesn't say where to look (scan_folders)",
+            "hint: add the folders that hold your repositories: scan_folders = [\"~/projects\"]",
         ]
     );
 }
@@ -239,7 +239,7 @@ fn a_relative_scan_folder_is_named_last_after_a_colon() {
     assert_eq!(
         lines,
         [
-            "error: a scan folder in ~/.config/balai/config.toml is not absolute: projects",
+            "error: the folder projects in ~/.config/balai/config.toml needs a full path",
             "hint: start it with / or ~/",
         ]
     );
@@ -252,7 +252,7 @@ fn clean_without_dry_run_reports_a_missing_config_first() {
     let lines = error_lines(&output);
     assert_eq!(output.status.code(), Some(1), "{lines:?}");
     assert!(
-        lines[0].starts_with("error: balai has no config"),
+        lines[0].starts_with("error: balai isn't set up yet"),
         "{lines:?}"
     );
 }
@@ -266,8 +266,8 @@ fn clean_without_a_terminal_stops_and_hints_at_a_dry_run() {
     assert_eq!(
         lines,
         [
-            "error: balai clean asks before it removes anything, so it needs a terminal",
-            "hint: run balai clean --dry-run to see the plan; no flag removes without asking",
+            "error: balai clean asks before it removes anything, so run it in a terminal",
+            "hint: run balai clean --dry-run to see what it would remove",
         ]
     );
 }
@@ -321,7 +321,7 @@ fn a_dumb_or_unset_term_stops_clean_and_names_the_setting() {
             lines,
             [
                 format!("error: balai clean needs a terminal that can move the cursor ({named})"),
-                "hint: run balai clean --dry-run to see the plan".to_owned(),
+                "hint: run balai clean --dry-run to see what it would remove".to_owned(),
             ]
         );
     }
@@ -336,7 +336,7 @@ fn bare_balai_without_a_terminal_stops_and_hints_at_help() {
     assert_eq!(
         lines,
         [
-            "error: balai opens the home screen, so it needs a terminal",
+            "error: balai shows a menu, so run it in a terminal",
             "hint: run balai --help to see the commands",
         ]
     );
@@ -358,7 +358,7 @@ fn a_dumb_or_unset_term_stops_bare_balai_in_the_words_of_clean() {
             lines,
             [
                 format!("error: balai needs a terminal that can move the cursor ({named})"),
-                "hint: run balai clean --dry-run to see the plan".to_owned(),
+                "hint: run balai clean --dry-run to see what it would remove".to_owned(),
             ]
         );
     }
@@ -379,7 +379,7 @@ fn help_and_version_need_no_terminal() {
 
     assert!(help.status.success());
     assert!(
-        stdout(&help).contains("Run balai with no command to open the home screen."),
+        stdout(&help).contains("Run balai with no command to open the menu."),
         "{}",
         stdout(&help)
     );
@@ -401,8 +401,8 @@ fn a_held_lock_stops_clean_with_a_red_error_and_a_faint_hint() {
     assert_eq!(
         lines,
         [
-            "\x1b[31merror:\x1b[0m another balai run is in progress",
-            "\x1b[2mhint:\x1b[0m wait for it to finish, then run balai clean again",
+            "\x1b[31merror:\x1b[0m balai is already running",
+            "\x1b[2mhint:\x1b[0m wait for it to finish, then try again",
         ]
     );
     assert!(!env.run_record().exists());
@@ -423,8 +423,8 @@ fn a_setup_error_replaces_the_run_record_with_the_error_and_when_it_happened() {
     assert_eq!(
         lines,
         [
-            "error: the config at ~/.config/balai/config.toml has no scan_folders key",
-            "hint: list the folders that hold your projects: scan_folders = [\"~/projects\"]",
+            "error: the config at ~/.config/balai/config.toml doesn't say where to look (scan_folders)",
+            "hint: add the folders that hold your repositories: scan_folders = [\"~/projects\"]",
         ]
     );
     let text = fs::read_to_string(env.run_record()).expect("a run record");
@@ -438,7 +438,7 @@ fn a_setup_error_replaces_the_run_record_with_the_error_and_when_it_happened() {
     assert_eq!(record["run"].as_str(), Some("interactive"), "{text}");
     assert_eq!(
         record["error"].as_str(),
-        Some("the config at ~/.config/balai/config.toml has no scan_folders key"),
+        Some("the config at ~/.config/balai/config.toml doesn't say where to look (scan_folders)"),
         "{text}"
     );
 }
@@ -455,7 +455,7 @@ fn an_unattended_run_stopped_by_a_setup_error_is_recorded_as_unattended() {
     assert_eq!(record["run"].as_str(), Some("unattended"), "{text}");
     assert_eq!(
         record["error"].as_str(),
-        Some("balai has no config at ~/.config/balai/config.toml"),
+        Some("balai isn't set up yet: no config at ~/.config/balai/config.toml"),
         "{text}"
     );
 }
@@ -469,7 +469,7 @@ fn a_run_that_finds_the_lock_held_writes_no_run_record_whatever_the_config_holds
         let output = env.balai(args);
 
         assert!(
-            stderr(&output).contains("another balai run is in progress"),
+            stderr(&output).contains("balai is already running"),
             "{args:?}: {}",
             stderr(&output)
         );

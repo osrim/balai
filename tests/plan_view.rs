@@ -21,7 +21,7 @@ const DOWN: &str = "\x1b[B";
 const RIGHT: &str = "\x1b[C";
 const LEFT: &str = "\x1b[D";
 
-/// A landed worktree, a worktree to review and a codex-tmp path: three questions.
+/// A merged worktree, a worktree to review and a Codex temporary checkout: three questions.
 struct Plan {
     fixture: Fixture,
     landed: PathBuf,
@@ -251,7 +251,7 @@ fn esc_keeps_and_letters_only_move_the_choice() {
     let ended = ending_with(session, ESCAPE);
 
     assert!(moved.contains("> d  Delete the worktree..."), "{moved}");
-    assert!(moved.contains("Review 1 of 1"), "{moved}");
+    assert!(moved.contains("Worktree 1 of 1"), "{moved}");
     assert_eq!(ended.status.code(), Some(0));
     assert!(plan.landed.exists());
     assert!(plan.review.exists());
@@ -273,11 +273,11 @@ fn a_heading_with_its_details_on_the_next_line_folds_with_its_size() {
     let folded = frame(&session);
 
     assert!(
-        first.contains("➤ Remove 1 landed worktree\n  <size> · deletes"),
+        first.contains("➤ Remove 1 merged worktree\n  <size> · and its branch"),
         "{first}"
     );
     assert!(
-        folded.contains("✓ Removing 1 landed worktree  <size>\n"),
+        folded.contains("✓ Will remove 1 merged worktree  <size>\n"),
         "{folded}"
     );
     ending_with(session, "q");
@@ -301,7 +301,7 @@ fn a_resize_repaints_the_view_and_does_not_stop_the_run() {
 
     assert_eq!(frame(&session), before);
     assert!(taller.lines().count() == 30, "{taller}");
-    assert!(taller.contains("Review 1 of 1"), "{taller}");
+    assert!(taller.contains("Worktree 1 of 1"), "{taller}");
     let ended = ending_with(session, "q");
     assert_eq!(ended.status.code(), Some(0));
 }
@@ -452,10 +452,10 @@ fn the_folded_lines_stay_in_sight_above_a_section_that_fits() {
         body,
         [
             "",
-            "✓ Removing 1 landed worktree  <size>",
-            "✓ Reviewed 1 worktree: deleting 0, keeping 1",
+            "✓ Will remove 1 merged worktree  <size>",
+            "✓ Decided on 1 worktree: deleting 0, keeping 1",
             "",
-            "➤ Remove 1 Worktrunk trash entry  <size>",
+            "➤ Remove 1 worktree in Worktrunk's trash  <size>",
             body[5],
         ],
         "{asked}"
@@ -485,7 +485,7 @@ fn a_section_too_long_to_fit_starts_the_body_with_the_folded_lines_out_of_sight(
     );
     assert_eq!(
         asked.lines().nth(3),
-        Some("➤ Remove 31 codex-tmp paths  <size>"),
+        Some("➤ Remove 31 Codex temporary checkouts  <size>"),
         "{asked}"
     );
     ending_with(session, "q");
@@ -512,9 +512,9 @@ fn colour_marks_the_asked_section_and_the_folded_lines() {
     for coloured in [
         "\x1b[1mClean\x1b[0m  ",
         "\x1b[90m────",
-        "\x1b[2m· Keeping 1 landed worktree\x1b[0m",
-        "\x1b[32m✓ Reviewed 1 worktree: deleting 0, keeping 1\x1b[0m",
-        "\x1b[1m\x1b[36m➤\x1b[0m \x1b[1mRemove 1 codex-tmp path\x1b[0m",
+        "\x1b[2m· Will keep 1 merged worktree\x1b[0m",
+        "\x1b[32m✓ Decided on 1 worktree: deleting 0, keeping 1\x1b[0m",
+        "\x1b[1m\x1b[36m➤\x1b[0m \x1b[1mRemove 1 Codex temporary checkout\x1b[0m",
         "\x1b[1m> n  No\x1b[0m",
         "\x1b[90m↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit\x1b[0m",
     ] {
@@ -552,7 +552,7 @@ fn without_colour_the_view_writes_no_colour_codes() {
     assert!(sequences.contains(&"?1049h"));
 }
 
-/// A worktree whose repository can't fetch, and a codex-tmp path in a folder balai can't write.
+/// A worktree whose repository can't fetch, and a Codex temporary checkout in a folder balai can't write.
 fn failing() -> (Fixture, PathBuf) {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
@@ -681,7 +681,7 @@ fn a_plan_with_nothing_to_ask_prints_as_plain_text_and_exits_0() {
     let printed = scrollback(&ended);
     assert_eq!(ended.status.code(), Some(0), "{printed}");
     assert!(!ended.output.contains("\x1b[?1049h"), "{printed}");
-    assert!(printed.contains("Clean worktrees"), "{printed}");
+    assert!(printed.contains("Clean"), "{printed}");
     let record = plan.fixture.read_run_record();
     assert_eq!(record["run"].as_str(), Some("interactive"), "{record}");
 }
@@ -699,7 +699,7 @@ fn keys_typed_before_the_view_opens_answer_nothing() {
     let ended = ending_with(session, "q");
 
     assert!(asked.contains("> n  No"), "{asked}");
-    assert!(asked.contains("1 / 3"), "{asked}");
+    assert!(asked.contains("question 1 of 3"), "{asked}");
     assert_eq!(ended.status.code(), Some(0));
     assert!(plan.landed.exists());
 }
@@ -716,11 +716,11 @@ fn backspace_at_the_first_question_keeps_the_choice_and_the_section() {
     assert_eq!(frame(&session), asked);
     session.press(ENTER);
     let review = frame(&session);
-    assert!(review.contains("Review 1 of 1"), "{review}");
+    assert!(review.contains("Worktree 1 of 1"), "{review}");
     ending_with(session, "q");
 }
 
-/// A plan of one question, opened without a landed worktree or a path to remove.
+/// A plan of one question, opened without a merged worktree or a path to remove.
 fn only(fixture: Fixture) -> Plan {
     Plan {
         fixture,
@@ -742,8 +742,11 @@ fn a_review_of_a_long_branch_keeps_the_header_on_one_line() {
     let screen = session.screen();
     let lines = screen.lines();
 
-    assert!(lines[0].starts_with("Review 1 of 1"), "{lines:#?}");
-    assert!(lines[0].trim_end().ends_with("1 / 1"), "{lines:#?}");
+    assert!(lines[0].starts_with("Worktree 1 of 1"), "{lines:#?}");
+    assert!(
+        lines[0].trim_end().ends_with("question 1 of 1"),
+        "{lines:#?}"
+    );
     assert!(lines[1].starts_with('─'), "{lines:#?}");
     ending_with(session, "q");
 }

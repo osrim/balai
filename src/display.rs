@@ -15,6 +15,15 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// `a`, `a and b`, or `a, b and c`.
+/// `text` with its first letter in upper case.
+pub fn sentence_case(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
 pub fn join_and(items: &[String]) -> String {
     match items {
         [] => String::new(),

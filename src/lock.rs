@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 
 use crate::error::Hinted;
 
-pub const HELD: &str = "another balai run is in progress";
+pub const HELD: &str = "balai is already running";
 
 /// Takes the run lock; `None` when another run holds it.
 pub fn acquire(home: &Path) -> Result<Option<File>> {
@@ -29,7 +29,7 @@ pub fn acquire(home: &Path) -> Result<Option<File>> {
 
 /// Why a run that asks stops while another run holds the lock.
 pub fn held() -> Hinted {
-    Hinted::new(HELD, "wait for it to finish, then run balai clean again")
+    Hinted::new(HELD, "wait for it to finish, then try again")
 }
 
 #[cfg(test)]

@@ -1,10 +1,10 @@
-? What should balai do with this worktree? Keep it
+? What should happen to this worktree? Keep it
 
-Removed 3 landed worktrees. Freed 44.6 MB.
+Removed 3 merged worktrees. Freed 44.6 MB.
 Deleted 3 branches: balai feat/deliver-mvp-milestone-issues,
   infra feat/alerts-v2, webapp fix/login-redirect
-Kept 5 reviewed worktrees.
+Kept 5 worktrees you decided on.
 
 Failed
-  x infra chore/bump-terraform-1.9: HEAD moved since the plan, so it was kept
+  x infra chore/bump-terraform-1.9: new commit since balai looked, so it was kept
     ~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01

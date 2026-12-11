@@ -423,10 +423,10 @@ mod tests {
     use crate::prompt::Choice;
     use crate::test_support::STYLED;
 
-    const REVIEW: &str = "What should balai do with this worktree?";
+    const REVIEW: &str = "What should happen to this worktree?";
     const LIST_KEYS: &str =
         "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop";
-    const LANDED: &str = "Remove 1 landed worktree (12.3 kB) and delete 1 branch?";
+    const LANDED: &str = "Remove 1 merged worktree (12.3 kB) and delete 1 branch?";
     const EVERY_CHOICE: [Choice; 6] = [
         Choice::Keep,
         Choice::KeepWithNext(2),
@@ -512,12 +512,12 @@ mod tests {
         let typed = after(YesNo::default(), &[Key::Char('Y')]);
 
         assert_eq!(
-            empty.lines("Delete it?", 80, STYLED),
-            ["? Delete it? (y/N) "]
+            empty.lines("Delete this worktree?", 80, STYLED),
+            ["? Delete this worktree? (y/N) "]
         );
         assert_eq!(
-            typed.lines("Delete it?", 80, STYLED),
-            ["? Delete it? (y/N) y"]
+            typed.lines("Delete this worktree?", 80, STYLED),
+            ["? Delete this worktree? (y/N) y"]
         );
     }
 
@@ -528,14 +528,14 @@ mod tests {
         assert_eq!(
             typed.lines(LANDED, 48, Decision::PLAIN),
             [
-                "? Remove 1 landed worktree (12.3 kB) and delete",
+                "? Remove 1 merged worktree (12.3 kB) and delete",
                 "  1 branch? (y/N) n"
             ]
         );
         assert_eq!(
             YesNo::default().lines(LANDED, 54, Decision::PLAIN),
             [
-                "? Remove 1 landed worktree (12.3 kB) and delete 1",
+                "? Remove 1 merged worktree (12.3 kB) and delete 1",
                 "  branch? (y/N) "
             ]
         );
@@ -678,12 +678,12 @@ mod tests {
         assert_eq!(
             List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS).lines(REVIEW, 80, Decision::PLAIN),
             [
-                "? What should balai do with this worktree?",
+                "? What should happen to this worktree?",
                 "> k  Keep it",
-                "  a  Keep it and the 2 after it",
+                "  a  Keep it and the other 2",
                 "  p  Open the pull request",
-                "  b  Open the branch",
-                "  f  Open the folder",
+                "  b  Open the branch on GitHub",
+                "  f  Open in Finder",
                 "  d  Delete the worktree...",
                 "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop",
             ]
@@ -700,9 +700,9 @@ mod tests {
         assert_eq!(
             list.lines(REVIEW, 48, STYLED),
             [
-                "? What should balai do with this worktree?",
+                "? What should happen to this worktree?",
                 "  k  Keep it",
-                "\x1b[1m> f  Open the folder\x1b[0m",
+                "\x1b[1m> f  Open in Finder\x1b[0m",
                 "  d  Delete the worktree...",
                 "\x1b[2mup/down or a letter to move, enter to choose,\x1b[0m",
                 "\x1b[2mesc to keep, ctrl-c to stop\x1b[0m",
@@ -718,8 +718,8 @@ mod tests {
         assert_eq!(
             lines[..3],
             [
-                "? What should balai do with",
-                "  this worktree?",
+                "? What should happen to this",
+                "  worktree?",
                 "> k  Keep it"
             ]
         );
@@ -730,20 +730,20 @@ mod tests {
         assert_eq!(
             answered(LANDED, "yes", 48, STYLED),
             [
-                "? Remove 1 landed worktree (12.3 kB) and delete",
+                "? Remove 1 merged worktree (12.3 kB) and delete",
                 "  1 branch? \x1b[1myes\x1b[0m"
             ]
         );
         assert_eq!(
             answered(REVIEW, "Keep it and the 2 after it", 48, Decision::PLAIN),
             [
-                "? What should balai do with this worktree?",
+                "? What should happen to this worktree?",
                 "  Keep it and the 2 after it"
             ]
         );
         assert_eq!(
-            answered("Delete it?", "no", 80, Decision::PLAIN),
-            ["? Delete it? no"]
+            answered("Delete this worktree?", "no", 80, Decision::PLAIN),
+            ["? Delete this worktree? no"]
         );
     }
 
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn enter_on_the_action_row_answers_with_the_action_and_space_there_checks_nothing() {
         let mut list = after(
-            checklist().with_action("Type another folder..."),
+            checklist().with_action("Add a folder..."),
             &[
                 Key::ArrowDown,
                 Key::ArrowDown,
@@ -793,7 +793,7 @@ mod tests {
             list.press(&Key::Enter),
             Pressed::Answered(Checked {
                 marks: vec![Mark::Checked, Mark::Unchecked],
-                action: Some("Type another folder...")
+                action: Some("Add a folder...")
             })
         );
     }
@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn a_checklist_shows_a_box_on_each_row_the_action_last_and_its_keys() {
         let list = after(
-            checklist().with_action("Type another folder..."),
+            checklist().with_action("Add a folder..."),
             &[Key::ArrowDown],
         );
 
@@ -811,7 +811,7 @@ mod tests {
                 "? Which folders?",
                 "  [x] ~/code  2 repos",
                 "> [ ] ~/work  1 repo",
-                "  +   Type another folder...",
+                "  +   Add a folder...",
                 CHECKLIST_KEYS,
             ]
         );
@@ -856,8 +856,8 @@ mod tests {
 
         assert_eq!(Checklist::label(&checked(None)), "2 of 3");
         assert_eq!(
-            Checklist::label(&checked(Some("Type another folder..."))),
-            "Type another folder..."
+            Checklist::label(&checked(Some("Add a folder..."))),
+            "Add a folder..."
         );
     }
 
@@ -903,8 +903,8 @@ mod tests {
         );
 
         assert_eq!(
-            field.lines("Folder to look in:", 80, Decision::PLAIN),
-            ["? Folder to look in: ~/q"]
+            field.lines("Folder:", 80, Decision::PLAIN),
+            ["? Folder: ~/q"]
         );
         assert_eq!(
             field.press(&Key::Enter),

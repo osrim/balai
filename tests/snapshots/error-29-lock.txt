@@ -1,2 +1,2 @@
-error: another balai run is in progress
-hint: wait for it to finish, then run balai clean again
+error: balai is already running
+hint: wait for it to finish, then try again

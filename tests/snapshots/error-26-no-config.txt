@@ -1,2 +1,2 @@
-error: balai has no config at ~/.config/balai/config.toml
-hint: run balai setup to choose the folders that hold your projects
+error: balai isn't set up yet: no config at ~/.config/balai/config.toml
+hint: run balai setup to choose where your repositories are

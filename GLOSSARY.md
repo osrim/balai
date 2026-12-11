@@ -8,7 +8,9 @@ developer's Mac.
 ### Cleanup
 
 **Target**:
-A kind of thing balai cleans, such as worktrees or container data.
+A kind of thing balai cleans, such as worktrees or container data. The
+interface counts targets as cleanups and shows a built-in target by its
+label, such as "Codex temporary checkouts".
 _Avoid_: step, cleaner
 
 **Candidate**:
@@ -16,7 +18,8 @@ One item a target found that balai may remove, such as one worktree.
 _Avoid_: item, entry
 
 **Review**:
-A worktree that balai removes only after a person decides about it alone.
+A worktree that balai removes only after a person decides about it alone. The
+interface calls it a worktree that needs your decision.
 _Avoid_: prompt, question
 
 **Held candidate**:
@@ -42,7 +45,7 @@ _Avoid_: report, preview
 
 **Skipped check**:
 A check balai couldn't run, such as the pull request check when `gh` isn't
-installed, which it reports to the user.
+installed, which it reports under "Couldn't check".
 
 ### Worktrees
 
@@ -57,10 +60,10 @@ offers to add to the scan folders, or a scan folder it offers to look deeper
 in.
 _Avoid_: candidate, found folder
 
-**Landed**:
-A worktree has landed when its HEAD is in the default branch, or is the exact
+**Merged**:
+A worktree is merged when its HEAD is in the default branch, or is the exact
 commit of a merged pull request.
-_Avoid_: merged, done, finished
+_Avoid_: landed, done, finished
 
 **Idle**:
 A worktree is idle when neither its files nor its git state changed within its
@@ -70,6 +73,7 @@ _Avoid_: inactive, stale
 **Stale record**:
 A repository's record of a worktree whose folder is gone. `git worktree prune`
 removes every stale record of a repository at once, and keeps the locked ones.
+The interface calls them git's records of deleted worktrees.
 
 **Known tool**:
 A developer tool whose repositories or worktrees folder balai can find, from
@@ -81,9 +85,10 @@ _Avoid_: integration, provider, source
 **Interactive run**:
 A run with a person present, which asks about each review.
 
-**Unattended run**:
-A run with no person present, which never asks and keeps every review.
-_Avoid_: background run, cron run
+**Automatic run**:
+A run with no person present, which never asks and keeps every review. The
+`--unattended` flag starts it.
+_Avoid_: unattended run, background run, cron run
 
 **Dry run**:
 A run that builds the plan, prints it, and removes nothing.
@@ -98,8 +103,9 @@ _Avoid_: state, status, history
 ### Interface
 
 **Home screen**:
-What `balai` with no command opens: it starts Clean, Dry run or Setup.
-_Avoid_: menu, dashboard, launcher
+What `balai` with no command opens: it starts Clean, Dry run or Setup. Errors
+and `--help` call it the menu.
+_Avoid_: dashboard, launcher
 
 **First run**:
 Running `balai` with no command when balai has no config: it opens setup in
@@ -113,5 +119,5 @@ _Avoid_: picker, review screen
 
 **Review card**:
 What the plan view shows in place of the plan while it asks about one review:
-the worktree's folder, why it is a review, and what deleting it would lose.
+the worktree's folder, why it's here, and what deleting it would lose.
 _Avoid_: review screen, details

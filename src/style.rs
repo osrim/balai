@@ -61,3 +61,7 @@ pub const EMPTY_MARK: Glyph = Glyph {
     unicode: "○",
     ascii: "o",
 };
+pub const RULE: Glyph = Glyph {
+    unicode: "─",
+    ascii: "-",
+};
