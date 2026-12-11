@@ -79,7 +79,7 @@ build. It runs these steps:
    symbols and uses LTO with one codegen unit.
 2. `scripts/smoke-test.sh` checks each binary. `balai --version` must print
    `balai X.Y.Z`, and `balai clean --dry-run` against a temporary config must
-   list the landed worktree of a fixture repository. The runner is Apple
+   list the merged worktree of a fixture repository. The runner is Apple
    silicon, so the x86_64 binary runs under Rosetta.
 3. The build job packs each binary into `balai-<triple>.tar.gz`, with
    `LICENSE` and `README.md`.
