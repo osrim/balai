@@ -427,17 +427,11 @@ impl Reader<'_> {
         key: &str,
         depth: u32,
     ) {
+        let placement = Placement::AbsoluteOrPerRepository;
         match json.map_or(Ok(None), |json| json.strings(key)) {
             Ok(values) => {
                 let values = values.unwrap_or_default();
-                self.add_each(
-                    tool,
-                    file,
-                    key,
-                    &values,
-                    depth,
-                    Placement::AbsoluteOrPerRepository,
-                );
+                self.add_each(tool, file, key, &values, depth, None, placement);
             }
             Err(WrongType) => {
                 self.fail(tool, file, &format!("{key} isn't a list of paths"), None);
@@ -571,7 +565,11 @@ impl Reader<'_> {
             }
         };
         let roots: Vec<String> = roots.lines().map(str::to_owned).collect();
-        if roots.is_empty() {
+        let usable = roots
+            .iter()
+            .any(|root| folder_value(root, self.home, Placement::Absolute).is_ok());
+        let default_used = (!usable).then(|| self.shown(&default));
+        if !usable {
             self.add(tool, &default, DEPTH);
         }
         self.add_each(
@@ -580,6 +578,7 @@ impl Reader<'_> {
             "ghq.root",
             &roots,
             DEPTH,
+            default_used,
             Placement::Absolute,
         );
     }
@@ -610,7 +609,9 @@ impl Reader<'_> {
         detached::run(&mut command, CLI_TIME, || false).ok()?
     }
 
-    /// Names each folder in `values`, the setting `key` in `file`, with `depth`.
+    /// Names each folder in `values`, the setting `key` in `file`, with `depth`, and reports
+    /// `default_used` beside each value that isn't a folder.
+    #[expect(clippy::too_many_arguments)]
     fn add_each(
         &mut self,
         tool: &'static str,
@@ -618,6 +619,7 @@ impl Reader<'_> {
         key: &str,
         values: &[String],
         depth: u32,
+        default_used: Option<String>,
         placement: Placement,
     ) {
         for value in values {
@@ -626,7 +628,7 @@ impl Reader<'_> {
                 Ok(None) => {}
                 Err(NotAbsolute) => {
                     let problem = format!("{key} holds {value}, which doesn't start with / or ~/");
-                    self.fail(tool, file, &problem, None);
+                    self.fail(tool, file, &problem, default_used.clone());
                 }
             }
         }
@@ -1809,6 +1811,25 @@ mod tests {
             started.elapsed() < Duration::from_secs(3),
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn ghq_roots_in_git_config_that_are_all_relative_give_the_default_and_a_failed_read() {
+        let home = Home::new();
+        home.repo("ghq/github.com/acme/app");
+        home.file(".gitconfig", "[ghq]\n\troot = relative\n");
+
+        let (suggested, failed) = home.read(&home.environment());
+
+        assert_eq!(written(&suggested), ["~/ghq"]);
+        assert_eq!(
+            failed,
+            [[
+                "tool config unreadable: ghq",
+                "  ~/.gitconfig: ghq.root holds relative, which doesn't start with / or ~/",
+                "  default used: ~/ghq",
+            ]]
         );
     }
 
