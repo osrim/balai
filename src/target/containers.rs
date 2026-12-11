@@ -418,6 +418,25 @@ impl<'a> Containers<'a> {
             .collect()
     }
 
+    /// The row pruning leaves: the runtimes pruned and the space they reported freeing.
+    fn row(&self, freed: &[(&str, Option<Size>)], failed: usize) -> End {
+        let names: Vec<String> = freed.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let size = freed.iter().filter_map(|(_, size)| *size).reduce(Add::add);
+        let pruned = match (names.is_empty(), size) {
+            (true, _) => None,
+            (false, Some(size)) => Some(format!("Pruned {} · {size}", join_and(&names))),
+            (false, None) => Some(format!("Pruned {}", join_and(&names))),
+        };
+        match (pruned, failed) {
+            (Some(pruned), 0) => End::Done(pruned),
+            (Some(pruned), failed) => End::Failed(format!("{pruned} · {failed} failed")),
+            (None, _) => End::Failed(format!(
+                "Couldn't prune {}",
+                join_and(&self.names_with_work())
+            )),
+        }
+    }
+
     fn question(&self) -> String {
         let count = |kind| {
             self.with_work()
@@ -571,6 +590,7 @@ impl Target for Containers<'_> {
             }
             applying.progress().finished(index);
         }
+        applying.progress().end(self.row(&freed, failures.len()));
         self.ran = Ran::Pruned { freed, failures };
     }
 
@@ -975,6 +995,10 @@ mod tests {
 
         applied.unwrap();
         assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Done("Pruned Docker · 1.2 GB")"#)
+        );
+        assert_eq!(
             script.questions,
             ["Remove 2 stopped containers and their data, 2 images and 1 network from Docker?"]
         );
@@ -1185,9 +1209,13 @@ mod tests {
         );
         let mut containers = planned(vec![fakes.runtime(Kind::Docker, &cases)]);
 
-        let (_, applied) = apply(&mut containers, vec![Reply::Yes]);
+        let (script, applied) = apply(&mut containers, vec![Reply::Yes]);
 
         applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Failed("Pruned Docker · 1.5 MB · 1 failed")"#)
+        );
         assert!(
             fakes
                 .calls()

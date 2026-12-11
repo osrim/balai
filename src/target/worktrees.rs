@@ -262,10 +262,17 @@ pub fn remove(
     applying: &mut dyn Applying,
     summary: &mut Summary,
 ) {
+    let removes =
+        (answers.remove_landed && !plan.to_remove.is_empty()) || answers.reviews.deletes();
+    let failed_before = summary.failures.len();
     if answers.remove_landed {
         removal::run(plan, home, applying, summary);
     }
     review::apply(plan, home, answers.reviews, applying, summary);
+    if removes {
+        let failed = summary.failures.len() - failed_before;
+        applying.progress().end(summary.row(failed));
+    }
 }
 
 struct PlanFailures<'a> {

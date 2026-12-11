@@ -11,6 +11,7 @@ use crate::display::{self, count};
 use crate::gh::{PullRequest, Unavailable};
 use crate::git;
 use crate::plan::{Failure, Plan, Review, Step};
+use crate::progress::Phase;
 use crate::prompt::{Applying, Choice, Launch, LaunchError, Prompt};
 use crate::removal::{self, Summary};
 use crate::screen::{Reflow, Render};
@@ -29,6 +30,12 @@ const CANT_READ_LOSSES: &str = "can't read what deleting would discard";
 pub struct Answers {
     kept: usize,
     deletions: Vec<Deletion>,
+}
+
+impl Answers {
+    pub fn deletes(&self) -> bool {
+        !self.deletions.is_empty()
+    }
 }
 
 /// A review answered Delete, with what the person confirmed deleting discards.
@@ -121,8 +128,20 @@ pub fn apply(
 ) {
     summary.kept_reviews += answers.kept;
     summary.unreviewed -= answers.kept + answers.deletions.len();
-    for deletion in answers.deletions {
+    if answers.deletions.is_empty() {
+        return;
+    }
+    let leaves_rows = applying.leaves_rows();
+    applying.start_progress(Phase::Removal {
+        items: answers
+            .deletions
+            .iter()
+            .map(|deletion| format!("{} {}", deletion.repository, deletion.branch))
+            .collect(),
+    });
+    for (index, deletion) in answers.deletions.into_iter().enumerate() {
         let candidate = &plan.reviews[deletion.review].candidate;
+        applying.progress().started(index);
         let reviewed = Authorization::Reviewed {
             confirmed: &deletion.losses,
         };
@@ -131,14 +150,17 @@ pub fn apply(
             Outcome::Kept(error) => Err(removal::reason(error)),
             Outcome::Removed { .. } | Outcome::RemovedWithBranchError(_) => Ok(candidate.size),
         };
+        applying.progress().finished(index);
         if summary.record_removal(candidate, outcome) {
             summary.removed_reviews += 1;
         }
-        applying.report(&DeleteEnded {
-            repository: &deletion.repository,
-            branch: &deletion.branch,
-            result,
-        });
+        if !leaves_rows {
+            applying.report(&DeleteEnded {
+                repository: &deletion.repository,
+                branch: &deletion.branch,
+                result,
+            });
+        }
     }
 }
 
@@ -1836,6 +1858,58 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
     }
 
     #[test]
+    fn where_rows_replace_the_lines_a_delete_leaves_one_row_for_the_target_and_no_line() {
+        let fixture = Fixture::new();
+        let worktree = unborn_worktree(&fixture);
+        fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+        let plan = fixture.plan();
+        let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+        script.on_terminal = true;
+        script.leaves_rows = true;
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert_eq!(script.reported, "");
+        let events = script.events.events();
+        assert_eq!(
+            events[events.len() - 4..],
+            [
+                r#"Removing worktrees ["app empty"]"#.to_owned(),
+                "started 0".to_owned(),
+                "finished 0".to_owned(),
+                format!(
+                    r#"Done("Deleted 1 worktree you chose · {}")"#,
+                    summary.freed
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn where_rows_replace_the_lines_a_failed_removal_leaves_a_failed_row_after_the_rest() {
+        let fixture = Fixture::new();
+        let failing = fixture.worktree("failing");
+        fixture.worktree("other");
+        let plan = fixture.plan();
+        commit(&failing, "late.txt", "late");
+        let mut script = Script::new([Reply::Yes]);
+        script.on_terminal = true;
+        script.leaves_rows = true;
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        assert_eq!(script.reported, "");
+        assert!(!fixture.home.join("worktrees/other").exists());
+        assert_eq!(
+            script.events.events().last(),
+            Some(&format!(
+                r#"Failed("Removed 1 merged worktree · {} · 1 failed")"#,
+                summary.freed
+            ))
+        );
+    }
+
+    #[test]
     fn delete_keeps_an_unborn_worktree_that_got_its_first_commit_while_asked() {
         let fixture = Fixture::new();
         let worktree = unborn_worktree(&fixture);
@@ -2005,6 +2079,10 @@ uncommitted file, for good. Keeps the branch.\n"
 
         fn records_to_terminal(&self) -> bool {
             self.script.records_to_terminal()
+        }
+
+        fn leaves_rows(&self) -> bool {
+            self.script.leaves_rows()
         }
 
         fn start_progress(&mut self, phase: Phase) {

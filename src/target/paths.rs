@@ -232,6 +232,7 @@ impl Target for Paths<'_> {
                 .iter()
                 .map(|candidate| (&*candidate.path, candidate.size))
                 .collect(),
+            noun: &self.noun,
             activity: REMOVING,
             items: self.items(),
             home: self.home,
@@ -825,6 +826,44 @@ mod tests {
 
         applied.unwrap();
         assert!(!log.exists() && keep.exists());
+    }
+
+    #[test]
+    fn a_removal_ends_with_one_row_of_what_it_removed_and_freed() {
+        let home = Home::new();
+        home.file("logs/one.log", 1_000, OLD);
+        home.file("logs/two.log", 1_000, OLD);
+        let target = home.target(&["logs/*"]);
+        let mut paths = planned(&target, &home);
+
+        let (script, applied) = apply(&mut paths, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Done("Removed 2 Codex temporary checkouts · 8.2 kB")"#)
+        );
+    }
+
+    #[test]
+    fn a_removal_with_a_failed_entry_ends_with_a_failed_row_and_removes_the_rest() {
+        let home = Home::new();
+        home.file("logs/one.log", 1_000, OLD);
+        home.file("locked/two.log", 1_000, OLD);
+        let target = home.target(&["logs/*", "locked/*"]);
+        let mut paths = planned(&target, &home);
+        let locked = home.home.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let (script, applied) = apply(&mut paths, vec![Reply::Yes]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        applied.unwrap();
+        assert!(!home.home.join("logs/one.log").exists());
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Failed("Removed 1 Codex temporary checkout · 4.1 kB · 1 failed")"#)
+        );
     }
 
     #[test]
