@@ -135,6 +135,8 @@ const WORKTREES_DEPTH: u32 = 2;
 
 const REPOBAR_DEFAULTS: &str = "Library/Preferences/com.steipete.repobar.plist";
 const REPOBAR_SETTINGS_KEY: &str = "com.steipete.repobar.settings";
+/// RepoBar's default `localProjects.maxDepth`.
+const REPOBAR_DEPTH: u32 = 4;
 
 const ORCA_PROFILE_STATE: &str =
     "Library/Application Support/orca/profiles/local-default/profile-state.db";
@@ -510,20 +512,23 @@ impl Reader<'_> {
 
     fn read_repobar(&mut self, tool: &'static str) {
         let root = ["localProjects", "rootPath"];
+        let max_depth = ["localProjects", "maxDepth"];
         let from_cli = self
             .cli("repobar", &["settings", "show", "--json"])
             .and_then(Json::parse)
-            .and_then(|json| json.string(&root).ok())
-            .and_then(|value| {
-                value
+            .and_then(|json| {
+                let folder = json
+                    .string(&root)
+                    .ok()?
                     .map_or(Ok(None), |value| {
                         folder_value(&value, self.home, Placement::Absolute)
                     })
-                    .ok()
+                    .ok()?;
+                Some((folder, repobar_depth(&json, &max_depth).ok()?))
             });
-        if let Some(folder) = from_cli {
+        if let Some((folder, depth)) = from_cli {
             if let Some(folder) = folder {
-                self.add(tool, &folder, 1);
+                self.add(tool, &folder, depth);
             }
             return;
         }
@@ -532,14 +537,27 @@ impl Reader<'_> {
             Ok(json) => json,
             Err(problem) => return self.fail(tool, &defaults, problem, None),
         };
+        let json = json.as_ref();
         let value = json.map_or(Ok(None), |json| {
             json.string(&["settings", root[0], root[1]])
         });
         let key = "settings.localProjects.rootPath";
-        if let Some(folder) =
-            self.folder_from(tool, &defaults, key, value, None, Placement::Absolute)
-        {
-            self.add(tool, &folder, 1);
+        let folder = self.folder_from(tool, &defaults, key, value, None, Placement::Absolute);
+        let max_depth = ["settings", max_depth[0], max_depth[1]];
+        let depth = match json.map_or(Ok(REPOBAR_DEPTH), |json| repobar_depth(json, &max_depth)) {
+            Ok(depth) => depth,
+            Err(WrongType) => {
+                let default = match &folder {
+                    Some(folder) => format!("depth {REPOBAR_DEPTH} for {}", self.shown(folder)),
+                    None => format!("depth {REPOBAR_DEPTH}"),
+                };
+                let problem = "settings.localProjects.maxDepth isn't a whole number from 1 to 6";
+                self.fail(tool, &defaults, problem, Some(default));
+                REPOBAR_DEPTH
+            }
+        };
+        if let Some(folder) = folder {
+            self.add(tool, &folder, depth);
         }
     }
 
@@ -828,6 +846,17 @@ fn repobar_settings(defaults: &Path) -> Result<Option<Json<'static>>, &'static s
         .ok_or("com.steipete.repobar.settings isn't valid JSON")
 }
 
+/// RepoBar's scan depth at the key path `max_depth`: its default when missing, or wrong when it
+/// isn't a depth RepoBar's settings offer.
+fn repobar_depth(json: &Json, max_depth: &[&str]) -> Result<u32, WrongType> {
+    json.integer(max_depth)?.map_or(Ok(REPOBAR_DEPTH), |depth| {
+        u32::try_from(depth)
+            .ok()
+            .filter(|depth| (1..=6).contains(depth))
+            .ok_or(WrongType)
+    })
+}
+
 struct NotAbsolute;
 
 /// Where a setting may place its folder.
@@ -905,14 +934,16 @@ impl<'a> Json<'a> {
     /// The value at the key path `keys`, from the top level, or none when it's missing or an
     /// empty string.
     fn string(&self, keys: &[&str]) -> Result<Option<String>, WrongType> {
-        let key = keys
-            .iter()
-            .map(|key| escaped(key))
-            .collect::<Vec<_>>()
-            .join(".");
         Ok(self
-            .value(&key, "string")?
+            .value(&key_path(keys), "string")?
             .filter(|value| !value.is_empty()))
+    }
+
+    /// The whole number at the key path `keys`, from the top level.
+    fn integer(&self, keys: &[&str]) -> Result<Option<i64>, WrongType> {
+        self.value(&key_path(keys), "integer")?
+            .map(|value| value.parse().map_err(|_| WrongType))
+            .transpose()
     }
 
     fn bool(&self, key: &str) -> Result<Option<bool>, WrongType> {
@@ -982,6 +1013,14 @@ impl<'a> Json<'a> {
 /// `key` as one part of a `plutil` key path, whose parts dots separate.
 fn escaped(key: &str) -> String {
     key.replace('.', "\\.")
+}
+
+/// `keys` as one `plutil` key path.
+fn key_path(keys: &[&str]) -> String {
+    keys.iter()
+        .map(|key| escaped(key))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 impl Sources {
@@ -2267,23 +2306,119 @@ mod tests {
     }
 
     #[test]
-    fn repobars_projects_folder_comes_from_its_cli_with_depth_1() {
+    fn repobars_projects_folder_and_depth_come_from_its_cli() {
         let home = Home::new();
         home.repo(".cli/app");
         home.repo(".chosen/app");
         repobar_defaults(
             &home,
-            r#"{"version": 3, "settings": {"localProjects": {"rootPath": "~/.chosen"}}}"#,
+            r#"{"version": 3, "settings": {"localProjects": {"rootPath": "~/.chosen", "maxDepth": 5}}}"#,
         );
         home.stub(
             "repobar",
-            "[ \"$*\" = 'settings show --json' ] && echo '{\"localProjects\": {\"rootPath\": \"~/.cli\"}}'",
+            "[ \"$*\" = 'settings show --json' ] && echo '{\"localProjects\": {\"rootPath\": \"~/.cli\", \"maxDepth\": 2}}'",
         );
 
         assert_eq!(
             shown(&home.read(&home.environment()).0),
-            [("~/.cli", add(1), vec!["RepoBar"], 1)]
+            [("~/.cli", add(2), vec!["RepoBar"], 1)]
         );
+    }
+
+    #[test]
+    fn repobars_projects_folder_and_depth_come_from_its_defaults() {
+        let home = Home::new();
+        home.repo(".chosen/app");
+        repobar_defaults(
+            &home,
+            r#"{"version": 3, "settings": {"localProjects": {"rootPath": "~/.chosen", "maxDepth": 3}}}"#,
+        );
+
+        assert_eq!(
+            shown(&home.read(&home.environment()).0),
+            [("~/.chosen", add(3), vec!["RepoBar"], 1)]
+        );
+    }
+
+    #[test]
+    fn repobar_without_a_depth_scans_4_levels() {
+        let home = Home::new();
+        home.repo(".chosen/app");
+        repobar_defaults(
+            &home,
+            r#"{"version": 3, "settings": {"localProjects": {"rootPath": "~/.chosen"}}}"#,
+        );
+        assert_eq!(
+            shown(&home.read(&home.environment()).0),
+            [("~/.chosen", add(4), vec!["RepoBar"], 1)]
+        );
+
+        home.stub(
+            "repobar",
+            "echo '{\"localProjects\": {\"rootPath\": \"~/.chosen\"}}'",
+        );
+        assert_eq!(
+            shown(&home.read(&home.environment()).0),
+            [("~/.chosen", add(4), vec!["RepoBar"], 1)]
+        );
+    }
+
+    #[test]
+    fn a_repobar_cli_depth_outside_1_to_6_falls_back_to_its_defaults() {
+        for depth in ["0", "7", "2.5", "\\\"3\\\""] {
+            let home = Home::new();
+            home.repo(".cli/app");
+            home.repo(".chosen/app");
+            repobar_defaults(
+                &home,
+                r#"{"version": 3, "settings": {"localProjects": {"rootPath": "~/.chosen", "maxDepth": 5}}}"#,
+            );
+            home.stub(
+                "repobar",
+                &format!(
+                    "echo '{{\"localProjects\": {{\"rootPath\": \"~/.cli\", \"maxDepth\": {depth}}}}}'"
+                ),
+            );
+
+            assert_eq!(
+                shown(&home.read(&home.environment()).0),
+                [("~/.chosen", add(5), vec!["RepoBar"], 1)],
+                "{depth}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repobar_defaults_depth_outside_1_to_6_is_a_failed_read_that_uses_depth_4() {
+        for depth in ["0", "7", "2.5", r#""3""#] {
+            let home = Home::new();
+            home.repo(".chosen/app");
+            repobar_defaults(
+                &home,
+                &format!(
+                    r#"{{"version": 3, "settings": {{"localProjects": {{"rootPath": "~/.chosen", "maxDepth": {depth}}}}}}}"#
+                ),
+            );
+
+            let (suggested, failed) = home.read(&home.environment());
+
+            assert_eq!(
+                shown(&suggested),
+                [("~/.chosen", add(4), vec!["RepoBar"], 1)],
+                "{depth}"
+            );
+            assert_eq!(
+                failed,
+                [[
+                    "tool config unreadable: RepoBar".to_owned(),
+                    format!(
+                        "  ~/{REPOBAR_DEFAULTS}: settings.localProjects.maxDepth isn't a whole number from 1 to 6"
+                    ),
+                    "  default used: depth 4 for ~/.chosen".to_owned(),
+                ]],
+                "{depth}"
+            );
+        }
     }
 
     #[test]
