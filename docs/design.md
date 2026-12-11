@@ -589,7 +589,7 @@ home screen, the plan view and the setup screen. See
   the left, and the tagline in green on the right, then a grey rule. The
   status line under it reads the run record and the LaunchAgent. Last clean
   shows when the last run happened and what it did (`freed 84.9 MB`,
-  `nothing removed` or `stopped`), or `never`. Automatic shows the schedule,
+  `no space freed` or `stopped`), or `never`. Automatic shows the schedule,
   or `off`. A file balai can't read shows `can't read`. The selected entry is
   cyan with `➤`, and the others are indented by two spaces. The hint line is
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes

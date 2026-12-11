@@ -98,7 +98,7 @@ pub fn status_of(
                 let outcome = match last {
                     Last::Stopped(_) => "stopped".to_owned(),
                     Last::Finished(record) if record.freed == Size::ZERO => {
-                        "nothing removed".to_owned()
+                        "no space freed".to_owned()
                     }
                     Last::Finished(record) => format!("freed {}", record.freed),
                 };
@@ -647,7 +647,7 @@ mod tests {
             (
                 Some(freed(ago(DAY + 10 * HOUR + 1), Size::ZERO)),
                 Ok(Some(every(Days::EveryDay, "09:30"))),
-                "Wed 9 Dec, nothing removed",
+                "Wed 9 Dec, no space freed",
                 "every day at 09:30",
             ),
             (

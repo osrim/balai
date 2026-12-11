@@ -1,6 +1,6 @@
 balai <version>                           Cleans up after git and your coding agents
 ────────────────────────────────────────────────────────────────────────────────
-Last clean  today, nothing removed        Automatic  every day at 09:00
+Last clean  today, no space freed         Automatic  every day at 09:00
 
 1 worktree needs your decision, since today.
 
