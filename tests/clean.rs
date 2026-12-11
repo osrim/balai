@@ -835,9 +835,9 @@ fn a_finished_run_replaces_the_run_record_with_what_it_freed_and_held() {
     let command = worktrees.clean_on(&pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(LANDED_QUESTION);
+    session.wait_for_frame(LANDED_QUESTION);
     session.send("y\r");
-    session.wait_for_question(TRASH_QUESTION);
+    session.wait_for_frame(TRASH_QUESTION);
     session.send("n\r");
     let ended = session.finish();
 
@@ -882,7 +882,7 @@ fn a_run_record_that_cant_be_written_ends_the_run_with_an_error_and_exits_1() {
     let command = worktrees.clean_on(&pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(REVIEW_QUESTION);
+    session.wait_for_frame(REVIEW_QUESTION);
     session.send("\r");
     let ended = session.finish();
 
@@ -902,7 +902,7 @@ fn a_kept_review_is_held_in_the_run_record_with_its_space() {
     let command = worktrees.clean_on(&pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(REVIEW_QUESTION);
+    session.wait_for_frame(REVIEW_QUESTION);
     session.send("\r");
     let ended = session.finish();
 
