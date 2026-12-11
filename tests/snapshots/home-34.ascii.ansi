@@ -4,7 +4,6 @@ $ balai
 [90mLast clean[0m  never                         [90mAutomatic[0m  off
 
 [36m> 1  Clean     Remove merged worktrees and leftovers[0m
-  2  Dry run   See what Clean would remove
-  3  Setup     Choose where to look and when to clean
+  2  Setup     Choose where to look and when to clean
 
-[90mup/down  |  Enter  |  1-3  |  Q Quit[0m[?25h
+[90mup/down  |  Enter  |  1-2  |  Q Quit[0m[?25h
