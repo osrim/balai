@@ -811,22 +811,7 @@ impl ScanFolderAnswers {
             }
         }
         for added in &self.added {
-            let indent = written
-                .iter()
-                .last()
-                .and_then(|last| last.decor().prefix())
-                .and_then(|prefix| prefix.as_str())
-                .and_then(|prefix| prefix.rfind('\n').map(|at| &prefix[at..]))
-                .unwrap_or(" ")
-                .to_owned();
-            if written.is_empty() {
-                written.push(added.clone());
-            } else {
-                let trailing = raw(written.trailing());
-                let (line_end, rest) = at_line_end(&trailing);
-                written.push_formatted(added.clone().decorated(format!("{line_end}{indent}"), ""));
-                written.set_trailing(rest);
-            }
+            append(written, added.clone());
         }
     }
 
@@ -862,6 +847,27 @@ fn as_table(scan_folder: &Value) -> InlineTable {
     match scan_folder {
         Value::InlineTable(table) => table.clone(),
         path => InlineTable::from_iter([("path", path.clone())]),
+    }
+}
+
+/// Appends `added` to `written` on the last entry's line or a line of its own, as the entries
+/// before it sit, keeping the comment after the last entry with that entry.
+pub fn append(written: &mut Array, added: Value) {
+    let indent = written
+        .iter()
+        .last()
+        .and_then(|last| last.decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .and_then(|prefix| prefix.rfind('\n').map(|at| &prefix[at..]))
+        .unwrap_or(" ")
+        .to_owned();
+    if written.is_empty() {
+        written.push(added);
+    } else {
+        let trailing = raw(written.trailing());
+        let (line_end, rest) = at_line_end(&trailing);
+        written.push_formatted(added.decorated(format!("{line_end}{indent}"), ""));
+        written.set_trailing(rest);
     }
 }
 

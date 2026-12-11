@@ -191,7 +191,7 @@ fn save(config_path: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<()> {
 // shortcut: a folder whose name holds `*`, `?` or `[` becomes a pattern that can match others.
 fn never_suggest(document: &mut DocumentMut, written: &str) {
     match document.get_mut("never_suggest") {
-        Some(Item::Value(Value::Array(entries))) => entries.push(written),
+        Some(Item::Value(Value::Array(entries))) => setup::append(entries, written.into()),
         _ => {
             document.insert("never_suggest", value(Array::from_iter([written])));
         }
@@ -250,4 +250,24 @@ fn table(suggested: &[Suggested], home_scan_stopped_early: bool, decision: Decis
         .collect();
     let heading = decision.style(heading);
     format!("{heading}Weekly check  {folders}{heading:#}{stopped}\n{rows}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_suggest_appends_on_its_own_line_after_the_last_entrys_comment() {
+        let mut document: DocumentMut =
+            "never_suggest = [\n  \"~/Desktop\",\n  \"~/scratch\", # throwaway clones\n]\n"
+                .parse()
+                .expect("a config");
+
+        never_suggest(&mut document, "~/worktrees");
+
+        assert_eq!(
+            document.to_string(),
+            "never_suggest = [\n  \"~/Desktop\",\n  \"~/scratch\", # throwaway clones\n  \"~/worktrees\",\n]\n"
+        );
+    }
 }
