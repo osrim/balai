@@ -1101,7 +1101,7 @@ mod tests {
     }
 
     fn remove_all(plan: &Plan, home: &Path) -> Summary {
-        let mut summary = Summary::default();
+        let mut summary = Summary::for_plan(plan);
         removal::run(plan, home, &mut Script::default(), &mut summary);
         summary
     }
@@ -1649,7 +1649,7 @@ mod tests {
         commit(&worktree, "work.txt", "work");
         let plan = plan_from(&fixture, entries);
         assert_eq!(plan.to_remove.len(), 1, "{plan}");
-        let mut summary = Summary::default();
+        let mut summary = Summary::for_plan(&plan);
 
         removal::run(&plan, &fixture.home, &mut Script::default(), &mut summary);
 

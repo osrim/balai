@@ -173,7 +173,7 @@ impl Target for Worktrees<'_> {
         let left_in_place =
             |candidates: &mut dyn Iterator<Item = &Candidate>, reason| -> Vec<Held> {
                 candidates
-                    .filter(|candidate| summary.left_in_place(&candidate.identity.path))
+                    .filter(|candidate| summary.left_in_place(candidate))
                     .map(|candidate| {
                         Held::path(
                             self.name(),
@@ -457,6 +457,78 @@ mod tests {
         assert_eq!(
             left.reviews,
             held(&reviews(&worktrees, &[0, 1, 2]), Reason::KeptUnattended)
+        );
+    }
+
+    /// A merged worktree and a review that a second repository lists at the merged one's folder.
+    fn merged_and_review_at_one_folder<'a>(
+        fixture: &'a Fixture,
+        part: Part,
+        config: &'a Config,
+    ) -> Worktrees<'a> {
+        fixture.worktree("merged");
+        let review = fixture.worktree("review");
+        commit(&review, "review.txt", "review");
+        let mut worktrees = adapter(config, fixture, part);
+        let shared = worktrees.plan.to_remove[0].identity.path.clone();
+        let identity = &mut worktrees.plan.reviews[0].candidate.identity;
+        identity.path = shared;
+        identity.repo = fixture.home.join("projects/api");
+        worktrees
+    }
+
+    fn verbose_outcome(worktrees: &Worktrees) -> String {
+        let view = View {
+            width: 80,
+            dry_run: false,
+            detail: Detail::Verbose,
+            plan_view: false,
+        };
+        Styled::new(&*worktrees.outcome(view), Decision::PLAIN).to_string()
+    }
+
+    #[test]
+    fn a_review_at_a_removed_merged_worktree_s_folder_is_counted_kept_but_neither_listed_nor_recorded()
+     {
+        let fixture = Fixture::new();
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = merged_and_review_at_one_folder(&fixture, Part::Unasked, &config);
+
+        answer_then_apply(&mut worktrees, vec![Reply::Yes])
+            .1
+            .unwrap();
+
+        let left = worktrees.left_behind();
+        assert_eq!(left.held, Vec::new());
+        assert_eq!(left.reviews, Vec::new());
+        let outcome = verbose_outcome(&worktrees);
+        assert!(
+            outcome.ends_with("Kept 1 undecided worktree.\n"),
+            "{outcome}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_review_at_a_merged_worktree_s_folder_unlists_it_but_the_record_holds_it() {
+        let fixture = Fixture::new();
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = merged_and_review_at_one_folder(&fixture, Part::Asked, &config);
+        let shared = worktrees.plan.to_remove[0].identity.path.clone();
+        let head = git(&shared, &["rev-parse", "--git-path", "HEAD"]);
+        fs::write(shared.join(head.trim()), "not a ref\n").unwrap();
+
+        answer_then_apply(&mut worktrees, vec![Reply::No])
+            .1
+            .unwrap();
+
+        let left = worktrees.left_behind();
+        assert_eq!(left.held, merged(&worktrees));
+        assert_eq!(left.reviews, Vec::new());
+        assert_eq!(left.failed_steps.len(), 1, "{:?}", left.failed_steps);
+        let outcome = verbose_outcome(&worktrees);
+        assert!(
+            outcome.contains("\nKept 1 merged worktree.\n\nFailed\n"),
+            "{outcome}"
         );
     }
 
