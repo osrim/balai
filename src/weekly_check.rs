@@ -270,7 +270,8 @@ fn rows(cells: &[[String; 4]], width: usize) -> String {
                 let units: Vec<String> = row
                     .iter()
                     .filter(|cell| !cell.is_empty())
-                    .map(|cell| format!("{cell} "))
+                    .flat_map(|cell| display::split_to_width(cell, inner.saturating_sub(2)))
+                    .map(|piece| format!("{piece} "))
                     .collect();
                 display::wrap_units(units.iter().map(String::as_str), inner, 2)
             })
@@ -318,6 +319,19 @@ mod tests {
         assert_eq!(entries, ["~/scratch", "~/worktrees"]);
         let reread: DocumentMut = document.to_string().parse().expect("a config");
         assert_eq!(reread["never_suggest"].as_array().map(Array::len), Some(2));
+    }
+
+    #[test]
+    fn a_cell_wider_than_the_terminal_splits_across_lines_with_a_hanging_indent() {
+        let cells =
+            [["~/a/very/long/folder/path", "new", "", "1 repo"]].map(|row| row.map(str::to_owned));
+
+        assert_eq!(
+            rows(&cells, 20),
+            "  ~/a/very/long/fo\n\
+             \x20   lder/path  new\n\
+             \x20   1 repo\n"
+        );
     }
 
     #[test]
