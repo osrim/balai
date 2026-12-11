@@ -275,7 +275,7 @@ impl<'a> Planner<'a> {
             .config
             .scan_folders
             .iter()
-            .map(|scan_folder| display::folder(scan_folder, self.home))
+            .map(|scan_folder| display::folder(&scan_folder.path, self.home))
             .collect();
         screen.start_progress(env, Phase::Discovery { scan_folders });
         let discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;

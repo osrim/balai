@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::config::ScanFolder;
 use crate::display::{self, join_and};
 use crate::error::Hinted;
 
@@ -51,7 +52,7 @@ pub fn select(found: &[PathBuf], values: &[OsString]) -> Result<Scope, NoMatch> 
 
 impl NoMatch {
     /// The error that names the misses, with a hint that lists the names that would match.
-    pub fn error(&self, scan_folders: &[PathBuf], home: &Path, width: usize) -> anyhow::Error {
+    pub fn error(&self, scan_folders: &[ScanFolder], home: &Path, width: usize) -> anyhow::Error {
         let misses: Vec<String> = self
             .misses
             .iter()
@@ -59,11 +60,15 @@ impl NoMatch {
             .collect();
         let message = format!("no repository matches {}", join_and(&misses));
         if self.found.is_empty() {
-            return Hinted::new(message, "balai looks one folder below each scan folder").into();
+            return Hinted::new(
+                message,
+                "balai looks below each scan folder, up to its depth",
+            )
+            .into();
         }
         let scan_folders: Vec<String> = scan_folders
             .iter()
-            .map(|scan_folder| display::folder(scan_folder, home))
+            .map(|scan_folder| display::folder(&scan_folder.path, home))
             .collect();
         let mut names: Vec<String> = self
             .found
@@ -90,6 +95,7 @@ mod tests {
     use crate::error::Report;
     use crate::screen::Styled;
     use crate::term::Decision;
+    use crate::test_support::scan_folder;
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -174,7 +180,7 @@ mod tests {
         let error = select(&found, &values(&["webap"])).unwrap_err();
 
         let error = error.error(
-            &[PathBuf::from("/Users/dev/projects")],
+            &[scan_folder("/Users/dev/projects")],
             Path::new("/Users/dev"),
             80,
         );

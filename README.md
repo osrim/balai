@@ -292,7 +292,11 @@ unattended = true
 
 - `scan_folders` (required): the folders that hold your projects. balai looks
   for git repositories one level below each scan folder. Each scan folder
-  starts with `/` or `~/`.
+  starts with `/` or `~/`. For a tool that nests its worktrees, give the scan
+  folder a depth, such as `{ path = "~/worktrees", depth = 2 }` for
+  `~/worktrees/<repo>/<name>`: balai then looks up to that many levels down,
+  and never inside a repository it found. The depth is 1 or more, and plain
+  paths and tables mix in one list.
 - `never_suggest` (default `[]`): the folders `balai setup` never suggests,
   such as `never_suggest = ["~/Desktop", "~/scratch/*"]`. Each entry is a
   pattern with the rules of a path target's `paths`. As in a `.gitignore`, a

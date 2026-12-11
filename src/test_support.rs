@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, bail};
 
+use crate::config::ScanFolder;
 use crate::detached::NoAnswer;
 use crate::error;
 use crate::gh::{self, PullRequest, State};
@@ -457,7 +458,7 @@ impl Fixture {
     }
 
     fn plan_as(&self, deadline: Duration, github: &mut GitHub, progress: &dyn Progress) -> Plan {
-        let scan_folders = [self.home.join("projects")];
+        let scan_folders = [scan_folder(self.home.join("projects"))];
         worktrees::plan(
             worktrees::discover(&scan_folders, &[]).expect("no --repo value to miss"),
             &scan_folders,
@@ -592,6 +593,14 @@ pub fn text(path: &Path) -> String {
 }
 
 /// Compares `actual` with `tests/snapshots/<name>`, or rewrites that file when `UPDATE_SNAPSHOTS=1`.
+/// A scan folder that looks one level down, as a plain path in the config.
+pub fn scan_folder(path: impl Into<PathBuf>) -> ScanFolder {
+    ScanFolder {
+        path: path.into(),
+        depth: std::num::NonZeroU32::MIN,
+    }
+}
+
 pub fn assert_snapshot(name: &str, actual: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/snapshots")

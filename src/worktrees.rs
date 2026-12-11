@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 
+use crate::config::ScanFolder;
 use crate::display;
 use crate::git;
 use crate::identity::{self, Identity};
@@ -45,7 +46,7 @@ pub struct Found {
 
 /// Finds the repositories `repos` names among those under the scan folders, or every one found when it
 /// names none.
-pub fn discover(scan_folders: &[PathBuf], repos: &[OsString]) -> Result<Discovery, NoMatch> {
+pub fn discover(scan_folders: &[ScanFolder], repos: &[OsString]) -> Result<Discovery, NoMatch> {
     let mut found = Plan::default();
     let mut repositories = find_repositories(scan_folders, &mut found);
     let git_not_found = found.skipped_checks.contains(&SkippedCheck::GitNotFound);
@@ -66,7 +67,7 @@ pub fn discover(scan_folders: &[PathBuf], repos: &[OsString]) -> Result<Discover
 /// last fetched default branch.
 pub fn plan(
     discovery: Discovery,
-    scan_folders: &[PathBuf],
+    scan_folders: &[ScanFolder],
     cutoff: SystemTime,
     home: &Path,
     fetch_deadline: Option<Duration>,
@@ -79,7 +80,7 @@ pub fn plan(
     } = discovery;
     let resolved_scan_folders: Vec<PathBuf> = scan_folders
         .iter()
-        .filter_map(|scan_folder| scan_folder.canonicalize().ok())
+        .filter_map(|scan_folder| scan_folder.path.canonicalize().ok())
         .collect();
     let listings = pool::each(repositories, |repo| {
         let entries = list(&repo.main);
@@ -563,8 +564,8 @@ fn judge(
 
 /// Resolves the folders under the scan folders on the pool, and records the outcomes in scan folder and folder
 /// order.
-fn find_repositories(scan_folders: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
-    let walks: Vec<(&PathBuf, io::Result<Vec<PathBuf>>)> = scan_folders
+fn find_repositories(scan_folders: &[ScanFolder], plan: &mut Plan) -> Vec<Found> {
+    let walks: Vec<(&ScanFolder, io::Result<Vec<PathBuf>>)> = scan_folders
         .iter()
         .map(|scan_folder| (scan_folder, repository_folders(scan_folder)))
         .collect();
@@ -574,7 +575,7 @@ fn find_repositories(scan_folders: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
             folders
                 .iter()
                 .flatten()
-                .map(|folder| (folder.as_path(), scan_folder.as_path()))
+                .map(|folder| (folder.as_path(), scan_folder.path.as_path()))
         })
         .collect();
     let mut resolved = pool::each(folders, |(folder, scan_folder)| {
@@ -588,12 +589,12 @@ fn find_repositories(scan_folders: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
             Ok(folders) => folders,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 plan.skipped_checks
-                    .push(SkippedCheck::ScanFolderNotFound(scan_folder.clone()));
+                    .push(SkippedCheck::ScanFolderNotFound(scan_folder.path.clone()));
                 continue;
             }
             Err(error) => {
                 plan.failures.push(Failure {
-                    step: Step::ScanFolder(scan_folder.clone()),
+                    step: Step::ScanFolder(scan_folder.path.clone()),
                     error: error.into(),
                 });
                 continue;
@@ -629,15 +630,30 @@ fn find_repositories(scan_folders: &[PathBuf], plan: &mut Plan) -> Vec<Found> {
     repositories
 }
 
-fn repository_folders(scan_folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut folders: Vec<PathBuf> = fs::read_dir(scan_folder)?
+/// The folders that look like repositories up to the scan folder's depth, in path order.
+fn repository_folders(scan_folder: &ScanFolder) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    add_repository_folders(&scan_folder.path, scan_folder.depth.get(), &mut found)?;
+    Ok(found)
+}
+
+/// Walks `levels` deep below `folder`, never into a repository, a `.git` folder, or a symlink.
+fn add_repository_folders(folder: &Path, levels: u32, found: &mut Vec<PathBuf>) -> io::Result<()> {
+    let mut children: Vec<PathBuf> = fs::read_dir(folder)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| !is_git_metadata_name(path) && path.is_dir())
-        .filter(|path| looks_like_repository(path))
         .collect();
-    folders.sort();
-    Ok(folders)
+    children.sort();
+    for child in children {
+        if looks_like_repository(&child) {
+            found.push(child);
+        } else if levels > 1 && !child.is_symlink() {
+            // shortcut: a folder balai can't read below the scan folder is passed over silently.
+            let _ = add_repository_folders(&child, levels - 1, found);
+        }
+    }
+    Ok(())
 }
 
 /// Compares real paths, so a symlink can't bring a folder outside the scan folders under one.
@@ -1008,7 +1024,7 @@ mod tests {
     }
 
     fn plan_under(scan_folder: &Path, home: &Path) -> Plan {
-        let scan_folders = [scan_folder.to_owned()];
+        let scan_folders = [crate::test_support::scan_folder(scan_folder)];
         plan(
             discover(&scan_folders, &[]).expect("no --repo value to miss"),
             &scan_folders,
@@ -1024,6 +1040,26 @@ mod tests {
         let mut summary = Summary::default();
         removal::run(plan, home, &mut Script::new([Reply::Yes]), &mut summary).unwrap();
         summary
+    }
+
+    #[test]
+    fn a_deep_scan_stops_at_a_symlink_into_a_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        fs::create_dir_all(outer.join(".git")).unwrap();
+        fs::create_dir_all(outer.join("vendor/nested/.git")).unwrap();
+        let scan_folder = dir.path().join("scan");
+        fs::create_dir(&scan_folder).unwrap();
+        symlink(&outer, scan_folder.join("outer")).unwrap();
+        symlink(outer.join("vendor"), scan_folder.join("vendor")).unwrap();
+
+        let found = repository_folders(&ScanFolder {
+            path: scan_folder.clone(),
+            depth: std::num::NonZeroU32::new(3).unwrap(),
+        })
+        .unwrap();
+
+        assert_eq!(found, [scan_folder.join("outer")]);
     }
 
     #[test]
@@ -1289,7 +1325,9 @@ mod tests {
         commit(&work, "work.txt", "work");
         let timeline = Timeline::default();
 
-        let scan_folders = [fixture.home.join("projects")];
+        let scan_folders = [crate::test_support::scan_folder(
+            fixture.home.join("projects"),
+        )];
         plan(
             discover(&scan_folders, &[]).expect("no --repo value to miss"),
             &scan_folders,

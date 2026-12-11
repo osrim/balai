@@ -1,13 +1,13 @@
 use std::fmt;
 use std::mem;
 use std::ops::Add;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
 use super::{Target, View};
-use crate::config::Config;
+use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
 use crate::plan::{Listing, Plan};
@@ -24,7 +24,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The linked worktrees under the scan folders: landed ones to remove, and reviews to ask about.
 pub struct Worktrees<'a> {
-    scan_folders: &'a [PathBuf],
+    scan_folders: &'a [ScanFolder],
     idle_days: u32,
     fetches: bool,
     /// The config file balai read, which a scan folder hint names.

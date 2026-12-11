@@ -1,0 +1,2 @@
+error: a scan folder in ~/.config/balai/config.toml has no path
+hint: add one, such as { path = "~/worktrees", depth = 2 }

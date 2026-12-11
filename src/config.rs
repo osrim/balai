@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,17 +18,25 @@ const CREATE_HINT: &str = "run balai setup to choose the folders that hold your 
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
-    pub scan_folders: Vec<PathBuf>,
+    pub scan_folders: Vec<ScanFolder>,
     /// Patterns of the folders setup never suggests, absolute, with `~` expanded.
     pub never_suggest: Vec<PathBuf>,
     pub targets: Targets,
+}
+
+/// A folder balai looks in for repositories, up to `depth` levels below it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanFolder {
+    /// Absolute, with `~` expanded.
+    pub path: PathBuf,
+    pub depth: NonZeroU32,
 }
 
 /// The file as written, where a missing `scan_folders` is an error balai words itself.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    scan_folders: Option<Vec<PathBuf>>,
+    scan_folders: Option<Vec<toml::Value>>,
     #[serde(default)]
     never_suggest: Vec<PathBuf>,
     #[serde(default)]
@@ -273,18 +282,7 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     };
     let scan_folders = scan_folders
         .into_iter()
-        .map(|written| {
-            let Some(expanded) = scan_folder(&written, home) else {
-                bail!(Hinted::new(
-                    format!(
-                        "a scan folder in {shown} is not absolute: {}",
-                        written.display()
-                    ),
-                    "start it with / or ~/",
-                ));
-            };
-            Ok(expanded)
-        })
+        .map(|entry| read_scan_folder(entry, &shown, home))
         .collect::<Result<_>>()?;
     let never_suggest = file
         .never_suggest
@@ -311,6 +309,59 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
         never_suggest,
         targets,
     })
+}
+
+/// One `scan_folders` entry: a path, or a `{ path, depth }` table. `shown` is the config file.
+fn read_scan_folder(entry: toml::Value, shown: &str, home: &Path) -> Result<ScanFolder> {
+    let not_a_path = |value: &toml::Value| {
+        Hinted::new(
+            format!("a scan folder in {shown} is not a path: {value}"),
+            r#"write it in quotes, such as "~/projects""#,
+        )
+    };
+    let (written, depth) = match entry {
+        toml::Value::String(written) => (written, None),
+        toml::Value::Table(mut table) => {
+            let Some(written) = table.remove("path") else {
+                bail!(Hinted::new(
+                    format!("a scan folder in {shown} has no path"),
+                    r#"add one, such as { path = "~/worktrees", depth = 2 }"#,
+                ));
+            };
+            let toml::Value::String(written) = written else {
+                bail!(not_a_path(&written));
+            };
+            let depth = table.remove("depth");
+            if let Some(key) = table.keys().next() {
+                bail!(Hinted::new(
+                    format!("scan folder {written} in {shown} has an unknown key: {key}"),
+                    "keep only path and depth",
+                ));
+            }
+            (written, depth)
+        }
+        other => bail!(not_a_path(&other)),
+    };
+    let Some(path) = scan_folder(Path::new(&written), home) else {
+        bail!(Hinted::new(
+            format!("a scan folder in {shown} is not absolute: {written}"),
+            "start it with / or ~/",
+        ));
+    };
+    let depth = match depth {
+        None => NonZeroU32::MIN,
+        Some(value) => value
+            .as_integer()
+            .and_then(|depth| u32::try_from(depth).ok())
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| {
+                Hinted::new(
+                    format!("scan folder {written} in {shown} has depth {value}"),
+                    "set depth to 1 or more",
+                )
+            })?,
+    };
+    Ok(ScanFolder { path, depth })
 }
 
 /// The scan folder as written in the config, with `~` expanded, or `None` when it doesn't start
@@ -610,13 +661,116 @@ mod tests {
 
         let config = read(&path, Path::new(HOME)).unwrap();
 
+        let paths: Vec<&Path> = config
+            .scan_folders
+            .iter()
+            .map(|scan_folder| scan_folder.path.as_path())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                Path::new("/Users/someone"),
+                Path::new("/Users/someone/projects"),
+                Path::new("/srv/code"),
+            ]
+        );
+    }
+
+    #[test]
+    fn read_takes_scan_folders_with_and_without_a_depth() {
+        let (_dir, path) = write_config(
+            r#"scan_folders = ["~/projects", { path = "~/worktrees", depth = 2 }, { path = "/srv" }]"#,
+        );
+
+        let config = read(&path, Path::new(HOME)).unwrap();
+
+        let scan_folder = |path: &str, depth| ScanFolder {
+            path: PathBuf::from(path),
+            depth: NonZeroU32::new(depth).unwrap(),
+        };
         assert_eq!(
             config.scan_folders,
             [
-                PathBuf::from("/Users/someone"),
-                PathBuf::from("/Users/someone/projects"),
-                PathBuf::from("/srv/code"),
+                scan_folder("/Users/someone/projects", 1),
+                scan_folder("/Users/someone/worktrees", 2),
+                scan_folder("/srv", 1),
             ]
+        );
+    }
+
+    #[test]
+    fn a_scan_folder_with_depth_0_renders_as_screen_28() {
+        let (home, path) = config_in_home(Some(
+            "scan_folders = [{ path = \"~/worktrees\", depth = 0 }]\n",
+        ));
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_error_screen("error-28-scan-folder-depth.txt", &error);
+    }
+
+    #[test]
+    fn a_depth_that_isnt_a_whole_number_of_1_or_more_names_it() {
+        for depth in ["1.5", "-1", "\"2\"", "true"] {
+            let (home, path) = config_in_home(Some(&format!(
+                "scan_folders = [{{ path = \"~/worktrees\", depth = {depth} }}]\n"
+            )));
+
+            assert_eq!(
+                plain_report(&read(&path, home.path()).unwrap_err()),
+                format!(
+                    "error: scan folder ~/worktrees in ~/.config/balai/config.toml has depth {depth}\n\
+                     hint: set depth to 1 or more\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_scan_folder_without_a_path_renders_as_screen_28() {
+        let (home, path) = config_in_home(Some("scan_folders = [{ depth = 2 }]\n"));
+
+        let error = read(&path, home.path()).unwrap_err();
+
+        assert_error_screen("error-28-scan-folder-no-path.txt", &error);
+    }
+
+    #[test]
+    fn a_scan_folder_with_an_unknown_key_names_the_key() {
+        let (home, path) = config_in_home(Some(
+            "scan_folders = [{ path = \"~/worktrees\", deep = 2 }]\n",
+        ));
+
+        assert_eq!(
+            plain_report(&read(&path, home.path()).unwrap_err()),
+            "error: scan folder ~/worktrees in ~/.config/balai/config.toml has an unknown key: deep\n\
+             hint: keep only path and depth\n"
+        );
+    }
+
+    #[test]
+    fn a_scan_folder_that_isnt_text_or_a_table_says_how_to_write_one() {
+        for entry in ["3", "{ path = 3 }"] {
+            let (home, path) = config_in_home(Some(&format!("scan_folders = [{entry}]\n")));
+
+            assert_eq!(
+                plain_report(&read(&path, home.path()).unwrap_err()),
+                "error: a scan folder in ~/.config/balai/config.toml is not a path: 3\n\
+                 hint: write it in quotes, such as \"~/projects\"\n"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relative_path_in_a_scan_folder_table_is_not_absolute() {
+        let (home, path) = config_in_home(Some(
+            "scan_folders = [{ path = \"worktrees\", depth = 2 }]\n",
+        ));
+
+        assert_eq!(
+            plain_report(&read(&path, home.path()).unwrap_err()),
+            "error: a scan folder in ~/.config/balai/config.toml is not absolute: worktrees\n\
+             hint: start it with / or ~/\n"
         );
     }
 
