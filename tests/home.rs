@@ -68,6 +68,17 @@ fn a_notice_line_between_the_banner_and_the_entries_says_what_an_unattended_run_
         .output()
         .expect("balai runs");
     assert_eq!(unattended.status.code(), Some(0), "{unattended:?}");
+    let launch_agent = fixture
+        .root
+        .join("home/Library/LaunchAgents/io.github.osrim.balai.plist");
+    fs::create_dir_all(launch_agent.parent().expect("LaunchAgents")).expect("LaunchAgents folder");
+    fs::write(
+        launch_agent,
+        "<plist version=\"1.0\">\n<dict>\n<key>StartCalendarInterval</key>\n<array>\n\
+         <dict>\n<key>Hour</key>\n<integer>9</integer>\n<key>Minute</key>\n<integer>0</integer>\n\
+         </dict>\n</array>\n</dict>\n</plist>\n",
+    )
+    .expect("the LaunchAgent");
 
     let ended = press_on_home(&fixture, &[("NO_COLOR", "1")], &["q"]);
 

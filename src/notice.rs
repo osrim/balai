@@ -45,17 +45,19 @@ impl Moment {
     }
 }
 
-/// The notice now, from local files only; `None` when the run record or LaunchAgent can't be read.
+/// The notice now, from local files only; `None` when the LaunchAgent is missing or a file can't
+/// be read.
 pub fn read(home: &Path) -> Option<Notice> {
     let last = Last::read(home).ok()?;
-    let schedule = schedule::read(home).ok()?;
-    let changed = fs::metadata(schedule::path(home)).and_then(|metadata| metadata.modified());
-    let scheduled = schedule.zip(changed.ok());
+    let schedule = schedule::read(home).ok()??;
+    let changed = fs::metadata(schedule::path(home))
+        .and_then(|metadata| metadata.modified())
+        .ok()?;
     let log = run_log::path(home);
     let log = log.exists().then(|| display::folder(&log, home));
     let facts = Facts {
         last: last.as_ref(),
-        scheduled,
+        scheduled: Some((schedule, changed)),
         log: log.as_deref(),
         now: SystemTime::now(),
     };
@@ -507,6 +509,20 @@ mod tests {
         );
 
         assert_eq!(notice.map(|notice| notice.text), None);
+    }
+
+    #[test]
+    fn a_missing_launch_agent_shows_no_notice() {
+        let home = tempfile::tempdir().unwrap();
+        SetupError::new(
+            ago(DAY),
+            Run::Unattended,
+            &anyhow::anyhow!("can't read the config"),
+        )
+        .write(home.path())
+        .unwrap();
+
+        assert_eq!(read(home.path()).map(|notice| notice.text), None);
     }
 
     #[test]
