@@ -123,12 +123,14 @@ pub fn ask_every(
         given: Vec::new(),
         at: 0,
         selected: None,
+        reviewing: None,
     };
     'questions: loop {
         conversation.at = 0;
         conversation.ask.restart();
         for target in targets.iter_mut() {
             conversation.ask.start_target();
+            conversation.reviewing = None;
             match target.ask(&mut conversation, launch) {
                 Ok(()) => {}
                 Err(error) if error.is::<Back>() => continue 'questions,
@@ -148,10 +150,20 @@ struct Conversation<'a> {
     at: usize,
     /// The earlier answer to highlight at the question going back reached.
     selected: Option<Answer>,
+    /// The heading of the review under way in this target.
+    reviewing: Option<String>,
 }
 
 struct Given {
     answer: Answer,
+    asked: Prompted,
+}
+
+/// Which question an answer was given to, so a pass replays it only at that question.
+#[derive(PartialEq, Eq)]
+struct Prompted {
+    review: Option<String>,
+    question: String,
     /// What a yes to `DELETE_QUESTION` deletes, as `Prompt::confirm_delete` identifies it.
     deleting: Option<u64>,
 }
@@ -174,8 +186,13 @@ impl Conversation<'_> {
 
     fn next(&mut self, question: Question, deleting: Option<u64>) -> Result<Answer> {
         let confirms_delete = deleting.is_some();
+        let asked = Prompted {
+            review: self.reviewing.clone(),
+            question: question.text().to_owned(),
+            deleting,
+        };
         if let Some(given) = self.given.get(self.at) {
-            if given.deleting == deleting {
+            if given.asked == asked {
                 self.at += 1;
                 self.ask.replay(question, given.answer);
                 return Ok(given.answer);
@@ -196,7 +213,7 @@ impl Conversation<'_> {
                     } else {
                         self.given
                             .iter()
-                            .rposition(|given| given.deleting.is_none())
+                            .rposition(|given| given.asked.deleting.is_none())
                             .unwrap_or_default()
                     };
                     self.selected = Some(self.given[back_to].answer);
@@ -215,7 +232,7 @@ impl Conversation<'_> {
                     self.at -= 1;
                 }
                 answer => {
-                    self.given.push(Given { answer, deleting });
+                    self.given.push(Given { answer, asked });
                     self.at += 1;
                 }
             }
@@ -230,6 +247,7 @@ impl Prompt for Conversation<'_> {
     }
 
     fn review(&mut self, heading: &str, card: &dyn Render) {
+        self.reviewing = Some(heading.to_owned());
         self.ask.review(heading, card);
     }
 
@@ -413,6 +431,8 @@ mod tests {
         applied: Rc<RefCell<Vec<String>>>,
         /// What deleting discards differs on each pass, as when a file appears.
         losses_change: bool,
+        /// The worktree turns unreadable after the first pass, so its review is skipped.
+        review_fails_again: bool,
         passes: u64,
     }
 
@@ -448,6 +468,10 @@ mod tests {
             self.passes += 1;
             let remove = prompt.confirm(REMOVE)?;
             self.answers.push(format!("remove {remove}"));
+            if self.review_fails_again && self.passes > 1 {
+                return Ok(());
+            }
+            prompt.review("~/worktree", &String::new());
             loop {
                 match prompt.choose(REVIEW, &REVIEW_CHOICES)? {
                     Choice::Delete => {
@@ -623,6 +647,31 @@ mod tests {
             script.questions
         );
         assert_eq!(script.selected[5], None);
+        assert!(script.is_done());
+    }
+
+    #[test]
+    fn going_back_past_a_review_that_failed_asks_the_question_that_took_its_place() {
+        let mut targets: Vec<Box<dyn Target>> = vec![
+            Box::new(Asking {
+                review_fails_again: true,
+                ..Asking::default()
+            }),
+            Box::new(Asking::default()),
+        ];
+        let replies = vec![
+            Replied::Yes,
+            Replied::Pick(Choice::Keep),
+            Replied::Yes,
+            Replied::Back,
+            Replied::No,
+            Replied::Pick(Choice::Keep),
+        ];
+
+        let (script, asked) = answer_then_apply_all(&mut targets, replies);
+
+        assert_eq!(asked.unwrap(), Asked::Answered);
+        assert_eq!(script.questions[3..], [REVIEW, REMOVE, REVIEW]);
         assert!(script.is_done());
     }
 
