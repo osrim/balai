@@ -28,8 +28,10 @@ pub struct Summary {
     kept_reviews: usize,
     /// Reviews no answer reached: kept with the rest of the queue, or after Ctrl-C.
     unreviewed: usize,
-    /// The folders of the worktrees the Kept line counts, in its order.
-    kept_worktrees: Vec<PathBuf>,
+    /// The folders of the merged worktrees the Kept line counts.
+    merged_left: Vec<PathBuf>,
+    /// The folders of the reviews the Kept line counts.
+    reviews_left: Vec<PathBuf>,
     deleted_branches: Vec<DeletedBranch>,
     freed: Size,
     pruned: usize,
@@ -199,6 +201,18 @@ impl Render for Ended<'_> {
     }
 }
 
+/// Takes one worktree the run removed or failed on off a kept list. Returns 1, or 0 for a
+/// tally that never listed the worktree.
+fn no_longer_kept(kept: &mut Vec<PathBuf>, worktree: &Path) -> usize {
+    match kept.iter().position(|listed| listed == worktree) {
+        Some(index) => {
+            kept.remove(index);
+            1
+        }
+        None => 0,
+    }
+}
+
 /// Why a removal stopped: a checkout that changed since the plan says only what changed, since
 /// the line already says the worktree stayed.
 pub fn reason(error: &anyhow::Error) -> String {
@@ -223,7 +237,7 @@ impl Summary {
     /// Lists a review whose card or losses couldn't be read under Failed, no longer as kept.
     pub fn review_unreadable(&mut self, review: &Review, error: anyhow::Error) {
         let identity = &review.candidate.identity;
-        self.unreviewed -= self.no_longer_kept(&identity.path);
+        self.unreviewed -= no_longer_kept(&mut self.reviews_left, &identity.path);
         self.failures.push(Failure {
             step: Step::Worktree(identity.clone()),
             error,
@@ -233,7 +247,7 @@ impl Summary {
     }
 
     pub fn merged_removal_ended(&mut self, merged: &Candidate, outcome: Outcome) {
-        self.kept_merged -= self.no_longer_kept(&merged.identity.path);
+        self.kept_merged -= no_longer_kept(&mut self.merged_left, &merged.identity.path);
         self.record_removal(merged, outcome);
         debug_assert!(self.counts_each_kept_worktree());
     }
@@ -257,7 +271,7 @@ impl Summary {
     }
 
     pub fn review_deletion_ended(&mut self, review: &Review, outcome: Outcome) {
-        self.unreviewed -= self.no_longer_kept(&review.candidate.identity.path);
+        self.unreviewed -= no_longer_kept(&mut self.reviews_left, &review.candidate.identity.path);
         if self.record_removal(&review.candidate, outcome) {
             self.removed_reviews += 1;
         }
@@ -265,15 +279,8 @@ impl Summary {
     }
 
     fn counts_each_kept_worktree(&self) -> bool {
-        self.kept_merged + self.kept_reviews + self.unreviewed == self.kept_worktrees.len()
-    }
-
-    /// Takes a worktree the run removed or failed on off the kept list. Returns how many
-    /// entries left it: 0 for a tally that never listed the worktree.
-    fn no_longer_kept(&mut self, worktree: &Path) -> usize {
-        let listed = self.kept_worktrees.len();
-        self.kept_worktrees.retain(|kept| kept != worktree);
-        listed - self.kept_worktrees.len()
+        self.kept_merged == self.merged_left.len()
+            && self.kept_reviews + self.unreviewed == self.reviews_left.len()
     }
 
     /// Counts a removed worktree and its deleted branch, and lists each kept worktree or branch
@@ -308,7 +315,12 @@ impl Summary {
     }
 
     pub fn left_in_place(&self, worktree: &Path) -> bool {
-        self.kept_worktrees.iter().any(|kept| kept == worktree)
+        self.kept_worktrees().any(|kept| kept == worktree)
+    }
+
+    /// The folders of the worktrees the Kept line counts, in its order.
+    fn kept_worktrees(&self) -> impl Iterator<Item = &PathBuf> {
+        self.merged_left.iter().chain(&self.reviews_left)
     }
 
     pub fn failures(&self) -> &[Failure] {
@@ -422,7 +434,7 @@ impl Render for Report<'_> {
             writeln!(f, "{line}")?;
         }
         if self.detail == Detail::Verbose {
-            for worktree in &summary.kept_worktrees {
+            for worktree in summary.kept_worktrees() {
                 writeln!(f, "  {}", display::folder(worktree, self.home))?;
             }
         }
@@ -436,11 +448,15 @@ impl Summary {
         Self {
             kept_merged: plan.to_remove.len(),
             unreviewed: plan.reviews.len(),
-            kept_worktrees: plan
+            merged_left: plan
                 .to_remove
                 .iter()
-                .chain(plan.reviews.iter().map(|review| &review.candidate))
                 .map(|candidate| candidate.identity.path.clone())
+                .collect(),
+            reviews_left: plan
+                .reviews
+                .iter()
+                .map(|review| review.candidate.identity.path.clone())
                 .collect(),
             ..Self::default()
         }
@@ -1928,6 +1944,27 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(
             summary.row(),
             End::Failed("Couldn't remove 3 worktrees".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_merged_worktree_and_a_review_at_one_path_each_debit_only_their_own_count() {
+        let mut plan = one_merged_and_reviews(&["merged"]);
+        plan.reviews[0].candidate.identity.repo = PathBuf::from("/Users/dev/projects/api");
+        let mut summary = Summary::for_plan(&plan);
+
+        summary.merged_removal_ended(&plan.to_remove[0], removed());
+        assert_eq!(
+            (summary.kept_merged(), summary.unreviewed()),
+            (0, 1),
+            "{summary:?}"
+        );
+
+        summary.review_deletion_ended(&plan.reviews[0], kept_by("switched branch"));
+        assert_eq!(
+            (summary.kept_merged(), summary.unreviewed()),
+            (0, 0),
+            "{summary:?}"
         );
     }
 
