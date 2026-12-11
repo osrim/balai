@@ -15,6 +15,7 @@ mod keys;
 mod landed;
 mod lock;
 mod plan;
+mod plan_view;
 mod pool;
 mod progress;
 mod prompt;
@@ -51,8 +52,8 @@ use console::{Key, Term};
 use error::{Hinted, Report};
 use plan::{DryRunFooter, Plan};
 use progress::{Phase, Progress};
-use prompt::{Choice, Interrupted, Left, Prompt};
-use question::{Field, List, Pressed, YesNo};
+use prompt::{Applying, Asked, Interrupted, Left};
+use question::{Field, Pressed};
 use run_log::RunLog;
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
@@ -129,6 +130,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         width: env.width(stdout_columns),
         dry_run: args.dry_run,
         verbose: args.verbose,
+        plan_view: false,
     };
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
         let width = env.width(stderr_columns());
@@ -173,31 +175,33 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         Ok(run) => run,
         Err(no_match) => return wrong_repos(no_match, screen),
     };
-    run.print_plan(view, screen)?;
-    let mut terminal = Terminal {
-        screen,
-        env,
-        unattended: args.unattended,
-    };
-    let mut stopped = false;
-    for target in &mut run.targets {
-        let asked = target.ask(&mut terminal, &mut prompt::System);
-        if matches!(&asked, Err(error) if error.is::<Interrupted>()) {
-            stopped = true;
-            break;
-        }
-        asked?;
-    }
-    if !stopped {
+    let questions: usize = run.targets.iter().map(|target| target.questions()).sum();
+    if args.unattended || questions == 0 {
+        run.print_plan(view, screen)?;
         for target in &mut run.targets {
-            target.apply(&mut terminal);
+            target.ask(&mut prompt::Unattended, &mut prompt::System)?;
         }
+    } else {
+        let view = View {
+            width: plan_view::WIDTH,
+            plan_view: true,
+            ..view
+        };
+        match run.ask_in_plan_view(view, questions, screen)? {
+            Asked::Answered => {}
+            asked => return run.quit(asked == Asked::Stopped, screen),
+        }
+    }
+    let view = View {
+        plan_view: !args.unattended && questions > 0,
+        ..view
+    };
+    let mut terminal = Terminal { screen, env };
+    for target in &mut run.targets {
+        target.apply(&mut terminal);
     }
     for target in &run.targets {
         screen.print(&*target.outcome(view))?;
-    }
-    if stopped {
-        return Ok(STOPPED_BY_CTRL_C);
     }
     screen.print(&FreedTotal(target::run_total(
         run.targets.iter().map(|target| target.freed()),
@@ -375,6 +379,54 @@ impl Run<'_> {
     fn has_failed_steps(&self) -> bool {
         self.targets.iter().any(|target| target.has_failed_steps())
     }
+
+    /// Erases the live line and asks every question in the plan view, which closes when the
+    /// questions end.
+    fn ask_in_plan_view(
+        &mut self,
+        view: View,
+        questions: usize,
+        screen: &mut Screen,
+    ) -> anyhow::Result<Asked> {
+        screen.err()?;
+        let with_questions = self
+            .targets
+            .iter()
+            .filter(|target| target.questions() > 0)
+            .count();
+        let title = plan_view::title(
+            target::run_total(self.targets.iter().map(|target| target.planned_size())),
+            with_questions,
+        );
+        let mut plan_view = {
+            let mut plans: Vec<Box<dyn Render + '_>> = self
+                .targets
+                .iter()
+                .map(|target| target.listing(view))
+                .collect();
+            plans.push(Box::new(LeftOut {
+                names: &self.left_out,
+                width: view.width,
+            }));
+            plan_view::PlanView::open(screen.decisions().1, title, questions, &plans)?
+        };
+        let asked = prompt::ask_every(&mut self.targets, &mut plan_view, &mut prompt::System);
+        drop(plan_view);
+        asked
+    }
+
+    /// After a quit, removes nothing: prints the steps that failed so far, then says so.
+    fn quit(&self, stopped: bool, screen: &mut Screen) -> anyhow::Result<u8> {
+        for target in &self.targets {
+            screen.print(&*target.failures_before_removal())?;
+        }
+        screen.print(&"\nNothing removed.\n".to_owned())?;
+        if stopped {
+            screen.print(&"Stopped.\n".to_owned())?;
+            return Ok(STOPPED_BY_CTRL_C);
+        }
+        Ok(exit_code(!self.has_failed_steps()))
+    }
 }
 
 fn stderr_columns() -> Option<u16> {
@@ -390,15 +442,9 @@ fn exit_code(succeeded: bool) -> u8 {
 struct Terminal<'a> {
     screen: &'a mut Screen,
     env: &'a term::Env,
-    /// Answers yes to each target's question and keeps each review, reading no key.
-    unattended: bool,
 }
 
-impl Prompt for Terminal<'_> {
-    fn show(&mut self, value: &dyn Render) {
-        self.screen.show(value).expect("failed printing to stderr");
-    }
-
+impl Applying for Terminal<'_> {
     fn report(&mut self, value: &dyn Render) {
         self.screen
             .record(value)
@@ -409,10 +455,6 @@ impl Prompt for Terminal<'_> {
         self.screen.stdout_is_terminal()
     }
 
-    fn width(&self) -> usize {
-        self.env.width(stderr_columns())
-    }
-
     fn start_progress(&mut self, phase: Phase) {
         self.screen.start_progress(self.env, phase);
     }
@@ -420,23 +462,14 @@ impl Prompt for Terminal<'_> {
     fn progress(&self) -> &dyn Progress {
         self.screen.progress()
     }
-
-    fn confirm(&mut self, question: &str) -> anyhow::Result<bool> {
-        if self.unattended {
-            return Ok(true);
-        }
-        self.ask(question, YesNo::default())
-    }
-
-    fn choose(&mut self, question: &str, choices: &[Choice]) -> anyhow::Result<Choice> {
-        if self.unattended {
-            return Ok(Choice::Keep);
-        }
-        self.ask(question, List::new(choices))
-    }
 }
 
 impl Terminal<'_> {
+    /// The terminal columns the questions wrap at.
+    fn width(&self) -> usize {
+        self.env.width(stderr_columns())
+    }
+
     /// Redraws the question after each key until one answers it, then leaves the answered line.
     fn ask<F: Field>(&mut self, question: &str, mut field: F) -> anyhow::Result<F::Answer> {
         let decision = self.screen.decisions().1;
@@ -569,7 +602,7 @@ mod tests {
 
     #[test]
     fn a_frame_counts_the_rows_of_a_wrapped_line() {
-        assert_eq!(frame_rows(&lines(&[question::LIST_KEYS]), 60), 2);
+        assert_eq!(frame_rows(&lines(&[&"x".repeat(60), ""]), 60), 2);
         assert_eq!(frame_rows(&lines(&[&"x".repeat(120)]), 60), 2);
         assert_eq!(frame_rows(&lines(&[&"x".repeat(121)]), 60), 3);
     }

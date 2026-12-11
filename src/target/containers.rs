@@ -10,9 +10,9 @@ use super::command::{self, Deadlines};
 use super::entries;
 use super::{Target, View};
 use crate::display::{self, join_and, plural};
-use crate::plan::{self, Failure, Step};
+use crate::plan::{self, FailedSection, Failure, Step};
 use crate::progress::{Phase, Progress};
-use crate::prompt::{Interrupted, Launch, Prompt};
+use crate::prompt::{Applying, Launch, Prompt};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -353,9 +353,7 @@ struct Planned {
 enum Ran {
     #[default]
     NotAsked,
-    Declined {
-        interrupted: bool,
-    },
+    Declined,
     /// Answered yes, to prune once every target is asked.
     Approved,
     Pruned {
@@ -525,49 +523,59 @@ impl Target for Containers<'_> {
         vec![format!("prune {}", join_and(&names))]
     }
 
+    fn questions(&self) -> usize {
+        usize::from(!self.names_with_work().is_empty())
+    }
+
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         if self.names_with_work().is_empty() {
             return Ok(());
         }
-        prompt.show(&"\n".to_owned());
-        match prompt.confirm(&self.question()) {
-            Ok(true) => self.ran = Ran::Approved,
-            Ok(false) => self.ran = Ran::Declined { interrupted: false },
-            Err(error) => {
-                self.ran = Ran::Declined {
-                    interrupted: error.is::<Interrupted>(),
-                };
-                return Err(error);
-            }
-        }
+        self.ran = match prompt.confirm(&self.question())? {
+            true => Ran::Approved,
+            false => Ran::Declined,
+        };
         Ok(())
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt) {
+    fn apply(&mut self, applying: &mut dyn Applying) {
         if !matches!(self.ran, Ran::Approved) {
             return;
         }
-        prompt.start_progress(Phase::Counted {
+        applying.start_progress(Phase::Counted {
             activity: PRUNING,
             items: self.names_with_work(),
         });
         let mut freed = Vec::new();
         let mut failures = Vec::new();
         for (index, planned) in self.with_work().enumerate() {
-            prompt.progress().started(index);
+            applying.progress().started(index);
             if let Some(size) = self.prune(planned, &mut failures) {
                 freed.push((planned.runtime.name(), size));
             }
-            prompt.progress().finished(index);
+            applying.progress().finished(index);
         }
         self.ran = Ran::Pruned { freed, failures };
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(Outcome {
+            plan_failures: if view.plan_view {
+                &self.plan_failures
+            } else {
+                &[]
+            },
             containers: self,
             width: view.width,
         })
+    }
+
+    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
+        Box::new(FailedSection(entries::failed(
+            &self.plan_failures,
+            &[],
+            self.home,
+        )))
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -635,7 +643,7 @@ impl Render for Listing<'_> {
         }
         if !containers.plan_failures.is_empty() {
             writeln!(f)?;
-            entries::failed(&containers.plan_failures, containers.home).render(f, decision)?;
+            entries::failed(&containers.plan_failures, &[], containers.home).render(f, decision)?;
         }
         Ok(())
     }
@@ -643,6 +651,7 @@ impl Render for Listing<'_> {
 
 /// What each runtime reported as freed, after the questions; empty when it asked nothing.
 struct Outcome<'a> {
+    plan_failures: &'a [Failure],
     containers: &'a Containers<'a>,
     width: usize,
 }
@@ -651,19 +660,18 @@ impl Render for Outcome<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         match &self.containers.ran {
             Ran::NotAsked => {}
-            Ran::Declined { .. } | Ran::Approved => {
+            Ran::Declined | Ran::Approved => {
                 writeln!(f)?;
                 writeln!(
                     f,
                     "Didn't prune {}.",
                     join_and(&self.containers.names_with_work())
                 )?;
-                if let Ran::Declined { interrupted: true } = self.containers.ran {
-                    writeln!(f, "Stopped.")?;
-                }
             }
-            Ran::Pruned { freed, failures } => {
-                writeln!(f)?;
+            Ran::Pruned { freed, .. } => {
+                if !freed.is_empty() {
+                    writeln!(f)?;
+                }
                 let heading = decision.style(style::HEADING);
                 for (name, size) in freed {
                     let result = match size {
@@ -674,15 +682,18 @@ impl Render for Outcome<'_> {
                         writeln!(f, "{heading}{line}{heading:#}")?;
                     }
                 }
-                if !failures.is_empty() {
-                    if !freed.is_empty() {
-                        writeln!(f)?;
-                    }
-                    entries::failed(failures, self.containers.home).render(f, decision)?;
-                }
             }
         }
-        Ok(())
+        let removal = match &self.containers.ran {
+            Ran::Pruned { failures, .. } => &failures[..],
+            _ => &[],
+        };
+        FailedSection(entries::failed(
+            self.plan_failures,
+            removal,
+            self.containers.home,
+        ))
+        .render(f, decision)
     }
 }
 
@@ -701,6 +712,7 @@ mod tests {
         width: 80,
         dry_run: false,
         verbose: false,
+        plan_view: false,
     };
     const DEADLINES: Deadlines = Deadlines {
         dry_run: Duration::from_secs(20),
@@ -1114,21 +1126,6 @@ mod tests {
             "\nDidn't prune Docker.\n"
         );
         assert_eq!(containers.freed(), None);
-    }
-
-    #[test]
-    fn ctrl_c_at_the_question_stops_and_prunes_nothing() {
-        let fakes = Fakes::new();
-        let mut containers = planned(vec![fakes.runtime(Kind::Docker, &docker_lists("colima"))]);
-
-        let (_, applied) = apply(&mut containers, vec![Reply::Interrupt]);
-
-        assert!(applied.unwrap_err().is::<Interrupted>());
-        assert!(!fakes.calls().iter().any(|call| call.contains("prune")));
-        assert_eq!(
-            render(&*containers.outcome(VIEW)),
-            "\nDidn't prune Docker.\nStopped.\n"
-        );
     }
 
     #[test]

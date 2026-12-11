@@ -25,15 +25,16 @@ its files nor its git state changed for idle_days in [targets.worktrees] (3 by
 default). An idle worktree has landed when its commit is in the default
 branch, or is the exact commit of a merged pull request.
 
-balai prints the plan, then asks every question before it removes anything:
-once for the landed worktrees without changes or submodules, then about each
-other idle worktree one by one, until you keep the rest, then once for the
-Worktrunk trash (.git/wt/trash) older than 24 hours, and once for git's
-temporary files (tmp_* in .git/objects) older than 14 days. It skips locked
-worktrees. Cleanup starts after the last answer: it removes what you
-approved, deletes each landed branch that points at the landed commit, and
-prunes stale records. Ctrl-C at a question leaves everything in place, even
-after an earlier yes or Delete.
+balai shows the plan in a full-screen view and asks every question there
+before it removes anything: once for the landed worktrees without changes or
+submodules, then about each other idle worktree one by one, until you keep
+the rest, then once for the Worktrunk trash (.git/wt/trash) older than 24
+hours, and once for git's temporary files (tmp_* in .git/objects) older than
+14 days. It skips locked worktrees. Backspace goes back a question, and the
+left and right arrows scroll the plan. Cleanup starts after the last answer:
+it removes what you approved, deletes each landed branch that points at the
+landed commit, and prunes stale records. q or Ctrl-C leaves the view and
+removes nothing, even after an earlier yes or Delete.
 
 --repo limits one run to the repositories you name: the folder name of a
 main checkout, as the plan prints it, or a path to it. Repeat the flag to

@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, OFlags};
-use rustix::io::{Errno, ioctl_fionread};
+use rustix::io::Errno;
 use rustix::process::{ioctl_tiocsctty, setsid};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Termios, Winsize, tcgetattr, tcsetwinsize};
@@ -22,7 +22,7 @@ pub use screen::Screen;
 const COLUMNS: u16 = 80;
 const ROWS: u16 = 24;
 const PATIENCE: Duration = Duration::from_secs(20);
-const QUIET: Duration = Duration::from_millis(100);
+pub const QUIT_HINT: &str = "Q Quit";
 
 /// A pseudo-terminal: give its `stdio()` to a command's streams, then `run` or `spawn` it.
 pub struct Pty {
@@ -107,6 +107,7 @@ impl Pty {
             spawned,
             first_output,
             reader,
+            action_start: 0,
             resizes: Vec::new(),
             columns: self.columns,
             rows: self.rows,
@@ -123,6 +124,7 @@ pub struct Session {
     spawned: Instant,
     first_output: Arc<OnceLock<Instant>>,
     reader: JoinHandle<()>,
+    action_start: usize,
     resizes: Vec<(usize, u16, u16)>,
     columns: u16,
     rows: u16,
@@ -145,34 +147,44 @@ impl Session {
         self.wait_until(&format!("{text:?}"), || self.output().contains(text));
     }
 
-    /// Waits until the command has written `text` and waits for a key.
-    pub fn wait_for_question(&self, text: &str) {
-        self.wait_for_question_again(text, 1);
+    /// Waits for the prompt written after the last input or resize.
+    pub fn wait_for_frame(&self, text: &str) {
+        self.wait_until(text, || {
+            self.output_since(self.action_start).contains(text) && self.reads_raw_keys()
+        });
     }
 
-    /// Waits until the command has written `text` for the `times`th time and waits for a key.
-    pub fn wait_for_question_again(&self, text: &str, times: usize) {
-        self.wait_until(&format!("{text:?} {times} times"), || {
-            self.output().matches(text).count() >= times
+    /// Setup saves the cursor when opening a question, including when asking it again.
+    pub fn wait_for_question(&self, text: &str) {
+        self.wait_until(text, || {
+            self.output_since(self.action_start)
+                .split_once("\x1b7")
+                .is_some_and(|(_, question)| question.contains(text))
+                && self.reads_raw_keys()
         });
-        self.wait_for_a_key();
     }
 
     pub fn send(&mut self, keys: &str) {
+        self.action_start = self.written();
         self.controller
             .write_all(keys.as_bytes())
             .expect("type into the pty");
     }
 
-    /// Types `keys`, then waits until the command has read them and waits for the next key.
+    /// Types a key in the home or plan view and waits for its redrawn footer.
     pub fn press(&mut self, keys: &str) {
+        self.press_until(keys, QUIT_HINT);
+    }
+
+    pub fn press_until(&mut self, keys: &str, prompt: &str) {
         self.send(keys);
-        self.wait_for_a_key();
+        self.wait_for_frame(prompt);
     }
 
     /// Resizes the pty through `TIOCSWINSZ`, which sends SIGWINCH to the command.
     pub fn set_size(&mut self, columns: u16, rows: u16) {
-        self.resizes.push((self.written(), columns, rows));
+        self.action_start = self.written();
+        self.resizes.push((self.action_start, columns, rows));
         set_size(&self.controller, columns, rows);
     }
 
@@ -183,6 +195,11 @@ impl Session {
     pub fn signal(&self, signal: rustix::process::Signal) {
         let pid = rustix::process::Pid::from_child(&self.child);
         rustix::process::kill_process(pid, signal).expect("signal the command");
+    }
+
+    /// What the terminal shows now.
+    pub fn screen(&self) -> Screen {
+        screen_after(&self.output(), &self.resizes, self.columns, self.rows)
     }
 
     pub fn finish(mut self) -> Ended {
@@ -202,14 +219,7 @@ impl Session {
         self.reader.join().expect("pty reader");
         let output = String::from_utf8(self.output.lock().expect("pty output").clone())
             .expect("UTF-8 output");
-        let mut screen = Screen::new(self.columns, self.rows);
-        let mut fed = 0;
-        for (at, columns, rows) in self.resizes {
-            screen.feed(&output[fed..at]);
-            screen.set_size(columns, rows);
-            fed = at;
-        }
-        screen.feed(&output[fed..]);
+        let screen = screen_after(&output, &self.resizes, self.columns, self.rows);
         Ended {
             status,
             exited,
@@ -223,26 +233,9 @@ impl Session {
         }
     }
 
-    /// Keys sent before the command reads in raw mode can be lost: Ctrl-C would become a signal.
-    fn wait_for_a_key(&self) {
-        let mut written = self.written();
-        let mut quiet_since = Instant::now();
-        self.wait_until("the command to read a key", || {
-            if self.written() != written {
-                written = self.written();
-                quiet_since = Instant::now();
-            }
-            quiet_since.elapsed() > QUIET && self.unread_input() == 0 && self.reads_raw_keys()
-        });
-    }
-
     fn reads_raw_keys(&self) -> bool {
         let modes = tcgetattr(&self.terminal).expect("read the terminal modes");
         !modes.local_modes.contains(LocalModes::ICANON)
-    }
-
-    fn unread_input(&self) -> u64 {
-        ioctl_fionread(&self.terminal).expect("count unread input")
     }
 
     pub fn written(&self) -> usize {
@@ -291,6 +284,18 @@ pub fn assert_snapshot(name: &str, actual: &str) {
         "{} differs; run with UPDATE_SNAPSHOTS=1 to accept\n--- expected\n{expected}\n--- actual\n{actual}",
         path.display()
     );
+}
+
+fn screen_after(output: &str, resizes: &[(usize, u16, u16)], columns: u16, rows: u16) -> Screen {
+    let mut screen = Screen::new(columns, rows);
+    let mut fed = 0;
+    for &(at, columns, rows) in resizes {
+        screen.feed(&output[fed..at]);
+        screen.set_size(columns, rows);
+        fed = at;
+    }
+    screen.feed(&output[fed..]);
+    screen
 }
 
 fn set_size(controller: impl AsFd, columns: u16, rows: u16) {

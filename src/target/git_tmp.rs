@@ -10,9 +10,9 @@ use super::entries::{self, Batch, Noun, Removal};
 use super::paths::unchanged_since;
 use super::{Target, View};
 use crate::display::{self, plural};
-use crate::plan::{self, Failure, Plan, SkippedCheck, Step};
+use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, Phase, Progress};
-use crate::prompt::{Launch, Prompt};
+use crate::prompt::{Applying, Launch, Prompt};
 use crate::safety;
 use crate::screen::Render;
 use crate::size::{self, Size};
@@ -181,12 +181,16 @@ impl Target for GitTmp<'_> {
         vec![format!("remove {}", self.noun.count(self.files.len()))]
     }
 
+    fn questions(&self) -> usize {
+        usize::from(!self.files.is_empty())
+    }
+
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         let files = self.files.len();
         self.removal.ask(prompt, &self.noun, files, self.total())
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt) {
+    fn apply(&mut self, applying: &mut dyn Applying) {
         let cutoff = self.cutoff;
         let batch = Batch {
             entries: self
@@ -200,11 +204,27 @@ impl Target for GitTmp<'_> {
             tmp: None,
             recheck: &|path| Ok(unchanged_since(path, cutoff)),
         };
-        self.removal.apply(prompt, batch);
+        self.removal.apply(applying, batch);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(self.removal.outcome(&self.noun, self.home, view.width))
+        let plan_failures = if view.plan_view {
+            &self.failures[..]
+        } else {
+            &[]
+        };
+        Box::new(
+            self.removal
+                .outcome(&self.noun, plan_failures, self.home, view.width),
+        )
+    }
+
+    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
+        Box::new(FailedSection(entries::failed(
+            &self.failures,
+            &[],
+            self.home,
+        )))
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -315,7 +335,7 @@ impl Render for Listing<'_> {
         }
         if !tmp.failures.is_empty() {
             writeln!(f)?;
-            entries::failed(&tmp.failures, tmp.home).render(f, decision)?;
+            entries::failed(&tmp.failures, &[], tmp.home).render(f, decision)?;
         }
         Ok(())
     }
@@ -336,6 +356,7 @@ mod tests {
         width: 80,
         dry_run: false,
         verbose: false,
+        plan_view: false,
     };
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
     const OLD: Duration = Duration::from_secs(15 * 24 * 60 * 60);

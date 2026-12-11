@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::display::{self, count, plural};
-use crate::plan::{Candidate, Failed, Failure, Plan, Step};
+use crate::plan::{Candidate, Failed, FailedSection, Failure, Plan, Step};
 use crate::progress::Phase;
-use crate::prompt::Prompt;
+use crate::prompt::{Applying, Prompt};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -18,7 +18,6 @@ use crate::worktrees;
 #[derive(Debug, Default)]
 pub struct Summary {
     pub asked: bool,
-    pub interrupted: bool,
     /// Worktrees removed, landed ones and reviews.
     pub removed: usize,
     pub removed_reviews: usize,
@@ -45,33 +44,32 @@ pub fn ask(plan: &Plan, prompt: &mut dyn Prompt, summary: &mut Summary) -> Resul
         return Ok(false);
     };
     summary.asked = true;
-    prompt.show(&"\n".to_owned());
     prompt.confirm(&format!("{heading}?"))
 }
 
 /// Removes the landed worktrees and prunes the stale records, as a yes to the landed question
 /// allows.
-pub fn run(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) {
+pub fn run(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary: &mut Summary) {
     summary.kept_landed = 0;
-    remove_landed(plan, home, prompt, summary);
+    remove_landed(plan, home, applying, summary);
     prune_records(&plan.repositories_with_stale_records(), summary);
 }
 
 /// Removes each landed worktree in plan order, reporting each one as it starts and ends.
-fn remove_landed(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mut Summary) {
+fn remove_landed(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary: &mut Summary) {
     if plan.to_remove.is_empty() {
         return;
     }
     let removals = Removals::planned(plan, home);
-    let on_terminal = prompt.records_to_terminal();
-    prompt.start_progress(Phase::Removal {
+    let on_terminal = applying.records_to_terminal();
+    applying.start_progress(Phase::Removal {
         items: removals.items(),
     });
     for (index, candidate) in plan.to_remove.iter().enumerate() {
         let identity = &candidate.identity;
-        prompt.progress().started(index);
+        applying.progress().started(index);
         if !on_terminal {
-            prompt.report(&format!(
+            applying.report(&format!(
                 "Removing {}\n",
                 display::folder(&identity.path, home)
             ));
@@ -80,9 +78,9 @@ fn remove_landed(plan: &Plan, home: &Path, prompt: &mut dyn Prompt, summary: &mu
             keeps_branch: plan.kept_branch(candidate).is_some(),
         };
         let outcome = worktree_removal::remove(identity, landed, home);
-        prompt.progress().finished(index);
+        applying.progress().finished(index);
         if on_terminal || !matches!(outcome, Outcome::Removed { .. }) {
-            prompt.report(&removals.ended(index, &outcome, on_terminal));
+            applying.report(&removals.ended(index, &outcome, on_terminal));
         }
         summary.record_removal(candidate, outcome);
     }
@@ -263,6 +261,8 @@ impl fmt::Display for Summary {
 /// The summary as balai prints it on stdout after the questions.
 pub struct Report<'a> {
     pub summary: &'a Summary,
+    /// The plan whose failed steps the Failed section lists first, when the plan view hid them.
+    pub plan: Option<&'a Plan>,
     pub repositories: &'a [&'a Path],
     pub home: &'a Path,
     pub width: usize,
@@ -309,24 +309,17 @@ impl Render for Report<'_> {
         for line in display::wrap_units(kept.iter().map(String::as_str), self.width, 2) {
             writeln!(f, "{line}")?;
         }
-        if !summary.failures.is_empty() {
-            writeln!(f)?;
-            let failed = Failed {
-                unanswered: &[],
-                default_branches: &BTreeMap::new(),
-                failures: &summary.failures,
-                repositories: self.repositories,
-                home: self.home,
-            };
-            failed.render(f, decision)?;
-            if summary.interrupted {
-                writeln!(f)?;
-            }
-        }
-        if summary.interrupted {
-            writeln!(f, "Stopped.")?;
-        }
-        Ok(())
+        let empty = BTreeMap::new();
+        let plan = self.plan;
+        FailedSection(Failed {
+            unanswered: plan.map_or(&[], |plan| &plan.unanswered),
+            default_branches: plan.map_or(&empty, |plan| &plan.default_branches),
+            failures: plan.map_or(&[], |plan| &plan.failures),
+            then: &summary.failures,
+            repositories: self.repositories,
+            home: self.home,
+        })
+        .render(f, decision)
     }
 }
 
@@ -433,6 +426,7 @@ mod tests {
     fn render(summary: &Summary, decision: Decision) -> String {
         let report = Report {
             summary,
+            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
@@ -504,31 +498,6 @@ mod tests {
     #[test]
     fn renders_the_summary_part_of_screen_19_with_the_kept_worktree_under_failed() {
         assert_screen("summary-19-failed", "Keep it", &screen_19());
-    }
-
-    #[test]
-    fn renders_screen_21_the_summary_so_far_then_stopped() {
-        let summary = Summary {
-            interrupted: true,
-            removed: 4,
-            removed_reviews: 0,
-            kept_reviews: 1,
-            deleted_branches: branches(&[
-                ("balai", "feat/deliver-mvp-milestone-issues"),
-                ("infra", "feat/alerts-v2"),
-                ("infra", "chore/bump-terraform-1.9"),
-                ("webapp", "fix/login-redirect"),
-            ]),
-            freed: size(44_900_000),
-            ..screen_18()
-        };
-
-        let unicode = assert_screen("summary-21-stopped", "stopped", &summary);
-
-        assert!(
-            unicode.ends_with("\nKept 1 reviewed worktree.\nStopped.\n"),
-            "{unicode}"
-        );
     }
 
     #[test]
@@ -637,6 +606,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
     fn kept_line(summary: &Summary, width: usize) -> String {
         let report = Report {
             summary,
+            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width,
@@ -746,21 +716,6 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
     }
 
     #[test]
-    fn stopped_follows_the_failed_section_after_a_blank_line() {
-        let summary = Summary {
-            interrupted: true,
-            ..screen_19()
-        };
-
-        let shown = render(&summary, Decision::PLAIN);
-
-        assert!(
-            shown.ends_with("\n    ~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n\nStopped.\n"),
-            "{shown}"
-        );
-    }
-
-    #[test]
     fn deleted_branches_wrap_between_items_never_between_a_repository_and_its_branch() {
         let summary = Summary {
             deleted_branches: branches(&[
@@ -797,6 +752,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         };
         let report = Report {
             summary: &summary,
+            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 48,

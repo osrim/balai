@@ -571,6 +571,8 @@ pub struct Listing<'a> {
     pub dry_run: bool,
     /// Lists every worktree, each with its folder.
     pub verbose: bool,
+    /// Starts with the title, `Clean worktrees`.
+    pub titled: bool,
 }
 
 /// The note after a dry run's plan, for stderr; empty when `balai clean` would do nothing.
@@ -684,6 +686,7 @@ impl Render for Listing<'_> {
                 unanswered: &plan.unanswered,
                 default_branches: &plan.default_branches,
                 failures: &plan.failures,
+                then: &[],
                 repositories: &plan.repositories(),
                 home: self.home,
             };
@@ -759,6 +762,8 @@ pub struct Failed<'a> {
     /// The plan's default branches, which the hint of an unanswered fetch names.
     pub default_branches: &'a BTreeMap<PathBuf, String>,
     pub failures: &'a [Failure],
+    /// The removal's failed steps, after the plan's.
+    pub then: &'a [Failure],
     /// The repositories on screen, so two with one folder name are told apart.
     pub repositories: &'a [&'a Path],
     pub home: &'a Path,
@@ -779,7 +784,7 @@ impl Render for Failed<'_> {
                 &unanswered.hint(self.home, self.default_branches),
             )?;
         }
-        for failure in self.failures {
+        for failure in self.failures.iter().chain(self.then) {
             let (message, output) = failure.message();
             let mut message = display::lines(&message).map(display::escaped);
             let first = message.next().unwrap_or_default();
@@ -809,6 +814,25 @@ impl Render for Failed<'_> {
             }
         }
         Ok(())
+    }
+}
+
+impl Failed<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.unanswered.is_empty() && self.failures.is_empty() && self.then.is_empty()
+    }
+}
+
+/// The Failed section after a blank line; nothing without a failed step.
+pub struct FailedSection<'a>(pub Failed<'a>);
+
+impl Render for FailedSection<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        writeln!(f)?;
+        self.0.render(f, decision)
     }
 }
 
@@ -988,11 +1012,13 @@ impl Listing<'_> {
     ) -> fmt::Result {
         let title = decision.style(style::TITLE);
         let muted = decision.style(style::MUTED);
-        write!(f, "{title}Clean worktrees{title:#}")?;
-        if self.dry_run {
-            write!(f, "{GAP}{muted}dry run{muted:#}")?;
+        if self.titled {
+            write!(f, "{title}Clean worktrees{title:#}")?;
+            if self.dry_run {
+                write!(f, "{GAP}{muted}dry run{muted:#}")?;
+            }
+            writeln!(f)?;
         }
-        writeln!(f)?;
         if let Some(scope) = &self.plan.scope
             && has_rows
         {
@@ -1548,6 +1574,7 @@ correct access rights\nand the repository exists."
             width: 80,
             dry_run,
             verbose,
+            titled: true,
         };
         Styled::new(&listing, decision).to_string()
     }
@@ -1575,6 +1602,7 @@ correct access rights\nand the repository exists."
             unanswered: &[],
             default_branches: &BTreeMap::new(),
             failures,
+            then: &[],
             repositories,
             home: Path::new(HOME),
         };
@@ -1720,6 +1748,7 @@ correct access rights\nand the repository exists."
                 width,
                 dry_run: true,
                 verbose: false,
+                titled: true,
             };
             Styled::new(&listing, STYLED).to_string()
         };
@@ -1757,6 +1786,7 @@ correct access rights\nand the repository exists."
             width: 80,
             dry_run: true,
             verbose: false,
+            titled: true,
         };
         let shown = Styled::new(&listing, decision).to_string();
         let (_, checks) = shown
@@ -2421,6 +2451,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             width: 48,
             dry_run: true,
             verbose: false,
+            titled: true,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();
@@ -2447,6 +2478,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             width: 48,
             dry_run: true,
             verbose: false,
+            titled: true,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();
@@ -2708,6 +2740,7 @@ records in 1 repository and review 5.\n{VERBOSE_HINT}"
             width: 80,
             dry_run: true,
             verbose: false,
+            titled: true,
         };
 
         assert_eq!(
@@ -2729,6 +2762,7 @@ none idle for 1 day.\n"
             width: 80,
             dry_run: true,
             verbose: false,
+            titled: true,
         };
         Styled::new(&listing, Decision::PLAIN).to_string()
     }
@@ -2826,6 +2860,7 @@ none idle for 1 day.\n"
             width: 48,
             dry_run: true,
             verbose: false,
+            titled: true,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();

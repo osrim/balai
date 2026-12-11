@@ -109,7 +109,7 @@ fn initialized_submodules(worktree: &Path, staged: &[u8]) -> Result<Vec<PathBuf>
 }
 
 /// What a forced removal would discard, read when the person chooses Delete.
-#[derive(PartialEq)]
+#[derive(PartialEq, Hash)]
 pub struct Losses {
     status: Vec<u8>,
     staged: Vec<u8>,

@@ -1,0 +1,24 @@
+Clean  <size> in 2 targets                                                3 / 3
+────────────────────────────────────────────────────────────────────────────────
+
+✓ Removing 1 landed worktree  <size>
+✓ Reviewed 1 worktree: deleting 0, keeping 1
+
+➤ Remove 1 codex-tmp path  <size>
+  ~/.codex/.tmp/git-old  <size>
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? Remove 1 codex-tmp path (<size>)?
+  y  Yes
+> n  No
+↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

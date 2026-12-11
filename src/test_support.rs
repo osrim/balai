@@ -18,7 +18,9 @@ use crate::identity::Identity;
 use crate::landed::{Lookup, PullRequests};
 use crate::plan::Plan;
 use crate::progress::{self, Phase, Progress, Silent};
-use crate::prompt::{Choice, Interrupted, Launch, LaunchError, Prompt};
+use crate::prompt::{
+    self, Answer, Applying, Ask, Asked, Choice, Interrupted, Launch, LaunchError, Prompt, Question,
+};
 use crate::removal::{Report, Summary};
 use crate::screen::{Render, Styled};
 use crate::target::Target;
@@ -41,6 +43,7 @@ pub const UNICODE_PLAIN: Decision = Decision {
 pub fn report(summary: &Summary) -> String {
     let report = Report {
         summary,
+        plan: None,
         repositories: &[],
         home: Path::new("/Users/dev"),
         width: 80,
@@ -53,15 +56,24 @@ pub enum Reply {
     Yes,
     No,
     Pick(Choice),
+    /// Esc, which takes the safe answer.
+    Escape,
+    /// Backspace.
+    Back,
+    /// `q`.
+    Quit,
+    /// Ctrl-C.
     Interrupt,
 }
 
-/// Answers each prompt with the next reply, and panics on a prompt it has no reply for.
+/// Answers each question with the next reply, and panics on a question it has no reply for.
 #[derive(Default)]
 pub struct Script {
     replies: VecDeque<Reply>,
     pub questions: Vec<String>,
     pub offered: Vec<Vec<Choice>>,
+    /// The earlier answer highlighted at each question asked.
+    pub selected: Vec<Option<Answer>>,
     pub shown: String,
     pub reported: String,
     /// Whether the record of the run goes to a terminal.
@@ -119,11 +131,97 @@ impl Script {
 }
 
 impl Prompt for Script {
-    fn show(&mut self, value: &dyn Render) {
+    fn width(&self) -> usize {
+        self.width
+    }
+
+    fn review(&mut self, heading: &str, card: &dyn Render) {
+        self.shown.push_str(&format!("\n{heading}\n"));
+        Prompt::note(self, card);
+    }
+
+    fn note(&mut self, value: &dyn Render) {
         self.shown
             .push_str(&Styled::new(value, Decision::PLAIN).to_string());
     }
 
+    fn confirm(&mut self, question: &str) -> Result<bool> {
+        match self.reply(Question::Confirm(question), None)? {
+            prompt::Reply::Answered(Answer::Confirmed(yes)) => Ok(yes),
+            other => panic!("asked {question:?}, but the script replies {other:?}"),
+        }
+    }
+
+    fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice> {
+        match self.reply(Question::Choose(question, choices), None)? {
+            prompt::Reply::Answered(Answer::Chosen(choice)) => Ok(choice),
+            other => panic!("asked {question:?}, but the script replies {other:?}"),
+        }
+    }
+}
+
+impl Script {
+    fn reply(&mut self, question: Question, selected: Option<Answer>) -> Result<prompt::Reply> {
+        self.questions.push(question.text().to_owned());
+        self.selected.push(selected);
+        if let Question::Choose(_, choices) = question {
+            self.offered.push(choices.to_vec());
+        }
+        let reply = self.replies.pop_front();
+        Ok(match (question, reply) {
+            (Question::Confirm(_), Some(Reply::Yes)) => {
+                prompt::Reply::Answered(Answer::Confirmed(true))
+            }
+            (Question::Confirm(_), Some(Reply::No)) => {
+                prompt::Reply::Answered(Answer::Confirmed(false))
+            }
+            (Question::Choose(_, choices), Some(Reply::Pick(choice))) => {
+                assert!(choices.contains(&choice), "{choice:?} not in {choices:?}");
+                prompt::Reply::Answered(Answer::Chosen(choice))
+            }
+            (_, Some(Reply::Escape)) => prompt::Reply::Answered(question.safe_answer()),
+            (_, Some(Reply::Back)) => prompt::Reply::Back,
+            (_, Some(Reply::Quit)) => prompt::Reply::Quit,
+            (_, Some(Reply::Interrupt)) => return Err(Interrupted.into()),
+            (question, other) => panic!("asked {question:?}, but the script replies {other:?}"),
+        })
+    }
+}
+
+/// Asks through the plan view's conversation, so `Back` and `Quit` work.
+impl Ask for Script {
+    fn width(&self) -> usize {
+        self.width
+    }
+
+    fn restart(&mut self) {}
+
+    fn start_target(&mut self) {}
+
+    fn review(&mut self, heading: &str, card: &dyn Render) {
+        Prompt::review(self, heading, card);
+    }
+
+    fn note(&mut self, value: &dyn Render) {
+        Prompt::note(self, value);
+    }
+
+    fn replay(&mut self, _: Question, _: Answer) {}
+
+    fn ask(
+        &mut self,
+        question: Question,
+        selected: Option<Answer>,
+        _: bool,
+    ) -> Result<prompt::Reply> {
+        match self.reply(question, selected) {
+            Err(error) if error.is::<Interrupted>() => Ok(prompt::Reply::Stop),
+            reply => reply,
+        }
+    }
+}
+
+impl Applying for Script {
     fn report(&mut self, value: &dyn Render) {
         let text = Styled::new(value, Decision::PLAIN).to_string();
         self.reported.push_str(&text);
@@ -134,10 +232,6 @@ impl Prompt for Script {
         self.on_terminal
     }
 
-    fn width(&self) -> usize {
-        self.width
-    }
-
     fn start_progress(&mut self, phase: Phase) {
         self.events.phase(phase);
     }
@@ -145,38 +239,31 @@ impl Prompt for Script {
     fn progress(&self) -> &dyn Progress {
         &self.events
     }
-
-    fn confirm(&mut self, question: &str) -> Result<bool> {
-        self.questions.push(question.to_owned());
-        match self.replies.pop_front() {
-            Some(Reply::Yes) => Ok(true),
-            Some(Reply::No) => Ok(false),
-            Some(Reply::Interrupt) => Err(Interrupted.into()),
-            other => panic!("asked {question:?}, but the script replies {other:?}"),
-        }
-    }
-
-    fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice> {
-        self.questions.push(question.to_owned());
-        self.offered.push(choices.to_vec());
-        match self.replies.pop_front() {
-            Some(Reply::Pick(choice)) => {
-                assert!(choices.contains(&choice), "{choice:?} not in {choices:?}");
-                Ok(choice)
-            }
-            Some(Reply::Interrupt) => Err(Interrupted.into()),
-            other => panic!("asked {question:?}, but the script replies {other:?}"),
-        }
-    }
 }
 
 /// Asks every question of `target` with `replies`, then applies the answers unless a question
-/// failed, as a run does.
+/// failed.
 pub fn answer_then_apply(target: &mut dyn Target, replies: Vec<Reply>) -> (Script, Result<()>) {
     let mut script = Script::new(replies);
     let asked = target.ask(&mut script, &mut Launched::default());
     if asked.is_ok() {
         target.apply(&mut script);
+    }
+    (script, asked)
+}
+
+/// Asks every question of `targets` with `replies` as the plan view does, then applies the
+/// answers once every question is answered, as a run does.
+pub fn answer_then_apply_all<'a>(
+    targets: &mut [Box<dyn Target + 'a>],
+    replies: Vec<Reply>,
+) -> (Script, Result<Asked>) {
+    let mut script = Script::new(replies);
+    let asked = prompt::ask_every(targets, &mut script, &mut Launched::default());
+    if matches!(asked, Ok(Asked::Answered)) {
+        for target in targets {
+            target.apply(&mut script);
+        }
     }
     (script, asked)
 }

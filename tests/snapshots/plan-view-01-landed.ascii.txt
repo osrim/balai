@@ -1,0 +1,24 @@
+Clean  <size> in 2 targets                                                1 / 3
+--------------------------------------------------------------------------------
+
+> Remove 1 landed worktree  <size> · deletes 1 branch
+  app  landed  <size>
+
+? Review 1 worktree  <size>
+  o not landed  app  work  <size>  no PR check, local origin
+
++ Remove 1 codex-tmp path  <size>
+  ~/.codex/.tmp/git-old  <size>
+
+
+
+
+
+
+
+
+--------------------------------------------------------------------------------
+? Remove 1 landed worktree (<size>) and delete 1 branch?
+  y  Yes
+> n  No
+up/down  |  Enter  |  left/right Scroll  |  Bksp Back  |  Q Quit

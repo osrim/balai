@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 
@@ -10,7 +11,7 @@ use crate::display::{self, count};
 use crate::gh::{PullRequest, Unavailable};
 use crate::git;
 use crate::plan::{Failure, Plan, Review, Step};
-use crate::prompt::{Choice, Launch, LaunchError, Prompt};
+use crate::prompt::{Applying, Choice, Launch, LaunchError, Prompt};
 use crate::removal::{self, Summary};
 use crate::screen::Render;
 use crate::size::Size;
@@ -19,7 +20,7 @@ use crate::term::Decision;
 use crate::worktree_removal::{self, Authorization, Losses, Outcome};
 
 const QUESTION: &str = "What should balai do with this worktree?";
-const DELETE_QUESTION: &str = "Delete it?";
+pub const DELETE_QUESTION: &str = "Delete it?";
 const SHOWN_FILES: usize = 5;
 const CANT_READ_LOSSES: &str = "can't read what deleting would discard";
 
@@ -86,7 +87,7 @@ pub fn ask_each(
                 continue;
             }
         };
-        prompt.show(&card);
+        prompt.review(&card.heading.to_string(), &card);
         let choices = choices(review, &card, total - index - 1, plan.gh_answer);
         let asking = Asking {
             review,
@@ -115,7 +116,7 @@ pub fn apply(
     plan: &Plan,
     home: &Path,
     answers: Answers,
-    prompt: &mut dyn Prompt,
+    applying: &mut dyn Applying,
     summary: &mut Summary,
 ) {
     summary.kept_reviews += answers.kept;
@@ -133,7 +134,7 @@ pub fn apply(
         if summary.record_removal(candidate, outcome) {
             summary.removed_reviews += 1;
         }
-        prompt.report(&DeleteEnded {
+        applying.report(&DeleteEnded {
             repository: &deletion.repository,
             branch: &deletion.branch,
             result,
@@ -171,8 +172,8 @@ fn ask(
                 if let Some(command) = opener(review, choice) {
                     let target = target(review, choice, home);
                     match launch.launch(command) {
-                        Ok(()) => prompt.show(&format!("  Opened {target}\n")),
-                        Err(error) => prompt.show(&OpenFailed {
+                        Ok(()) => prompt.note(&format!("  Opened {target}\n")),
+                        Err(error) => prompt.note(&OpenFailed {
                             target: &target,
                             error: &error,
                         }),
@@ -265,7 +266,7 @@ fn delete(
     let losses = match Losses::read(identity, asking.departing) {
         Ok(losses) => losses,
         Err(error) => {
-            prompt.report(&DeleteEnded {
+            prompt.note(&DeleteEnded {
                 repository: &card.heading.repository,
                 branch: &card.heading.branch,
                 result: Err(CANT_READ_LOSSES.to_owned()),
@@ -278,7 +279,7 @@ fn delete(
         }
     };
     let uncommitted = changes(losses.status());
-    prompt.show(&Deleting {
+    prompt.note(&Deleting {
         folder: &card.folder,
         uncommitted: uncommitted.len(),
         not_on_card: uncommitted
@@ -295,7 +296,9 @@ fn delete(
         branch: identity.lossy_branch().as_deref(),
         width: prompt.width(),
     });
-    if !prompt.confirm(DELETE_QUESTION)? {
+    let mut deleting = DefaultHasher::new();
+    (&identity.path, &losses).hash(&mut deleting);
+    if !prompt.confirm_delete(deleting.finish())? {
         return Ok(None);
     }
     Ok(Some(Answer::Delete(losses)))
@@ -327,6 +330,18 @@ struct Heading {
     total: usize,
     repository: String,
     branch: String,
+}
+
+impl fmt::Display for Heading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Heading {
+            number,
+            total,
+            repository,
+            branch,
+        } = self;
+        write!(f, "Review {number} of {total}  {repository} {branch}")
+    }
 }
 
 struct Card {
@@ -450,18 +465,7 @@ fn pull_request(pull_request: &PullRequest) -> String {
 
 impl Render for Card {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let heading = decision.style(style::HEADING);
         let warn = decision.style(style::WARN);
-        let Heading {
-            number,
-            total,
-            repository,
-            branch,
-        } = &self.heading;
-        writeln!(
-            f,
-            "\n{heading}Review {number} of {total}: {repository} {branch}{heading:#}"
-        )?;
         writeln!(f, "  {}", self.folder)?;
         let mut details: Vec<(String, String, &[Commit])> =
             vec![("Reason".to_owned(), self.reason.clone(), &[])];
@@ -726,7 +730,6 @@ mod tests {
 
     mod screens {
         use super::*;
-        use crate::question::{self, Field, List};
 
         fn heading(number: usize, repository: &str, branch: &str) -> Heading {
             Heading {
@@ -828,18 +831,6 @@ mod tests {
             }
         }
 
-        fn answered(question: &str, answer: impl fmt::Display) -> Box<dyn Render> {
-            let lines = question::answered(question, &answer.to_string(), 80, Decision::PLAIN);
-            Box::new(lines.join("\n") + "\n")
-        }
-
-        fn list(choices: &[Choice]) -> Box<dyn Render> {
-            let lines = List::new(choices).lines(QUESTION, 80, Decision::PLAIN);
-            Box::new(lines.join("\n") + "\n")
-        }
-
-        const KEEP_OPEN_DELETE: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];
-
         fn render(parts: &[Box<dyn Render + '_>], decision: Decision) -> String {
             parts
                 .iter()
@@ -858,7 +849,7 @@ mod tests {
 
         #[test]
         fn screen_13_shows_the_card_of_a_review_with_uncommitted_files() {
-            let parts = [Box::new(start_balai_cli()) as _, list(&KEEP_OPEN_DELETE)];
+            let parts = [Box::new(start_balai_cli()) as _];
 
             let unicode = assert_screen("review-13-card", &parts);
 
@@ -866,14 +857,10 @@ mod tests {
         }
 
         #[test]
-        fn screen_14_asks_again_naming_the_folder_and_the_files_lost() {
+        fn screen_14_names_the_folder_and_the_files_lost() {
             let card = start_balai_cli();
-            let parts = [
-                Box::new(start_balai_cli()) as _,
-                answered(QUESTION, Choice::Delete),
-                Box::new(deleting(&card)),
-                Box::new(format!("? {DELETE_QUESTION} (y/N)\n")),
-            ];
+            let parts: [Box<dyn Render>; 2] =
+                [Box::new(start_balai_cli()), Box::new(deleting(&card))];
 
             let unicode = assert_screen("review-14-delete-confirm", &parts);
 
@@ -881,30 +868,10 @@ mod tests {
         }
 
         #[test]
-        fn screen_15_shows_the_list_again_after_no() {
-            let card = start_balai_cli();
-            let parts = [
-                Box::new(start_balai_cli()) as _,
-                answered(QUESTION, Choice::Delete),
-                Box::new(deleting(&card)),
-                answered(DELETE_QUESTION, "no"),
-                list(&KEEP_OPEN_DELETE),
-            ];
-
-            let unicode = assert_screen("review-15-delete-back", &parts);
-
-            assert_eq!(unicode, render(&parts, Decision::PLAIN));
-        }
-
-        #[test]
-        fn screen_16_says_what_it_opened_and_counts_the_next_review() {
-            let parts = [
-                Box::new(size_lower_bound()) as _,
-                answered(QUESTION, Choice::OpenPullRequest),
+        fn screen_16_says_what_it_opened() {
+            let parts: [Box<dyn Render>; 2] = [
+                Box::new(size_lower_bound()),
                 Box::new("  Opened https://github.com/acme/balai/pull/67\n".to_owned()),
-                answered(QUESTION, Choice::Keep),
-                Box::new(detached_webapp()),
-                list(&KEEP_OPEN_DELETE),
             ];
 
             let unicode = assert_screen("review-16-pr", &parts);
@@ -913,13 +880,11 @@ mod tests {
         }
 
         #[test]
-        fn screen_17_names_the_lost_commit_and_ends_with_the_deleted_line() {
+        fn screen_17_names_the_lost_commit_and_the_deleted_line() {
             let card = detached_webapp();
-            let parts = [
-                Box::new(detached_webapp()) as _,
-                answered(QUESTION, Choice::Delete),
+            let parts: [Box<dyn Render>; 3] = [
+                Box::new(detached_webapp()),
                 Box::new(deleting(&card)),
-                answered(DELETE_QUESTION, "yes"),
                 Box::new(DeleteEnded {
                     repository: "webapp",
                     branch: "(detached HEAD)",
@@ -936,7 +901,7 @@ mod tests {
         }
 
         #[test]
-        fn the_heading_is_bold_the_warning_label_yellow_and_the_deleted_mark_green() {
+        fn the_warning_label_is_yellow_and_the_deleted_mark_green() {
             let card = styled_render(&size_lower_bound());
             let deleted = styled_render(&DeleteEnded {
                 repository: "app",
@@ -944,8 +909,6 @@ mod tests {
                 result: Ok(Size::default()),
             });
 
-            let heading = "\x1b[1mReview 2 of 5: balai fix/size-lower-bound\x1b[0m\n";
-            assert!(card.contains(heading), "{card:?}");
             assert!(
                 card.contains("  \x1b[33m! Warning:\x1b[0m 2 commits"),
                 "{card:?}"
@@ -1275,19 +1238,19 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
     fn answer_then_remove(
         plan: &Plan,
         home: &Path,
-        prompt: &mut dyn Prompt,
+        prompt: &mut (impl Prompt + Applying),
         launch: &mut dyn Launch,
     ) -> Result<Summary> {
         let mut summary = Summary::for_plan(plan);
         match worktrees::ask(plan, home, prompt, launch, &mut summary) {
             Ok(answers) => worktrees::remove(plan, home, answers, prompt, &mut summary),
-            Err(error) if error.is::<Interrupted>() => summary.interrupted = true,
+            Err(error) if error.is::<Interrupted>() => {}
             Err(error) => return Err(error),
         }
         Ok(summary)
     }
 
-    fn run(fixture: &Fixture, plan: &Plan, prompt: &mut dyn Prompt) -> Summary {
+    fn run(fixture: &Fixture, plan: &Plan, prompt: &mut (impl Prompt + Applying)) -> Summary {
         answer_then_remove(plan, &fixture.home, prompt, &mut Launched::default()).unwrap()
     }
 
@@ -1325,7 +1288,7 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
         run_script(&fixture, &plan, &mut script);
 
         let expected = format!(
-            "\nReview 1 of 1: app feature\n  ~/worktrees/feature\n  Reason         not in the \
+            "\nReview 1 of 1  app feature\n  ~/worktrees/feature\n  Reason         not in the \
 default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\n                   \
 {}  second change\n                   {}  first change\n  ! Warning: \
 2 commits exist only in this worktree's branch\n",
@@ -1437,7 +1400,7 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             .enumerate()
             .map(|(index, review)| {
                 let branch = review.candidate.identity.lossy_branch().unwrap();
-                format!("Review {} of 2: app {branch}", index + 1)
+                format!("Review {} of 2  app {branch}", index + 1)
             })
             .collect();
         assert_eq!(headings, expected);
@@ -1491,7 +1454,6 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
         assert_eq!(script.questions, [QUESTION, QUESTION]);
         assert!(!script.shown.contains("Review 3 of 3"), "{}", script.shown);
         assert!(summary.failures.is_empty(), "{summary}");
-        assert!(!summary.interrupted);
         assert_eq!((summary.kept_reviews, summary.unreviewed), (2, 1));
         for review in &plan.reviews {
             assert!(review.candidate.identity.path.exists());
@@ -1511,13 +1473,13 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
     }
 
     /// The summary after `replies`, with the result of the run: whether Ctrl-C stopped it.
-    fn summary_after(replies: Vec<Reply>) -> (String, bool) {
+    fn summary_after(replies: Vec<Reply>) -> String {
         let fixture = Fixture::new();
         let plan = landed_and_three_reviews(&fixture);
         let mut script = Script::new(replies);
         let (summary, _) = run_script(&fixture, &plan, &mut script);
         assert!(summary.failures.is_empty(), "{summary}");
-        (report(&summary), summary.interrupted)
+        report(&summary)
     }
 
     #[test]
@@ -1527,45 +1489,25 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             (
                 vec![Reply::Yes, keep(), keep(), keep()],
                 "Kept 3 reviewed worktrees.",
-                false,
             ),
             (
                 vec![Reply::Yes, Reply::Pick(Choice::KeepWithNext(2))],
                 "Kept 1 reviewed worktree and 2 unreviewed worktrees.",
-                false,
             ),
             (
                 vec![Reply::No, keep(), keep(), keep()],
                 "Nothing removed.\nKept 2 landed worktrees and 3 reviewed worktrees.",
-                false,
             ),
             (
                 vec![Reply::No, Reply::Pick(Choice::KeepWithNext(2))],
                 "Nothing removed.\n\
 Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
-                false,
-            ),
-            (
-                vec![Reply::Interrupt],
-                "Nothing removed.\nKept 2 landed worktrees and 3 unreviewed worktrees.\nStopped.",
-                true,
-            ),
-            (
-                vec![Reply::Yes, keep(), Reply::Interrupt],
-                "Nothing removed.\nKept 2 landed worktrees and 3 unreviewed worktrees.\nStopped.",
-                true,
-            ),
-            (
-                vec![Reply::Yes, Reply::Interrupt],
-                "Nothing removed.\nKept 2 landed worktrees and 3 unreviewed worktrees.\nStopped.",
-                true,
             ),
         ];
-        for (replies, ending, interrupted) in cases {
-            let (shown, stopped) = summary_after(replies);
+        for (replies, ending) in cases {
+            let shown = summary_after(replies);
 
             assert!(shown.ends_with(&format!("{ending}\n")), "{shown}");
-            assert_eq!(stopped, interrupted, "{shown}");
         }
     }
 
@@ -1591,18 +1533,13 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
             Reply::Interrupt,
         ]);
 
-        let (summary, _) = run_script(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
-        assert!(summary.interrupted);
         let planned = plan.to_remove.iter();
         for candidate in planned.chain(plan.reviews.iter().map(|review| &review.candidate)) {
             assert!(candidate.identity.path.exists(), "{candidate:?}");
         }
         assert_eq!(script.reported, "");
-        assert_eq!(
-            report(&summary),
-            "\nNothing removed.\nKept 2 landed worktrees and 3 unreviewed worktrees.\nStopped.\n"
-        );
     }
 
     #[test]
@@ -1755,7 +1692,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         let shown = &script.shown;
         assert!(
-            shown.contains("Review 1 of 1: app (detached HEAD)\n"),
+            shown.contains("Review 1 of 1  app (detached HEAD)\n"),
             "{shown}"
         );
         assert!(
@@ -1834,7 +1771,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
                 Choice::Delete
             ]
         );
-        assert!(shown.contains("Review 1 of 1: app empty\n"), "{shown}");
+        assert!(shown.contains("Review 1 of 1  app empty\n"), "{shown}");
         assert!(shown.contains("  Reason       no commits\n"), "{shown}");
         assert!(shown.contains("  Last commit  no commits\n"), "{shown}");
         assert!(!shown.contains("Ahead of"), "{shown}");
@@ -2025,11 +1962,7 @@ uncommitted file. The branch is kept.\n"
         action: F,
     }
 
-    impl<F: FnMut()> Prompt for WhileConfirming<F> {
-        fn show(&mut self, value: &dyn Render) {
-            self.script.show(value);
-        }
-
+    impl<F: FnMut()> Applying for WhileConfirming<F> {
         fn report(&mut self, value: &dyn Render) {
             self.script.report(value);
         }
@@ -2038,16 +1971,26 @@ uncommitted file. The branch is kept.\n"
             self.script.records_to_terminal()
         }
 
-        fn width(&self) -> usize {
-            self.script.width()
-        }
-
         fn start_progress(&mut self, phase: Phase) {
             self.script.start_progress(phase);
         }
 
         fn progress(&self) -> &dyn Progress {
             self.script.progress()
+        }
+    }
+
+    impl<F: FnMut()> Prompt for WhileConfirming<F> {
+        fn width(&self) -> usize {
+            Prompt::width(&self.script)
+        }
+
+        fn review(&mut self, heading: &str, card: &dyn Render) {
+            Prompt::review(&mut self.script, heading, card);
+        }
+
+        fn note(&mut self, value: &dyn Render) {
+            Prompt::note(&mut self.script, value);
         }
 
         fn confirm(&mut self, question: &str) -> Result<bool> {
@@ -2433,9 +2376,8 @@ the card above:\n    untracked  late.txt\n"
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Pick(Choice::Delete), Reply::Interrupt]);
 
-        let (summary, _) = run_script(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
-        assert!(summary.interrupted);
         assert!(worktree.exists());
     }
 
@@ -2504,7 +2446,7 @@ the card above:\n    untracked  late.txt\n"
     }
 
     #[test]
-    fn a_delete_that_cannot_read_what_it_discards_prints_its_failed_line() {
+    fn a_delete_that_cannot_read_what_it_discards_shows_its_failed_line() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         let plan = fixture.plan();
@@ -2514,9 +2456,12 @@ the card above:\n    untracked  late.txt\n"
 
         let summary = answer_then_remove(&plan, &fixture.home, &mut script, &mut vanish).unwrap();
 
-        assert_eq!(
-            script.reported,
-            "  x failed   app  feature  can't read what deleting would discard\n"
+        assert!(
+            script
+                .shown
+                .ends_with("  x failed   app  feature  can't read what deleting would discard\n"),
+            "{}",
+            script.shown
         );
         assert!(
             failure(&summary).contains("can't read what deleting would discard, so it was kept"),
@@ -2593,7 +2538,7 @@ the card above:\n    untracked  late.txt\n"
         let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         let expected = format!(
-            "\nReview 1 of 1: app feature\n  ~/worktrees/feature\n  Reason  not in the default \
+            "\nReview 1 of 1  app feature\n  ~/worktrees/feature\n  Reason  not in the default \
 branch\n{CHANGED}"
         );
         assert_eq!(script.shown, expected);
@@ -2836,13 +2781,11 @@ branch\n{CHANGED}"
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Interrupt]);
 
-        let (summary, _) = run_script(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
-        assert!(summary.interrupted);
         assert_eq!(script.questions.len(), 1);
         assert!(first.exists());
         assert!(second.exists());
-        assert!(report(&summary).contains("Stopped"), "{summary}");
     }
 
     #[test]
@@ -2868,9 +2811,8 @@ branch\n{CHANGED}"
         let plan = fixture.plan();
         let mut script = Script::new([Reply::Interrupt]);
 
-        let (summary, _) = run_script(&fixture, &plan, &mut script);
+        run_script(&fixture, &plan, &mut script);
 
-        assert!(summary.interrupted);
         assert!(landed.exists());
         assert_eq!(script.questions.len(), 1);
     }

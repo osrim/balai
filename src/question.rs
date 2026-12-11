@@ -4,12 +4,8 @@ use std::iter;
 use console::Key;
 
 use crate::display;
-use crate::prompt::Choice;
 use crate::style;
 use crate::term::Decision;
-
-pub const LIST_KEYS: &str =
-    "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Pressed<T> {
@@ -327,14 +323,6 @@ pub struct List<'a, C> {
     keys: &'static str,
 }
 
-impl<'a> List<'a, Choice> {
-    /// A review's list, which starts on Keep it.
-    pub fn new(choices: &'a [Choice]) -> Self {
-        let keep = choices.iter().position(|choice| *choice == Choice::Keep);
-        Self::starting_on(choices, keep.unwrap_or_default(), LIST_KEYS)
-    }
-}
-
 impl<'a, C: Lettered> List<'a, C> {
     /// A list that starts on the choice at `start`, with `keys` as its hint line.
     pub fn starting_on(choices: &'a [C], start: usize, keys: &'static str) -> Self {
@@ -344,6 +332,31 @@ impl<'a, C: Lettered> List<'a, C> {
             start,
             keys,
         }
+    }
+
+    /// Highlights the choice at `at`, leaving the one Esc chooses.
+    pub fn highlighting(self, at: usize) -> Self {
+        Self {
+            highlight: at,
+            ..self
+        }
+    }
+
+    /// One row per choice with its letter, the highlighted one bold.
+    pub fn rows(&self, decision: Decision) -> Vec<String> {
+        let strong = decision.style(style::STRONG);
+        self.choices
+            .iter()
+            .enumerate()
+            .map(|(at, choice)| {
+                let row = format!("{}  {choice}", choice.letter());
+                if at == self.highlight {
+                    format!("{strong}> {row}{strong:#}")
+                } else {
+                    format!("  {row}")
+                }
+            })
+            .collect()
     }
 }
 
@@ -368,22 +381,13 @@ impl<C: Lettered> Field for List<'_, C> {
     }
 
     fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String> {
-        let strong = decision.style(style::STRONG);
         let muted = decision.style(style::MUTED);
-        let rows = self.choices.iter().enumerate().map(|(at, choice)| {
-            let row = format!("{}  {choice}", choice.letter());
-            if at == self.highlight {
-                format!("{strong}> {row}{strong:#}")
-            } else {
-                format!("  {row}")
-            }
-        });
         let keys = display::wrap(self.keys, width)
             .into_iter()
             .map(|line| format!("{muted}{line}{muted:#}"));
-        display::wrap_units(asked(question), width, 2)
+        asked_lines(question, width)
             .into_iter()
-            .chain(rows)
+            .chain(self.rows(decision))
             .chain(keys)
             .collect()
     }
@@ -404,6 +408,11 @@ pub fn answered(question: &str, answer: &str, width: usize, decision: Decision) 
     lines
 }
 
+/// The question after `?`, wrapped at spaces with a hanging indent.
+pub fn asked_lines(question: &str, width: usize) -> Vec<String> {
+    display::wrap_units(asked(question), width, 2)
+}
+
 fn asked(question: &str) -> impl Iterator<Item = &str> {
     iter::once("?").chain(question.split(' ').filter(|word| !word.is_empty()))
 }
@@ -411,9 +420,12 @@ fn asked(question: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prompt::Choice;
     use crate::test_support::STYLED;
 
     const REVIEW: &str = "What should balai do with this worktree?";
+    const LIST_KEYS: &str =
+        "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop";
     const LANDED: &str = "Remove 1 landed worktree (12.3 kB) and delete 1 branch?";
     const EVERY_CHOICE: [Choice; 6] = [
         Choice::Keep,
@@ -531,7 +543,7 @@ mod tests {
 
     #[test]
     fn the_list_starts_on_keep_it() {
-        let mut list = List::new(&EVERY_CHOICE);
+        let mut list = List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS);
 
         assert_eq!(list.press(&Key::Enter), Pressed::Answered(Choice::Keep));
     }
@@ -547,7 +559,7 @@ mod tests {
             ('d', Choice::Delete),
         ] {
             let mut list = after(
-                List::new(&EVERY_CHOICE),
+                List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS),
                 &[Key::Char('d'), Key::Char(letter)],
             );
 
@@ -562,7 +574,10 @@ mod tests {
     #[test]
     fn a_letter_the_card_lacks_or_in_uppercase_leaves_the_highlight() {
         let ignored = ['p', 'b', 'a', 'K', 'A', 'B', 'D', 'F', 'x', 'y', 'n'].map(Key::Char);
-        let mut list = after(List::new(&KEEP_OPEN_DELETE), &[Key::Char('f')]);
+        let mut list = after(
+            List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS),
+            &[Key::Char('f')],
+        );
 
         assert!(
             pressed(&mut list, &ignored)
@@ -577,10 +592,16 @@ mod tests {
 
     #[test]
     fn up_stops_at_the_first_choice_and_down_at_the_last() {
-        let mut top = after(List::new(&KEEP_OPEN_DELETE), &[Key::ArrowUp, Key::ArrowUp]);
-        let mut bottom = after(List::new(&KEEP_OPEN_DELETE), &[const { Key::ArrowDown }; 5]);
+        let mut top = after(
+            List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS),
+            &[Key::ArrowUp, Key::ArrowUp],
+        );
+        let mut bottom = after(
+            List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS),
+            &[const { Key::ArrowDown }; 5],
+        );
         let mut back = after(
-            List::new(&KEEP_OPEN_DELETE),
+            List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS),
             &[Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::ArrowUp],
         );
 
@@ -609,8 +630,14 @@ mod tests {
 
     #[test]
     fn escape_keeps_wherever_the_highlight_is_and_ctrl_c_stops() {
-        let mut escaped = after(List::new(&EVERY_CHOICE), &[Key::Char('d')]);
-        let mut stopped = after(List::new(&EVERY_CHOICE), &[Key::Char('d')]);
+        let mut escaped = after(
+            List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS),
+            &[Key::Char('d')],
+        );
+        let mut stopped = after(
+            List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS),
+            &[Key::Char('d')],
+        );
 
         assert_eq!(escaped.press(&Key::Escape), Pressed::Answered(Choice::Keep));
         assert_eq!(stopped.press(&Key::CtrlC), Pressed::Stopped);
@@ -630,7 +657,10 @@ mod tests {
             Key::Unknown,
             Key::UnknownEscSeq(vec!['O']),
         ];
-        let mut list = after(List::new(&EVERY_CHOICE), &[Key::Char('b')]);
+        let mut list = after(
+            List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS),
+            &[Key::Char('b')],
+        );
 
         assert!(
             pressed(&mut list, &ignored)
@@ -646,7 +676,7 @@ mod tests {
     #[test]
     fn a_list_puts_a_letter_before_each_choice_and_the_plain_hint_last() {
         assert_eq!(
-            List::new(&EVERY_CHOICE).lines(REVIEW, 80, Decision::PLAIN),
+            List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS).lines(REVIEW, 80, Decision::PLAIN),
             [
                 "? What should balai do with this worktree?",
                 "> k  Keep it",
@@ -662,7 +692,10 @@ mod tests {
 
     #[test]
     fn the_highlighted_row_is_bold_and_the_hint_faint_with_no_brackets() {
-        let list = after(List::new(&KEEP_OPEN_DELETE), &[Key::Char('f')]);
+        let list = after(
+            List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS),
+            &[Key::Char('f')],
+        );
 
         assert_eq!(
             list.lines(REVIEW, 48, STYLED),
@@ -679,7 +712,8 @@ mod tests {
 
     #[test]
     fn a_list_wraps_its_question_with_a_hanging_indent() {
-        let lines = List::new(&KEEP_OPEN_DELETE).lines(REVIEW, 30, Decision::PLAIN);
+        let lines =
+            List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS).lines(REVIEW, 30, Decision::PLAIN);
 
         assert_eq!(
             lines[..3],

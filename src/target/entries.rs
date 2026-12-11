@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::display::{self, plural};
-use crate::plan::{Failed, Failure, Step};
+use crate::plan::{Failed, FailedSection, Failure, Step};
 use crate::progress::Phase;
-use crate::prompt::{Interrupted, Prompt};
+use crate::prompt::{Applying, Prompt};
 use crate::safety::{self, Tmp};
 use crate::screen::Render;
 use crate::size::Size;
@@ -33,7 +33,6 @@ impl Noun {
 pub struct Removal {
     asked: bool,
     approved: bool,
-    interrupted: bool,
     removed: usize,
     kept: usize,
     freed: Size,
@@ -67,35 +66,26 @@ impl Removal {
         }
         self.asked = true;
         self.kept = entries;
-        prompt.show(&"\n".to_owned());
         let question = format!("Remove {} ({total})?", noun.count(entries));
-        match prompt.confirm(&question) {
-            Ok(yes) => {
-                self.approved = yes;
-                Ok(())
-            }
-            Err(error) => {
-                self.interrupted = error.is::<Interrupted>();
-                Err(error)
-            }
-        }
+        self.approved = prompt.confirm(&question)?;
+        Ok(())
     }
 
     /// Removes every entry when the question was answered yes.
-    pub fn apply(&mut self, prompt: &mut dyn Prompt, batch: Batch) {
+    pub fn apply(&mut self, applying: &mut dyn Applying, batch: Batch) {
         if self.approved {
             self.kept = 0;
-            self.remove_each(prompt, batch);
+            self.remove_each(applying, batch);
         }
     }
 
-    fn remove_each(&mut self, prompt: &mut dyn Prompt, batch: Batch) {
-        prompt.start_progress(Phase::Counted {
+    fn remove_each(&mut self, applying: &mut dyn Applying, batch: Batch) {
+        applying.start_progress(Phase::Counted {
             activity: batch.activity,
             items: batch.items,
         });
         for (index, (path, size)) in batch.entries.into_iter().enumerate() {
-            prompt.progress().started(index);
+            applying.progress().started(index);
             let removed = (batch.recheck)(path).and_then(|removable| {
                 if removable {
                     remove(path, batch.home, batch.tmp)?;
@@ -113,7 +103,7 @@ impl Removal {
                     error,
                 }),
             }
-            prompt.progress().finished(index);
+            applying.progress().finished(index);
         }
     }
 
@@ -127,10 +117,19 @@ impl Removal {
     }
 
     /// What the run removed and kept, after the questions; empty when it asked nothing.
-    pub fn outcome<'a>(&'a self, noun: &'a Noun, home: &'a Path, width: usize) -> Outcome<'a> {
+    /// What the run removed and kept, after the questions; with `plan_failures`, the plan's
+    /// failed steps lead the Failed section.
+    pub fn outcome<'a>(
+        &'a self,
+        noun: &'a Noun,
+        plan_failures: &'a [Failure],
+        home: &'a Path,
+        width: usize,
+    ) -> Outcome<'a> {
         Outcome {
             removal: self,
             noun,
+            plan_failures,
             home,
             width,
         }
@@ -149,12 +148,13 @@ fn remove(path: &Path, home: &Path, tmp: Option<&Tmp>) -> Result<()> {
     .context("can't remove the entry")
 }
 
-/// The Failed section for steps that name a path.
-pub fn failed<'a>(failures: &'a [Failure], home: &'a Path) -> Failed<'a> {
+/// The Failed section for steps that name a path: the plan's `failures`, `then` the removal's.
+pub fn failed<'a>(failures: &'a [Failure], then: &'a [Failure], home: &'a Path) -> Failed<'a> {
     Failed {
         unanswered: &[],
         default_branches: &EMPTY,
         failures,
+        then,
         repositories: &[],
         home,
     }
@@ -165,6 +165,7 @@ static EMPTY: BTreeMap<PathBuf, String> = BTreeMap::new();
 pub struct Outcome<'a> {
     removal: &'a Removal,
     noun: &'a Noun,
+    plan_failures: &'a [Failure],
     home: &'a Path,
     width: usize,
 }
@@ -172,8 +173,9 @@ pub struct Outcome<'a> {
 impl Render for Outcome<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let removal = self.removal;
+        let failed = FailedSection(failed(self.plan_failures, &removal.failures, self.home));
         if !removal.asked {
-            return Ok(());
+            return failed.render(f, decision);
         }
         writeln!(f)?;
         if removal.removed > 0 {
@@ -193,13 +195,6 @@ impl Render for Outcome<'_> {
         if removal.removed == 0 && removal.kept == 0 {
             writeln!(f, "Nothing removed.")?;
         }
-        if !removal.failures.is_empty() {
-            writeln!(f)?;
-            failed(&removal.failures, self.home).render(f, decision)?;
-        }
-        if removal.interrupted {
-            writeln!(f, "Stopped.")?;
-        }
-        Ok(())
+        failed.render(f, decision)
     }
 }
