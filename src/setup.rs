@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use console::measure_text_width;
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
 use crate::config::{self, Config};
 use crate::discovery::{self, Change, Suggested};
@@ -347,18 +347,32 @@ fn ask_scan_folders(
 
 /// The scan folder `written` with `depth`, as a plain path for depth 1 and a table otherwise.
 fn with_depth(written: Value, depth: NonZeroU32) -> Value {
-    let mut table = match written {
-        Value::InlineTable(table) => table,
-        path if depth == NonZeroU32::MIN => return path,
+    let depth = Value::from(i64::from(depth.get()));
+    match written {
+        Value::InlineTable(mut table) => {
+            match table.get_mut("depth") {
+                Some(old) => replace_keeping_decor(old, depth),
+                None => {
+                    table.insert("depth", depth);
+                }
+            }
+            Value::InlineTable(table)
+        }
+        path if depth.as_integer() == Some(1) => path,
         path => {
             let mut table = InlineTable::new();
             table.insert("path", path);
-            table
+            table.insert("depth", depth);
+            table.fmt();
+            Value::InlineTable(table)
         }
-    };
-    table.insert("depth", i64::from(depth.get()).into());
-    table.fmt();
-    Value::InlineTable(table)
+    }
+}
+
+fn replace_keeping_decor(old: &mut Value, new: Value) {
+    let decor = old.decor().clone();
+    *old = new;
+    *old.decor_mut() = decor;
 }
 
 fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(String, bool)>> {
@@ -716,20 +730,16 @@ impl Answers {
     fn write_to(&self, document: &mut DocumentMut, config: &Config) {
         match document.get_mut("scan_folders") {
             Some(Item::Value(Value::Array(written))) => self.scan_folders.write_to(written),
-            old => {
-                let tables = old.map(|old| written_scan_folders_in(old));
-                let mut folders = Array::from_iter(tables.iter().flatten().cloned());
-                self.scan_folders.write_to(&mut folders);
-                let unchanged = tables.is_some_and(|tables| {
-                    tables
-                        .iter()
-                        .map(Value::to_string)
-                        .eq(folders.iter().map(Value::to_string))
-                });
-                if !unchanged {
-                    document.remove("scan_folders");
-                    document.insert("scan_folders", value(folders));
+            Some(Item::ArrayOfTables(written)) => {
+                self.scan_folders.write_to_tables(written);
+                if written.is_empty() {
+                    document.insert("scan_folders", value(Array::new()));
                 }
+            }
+            _ => {
+                let mut folders = Array::new();
+                self.scan_folders.write_to(&mut folders);
+                document.insert("scan_folders", value(folders));
             }
         }
         let Some(unattended) = &self.unattended else {
@@ -756,14 +766,15 @@ impl ScanFolderAnswers {
         for (at, answer) in self.configured.iter().enumerate().rev() {
             match answer {
                 None => {
-                    let removed = prefix_of(written.remove(at).decor());
-                    let (line_end, layout) = at_line_end(&removed);
+                    let removed = written.remove(at);
+                    let removed_prefix = prefix_of(removed.decor());
+                    let (line_end, layout) = at_line_end(&removed_prefix);
                     let next = match written.get(at) {
                         Some(next) => prefix_of(next.decor()),
-                        None => raw(written.trailing()),
+                        None => suffix_of(removed.decor()) + &raw(written.trailing()),
                     };
                     let (_, own) = at_line_end(&next);
-                    let own = if at == 0 && !own.contains('\n') {
+                    let own = if !own.contains('\n') && (at == 0 || !line_end.trim().is_empty()) {
                         layout
                     } else {
                         own
@@ -781,9 +792,7 @@ impl ScanFolderAnswers {
                     let mut bare = entry.clone();
                     bare.decor_mut().clear();
                     if bare.to_string() != answer.to_string() {
-                        let decor = entry.decor().clone();
-                        *entry = answer.clone();
-                        *entry.decor_mut() = decor;
+                        replace_keeping_decor(entry, answer.clone());
                     }
                 }
             }
@@ -807,6 +816,40 @@ impl ScanFolderAnswers {
             }
         }
     }
+
+    /// Removes, changes and appends `[[scan_folders]]` tables, keeping the comments of the others.
+    fn write_to_tables(&self, written: &mut ArrayOfTables) {
+        for (at, answer) in self.configured.iter().enumerate().rev() {
+            match answer {
+                None => {
+                    written.remove(at);
+                }
+                Some(answer) => {
+                    let Some(table) = written.get_mut(at) else {
+                        continue;
+                    };
+                    for (key, answer) in as_table(answer).iter() {
+                        match table.get_mut(key).and_then(Item::as_value_mut) {
+                            Some(old) => replace_keeping_decor(old, answer.clone()),
+                            None => {
+                                table.insert(key, value(answer.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for added in &self.added {
+            written.push(as_table(added).into_table());
+        }
+    }
+}
+
+fn as_table(scan_folder: &Value) -> InlineTable {
+    match scan_folder {
+        Value::InlineTable(table) => table.clone(),
+        path => InlineTable::from_iter([("path", path.clone())]),
+    }
 }
 
 /// Splits the space before an array entry into the end of the line above, which holds the
@@ -821,6 +864,10 @@ fn prefix_of(decor: &toml_edit::Decor) -> String {
     decor.prefix().map(raw).unwrap_or_default()
 }
 
+fn suffix_of(decor: &toml_edit::Decor) -> String {
+    decor.suffix().map(raw).unwrap_or_default()
+}
+
 fn raw(text: &toml_edit::RawString) -> String {
     text.as_str().unwrap_or_default().to_owned()
 }
@@ -828,11 +875,7 @@ fn raw(text: &toml_edit::RawString) -> String {
 /// Sets `key` to `answer`, keeping the comment on its line.
 fn set(table: &mut dyn toml_edit::TableLike, key: &str, answer: bool) {
     match table.get_mut(key).and_then(Item::as_value_mut) {
-        Some(old) => {
-            let decor = old.decor().clone();
-            *old = answer.into();
-            *old.decor_mut() = decor;
-        }
+        Some(old) => replace_keeping_decor(old, answer.into()),
         None => {
             table.insert(key, value(answer));
         }
@@ -974,6 +1017,65 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_folder_keeps_the_line_break_after_the_comment_before_it() {
+        let last = "scan_folders = [\n  \"~/keep\", # keep inline\n  \"~/remove\"\n]\n";
+        let same_line =
+            "scan_folders = [\n  \"~/keep\", # keep inline\n  \"~/remove\", \"~/other\"\n]\n";
+
+        assert_eq!(
+            written(last, (&[Some(r#""~/keep""#), None], &[]), &ALL_ON, false),
+            "scan_folders = [\n  \"~/keep\" # keep inline\n]\n"
+        );
+        assert_eq!(
+            written(
+                same_line,
+                (&[Some(r#""~/keep""#), None, Some(r#""~/other""#)], &[]),
+                &ALL_ON,
+                false
+            ),
+            "scan_folders = [\n  \"~/keep\", # keep inline\n  \"~/other\"\n]\n"
+        );
+    }
+
+    #[test]
+    fn a_raised_depth_keeps_the_comments_of_scan_folders_written_as_tables() {
+        let text = "# work\n[[scan_folders]]\npath = \"~/wt\" # tools\ndepth = 1 # for now\n\n\
+                    # mine\n[[scan_folders]]\npath = \"~/code\"\n";
+
+        assert_eq!(
+            written(
+                text,
+                (
+                    &[
+                        Some(r#"{ path = "~/wt", depth = 2 }"#),
+                        Some(r#"{ path = "~/code" }"#)
+                    ],
+                    &[r#""~/new""#]
+                ),
+                &ALL_ON,
+                false
+            ),
+            "# work\n[[scan_folders]]\npath = \"~/wt\" # tools\ndepth = 2 # for now\n\n\
+             # mine\n[[scan_folders]]\npath = \"~/code\"\n\n[[scan_folders]]\npath = \"~/new\"\n"
+        );
+    }
+
+    #[test]
+    fn a_raised_depth_keeps_the_comments_inside_an_inline_table() {
+        let table: Value = "{ path = \"~/wt\", # tools\n  depth = 1 }".parse().unwrap();
+
+        assert_eq!(
+            with_depth(table, depth(2)).to_string(),
+            "{ path = \"~/wt\", # tools\n  depth = 2 }"
+        );
+        let without_depth: Value = "{ path = \"~/wt\" # tools\n}".parse().unwrap();
+        assert_eq!(
+            with_depth(without_depth, depth(2)).to_string(),
+            "{ path = \"~/wt\" # tools\n, depth = 2 }"
+        );
+    }
+
+    #[test]
     fn a_new_depth_turns_a_plain_scan_folder_into_a_table_and_sets_a_tables_depth() {
         let depth = NonZeroU32::new(3).unwrap();
 
@@ -1033,7 +1135,11 @@ mod tests {
         );
         assert_eq!(
             written(text, (&[None], &[r#""~/new""#]), &ALL_ON, false),
-            "scan_folders = [\"~/new\"]\n"
+            "[[scan_folders]]\npath = \"~/new\"\n"
+        );
+        assert_eq!(
+            written(text, (&[None], &[]), &ALL_ON, false),
+            "scan_folders = []\n"
         );
     }
 
