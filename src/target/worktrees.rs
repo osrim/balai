@@ -10,9 +10,9 @@ use super::{Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
-use crate::plan::{Listing, Plan};
+use crate::plan::{Failed, FailedSection, Listing, Plan};
 use crate::progress::Progress;
-use crate::prompt::{Interrupted, Launch, Prompt};
+use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
 use crate::review;
 use crate::screen::Render;
@@ -97,11 +97,21 @@ impl Target for Worktrees<'_> {
             width: view.width,
             dry_run: view.dry_run,
             verbose: view.verbose,
+            titled: !view.plan_view,
         })
     }
 
     fn dry_run_work(&self) -> Vec<String> {
         self.plan.dry_run_work(!self.unattended)
+    }
+
+    fn questions(&self) -> usize {
+        let reviews = if self.unattended {
+            0
+        } else {
+            self.plan.reviews.len()
+        };
+        usize::from(self.plan.remove_heading().is_some()) + reviews
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
@@ -114,27 +124,20 @@ impl Target for Worktrees<'_> {
         } else {
             ask(&self.plan, self.home, prompt, launch, &mut self.summary)
         };
-        match asked {
-            Ok(answers) => {
-                self.answers = answers;
-                Ok(())
-            }
-            Err(error) => {
-                self.summary.interrupted = error.is::<Interrupted>();
-                Err(error)
-            }
-        }
+        self.answers = asked?;
+        Ok(())
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt) {
+    fn apply(&mut self, applying: &mut dyn Applying) {
         let answers = mem::take(&mut self.answers);
-        remove(&self.plan, self.home, answers, prompt, &mut self.summary);
+        remove(&self.plan, self.home, answers, applying, &mut self.summary);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(Outcome {
             worktrees: self,
             width: view.width,
+            plan_view: view.plan_view,
         })
     }
 
@@ -145,6 +148,13 @@ impl Target for Worktrees<'_> {
             .chain(plan.reviews.iter().map(|review| &review.candidate))
             .map(|candidate| candidate.size)
             .reduce(Add::add)
+    }
+
+    fn plan_failures(&self) -> Box<dyn Render + '_> {
+        Box::new(PlanFailures {
+            plan: &self.plan,
+            home: self.home,
+        })
     }
 
     fn freed(&self) -> Option<Size> {
@@ -184,18 +194,39 @@ pub fn remove(
     plan: &Plan,
     home: &Path,
     answers: Answers,
-    prompt: &mut dyn Prompt,
+    applying: &mut dyn Applying,
     summary: &mut Summary,
 ) {
     if answers.remove_landed {
-        removal::run(plan, home, prompt, summary);
+        removal::run(plan, home, applying, summary);
     }
-    review::apply(plan, home, answers.reviews, prompt, summary);
+    review::apply(plan, home, answers.reviews, applying, summary);
+}
+
+struct PlanFailures<'a> {
+    plan: &'a Plan,
+    home: &'a Path,
+}
+
+impl Render for PlanFailures<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let plan = self.plan;
+        FailedSection(Failed {
+            unanswered: &plan.unanswered,
+            default_branches: &plan.default_branches,
+            failures: &plan.failures,
+            then: &[],
+            repositories: &plan.repositories(),
+            home: self.home,
+        })
+        .render(f, decision)
+    }
 }
 
 struct Outcome<'a> {
     worktrees: &'a Worktrees<'a>,
     width: usize,
+    plan_view: bool,
 }
 
 impl Render for Outcome<'_> {
@@ -208,6 +239,7 @@ impl Render for Outcome<'_> {
         } = self.worktrees;
         removal::Report {
             summary,
+            plan: self.plan_view.then_some(plan),
             repositories: &plan.repositories(),
             home,
             width: self.width,

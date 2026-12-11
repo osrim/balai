@@ -10,9 +10,9 @@ use anyhow::{Context, Result};
 use super::entries::{self, Batch, Noun, Removal};
 use super::{Target, View};
 use crate::display;
-use crate::plan::{self, Failure, Plan, SkippedCheck, Step};
+use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, Phase, Progress};
-use crate::prompt::{Launch, Prompt};
+use crate::prompt::{Applying, Launch, Prompt};
 use crate::screen::Render;
 use crate::size::{self, Size};
 use crate::style;
@@ -154,12 +154,16 @@ impl Target for WorktrunkTrash<'_> {
         vec![format!("remove {}", self.noun.count(self.entries.len()))]
     }
 
+    fn questions(&self) -> usize {
+        usize::from(!self.entries.is_empty())
+    }
+
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         let entries = self.entries.len();
         self.removal.ask(prompt, &self.noun, entries, self.total())
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt) {
+    fn apply(&mut self, applying: &mut dyn Applying) {
         let batch = Batch {
             entries: self
                 .entries
@@ -172,11 +176,27 @@ impl Target for WorktrunkTrash<'_> {
             tmp: None,
             recheck: &|_| Ok(true),
         };
-        self.removal.apply(prompt, batch);
+        self.removal.apply(applying, batch);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(self.removal.outcome(&self.noun, self.home, view.width))
+        let plan_failures = if view.plan_view {
+            &self.failures[..]
+        } else {
+            &[]
+        };
+        Box::new(
+            self.removal
+                .outcome(&self.noun, plan_failures, self.home, view.width),
+        )
+    }
+
+    fn plan_failures(&self) -> Box<dyn Render + '_> {
+        Box::new(FailedSection(entries::failed(
+            &self.failures,
+            &[],
+            self.home,
+        )))
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -287,7 +307,7 @@ impl Render for Listing<'_> {
         }
         if !trash.failures.is_empty() {
             writeln!(f)?;
-            entries::failed(&trash.failures, trash.home).render(f, decision)?;
+            entries::failed(&trash.failures, &[], trash.home).render(f, decision)?;
         }
         Ok(())
     }
@@ -300,7 +320,6 @@ mod tests {
 
     use super::*;
     use crate::progress::Silent;
-    use crate::prompt::Interrupted;
     use crate::screen::Styled;
     use crate::test_support::{Reply, Script, answer_then_apply};
 
@@ -310,6 +329,7 @@ mod tests {
         width: 80,
         dry_run: false,
         verbose: false,
+        plan_view: false,
     };
 
     struct Home {
@@ -518,24 +538,6 @@ mod tests {
             "\nKept 1 Worktrunk trash entry.\n"
         );
         assert_eq!(trash.freed(), None);
-    }
-
-    #[test]
-    fn ctrl_c_at_the_question_stops_and_removes_nothing() {
-        let home = Home::new();
-        let repo = home.repository(&home.home.join("code"), "app");
-        let one = entry(&repo, "one-1733000000", 10_000, OLD);
-        let mut trash = home.trash(&repo);
-        trash.plan(&Silent);
-
-        let (_, applied) = apply(&mut trash, vec![Reply::Interrupt]);
-
-        assert!(applied.unwrap_err().is::<Interrupted>());
-        assert!(one.exists());
-        assert_eq!(
-            render(&*trash.outcome(VIEW)),
-            "\nKept 1 Worktrunk trash entry.\nStopped.\n"
-        );
     }
 
     #[test]

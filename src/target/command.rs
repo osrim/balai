@@ -13,9 +13,9 @@ use super::{Target, View};
 use crate::config::CommandTarget;
 use crate::detached;
 use crate::display;
-use crate::plan::{self, Failure, Step};
+use crate::plan::{self, FailedSection, Failure, Step};
 use crate::progress::{Phase, Progress};
-use crate::prompt::{Interrupted, Launch, Prompt};
+use crate::prompt::{Applying, Launch, Prompt};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -58,9 +58,7 @@ enum Planned {
 enum Ran {
     #[default]
     NotAsked,
-    Declined {
-        interrupted: bool,
-    },
+    Declined,
     /// Answered yes, to run once every target is asked.
     Approved,
     Succeeded(String),
@@ -152,33 +150,30 @@ impl Target for Cleanup<'_> {
         }
     }
 
+    fn questions(&self) -> usize {
+        usize::from(matches!(self.plan, Planned::Run(_)))
+    }
+
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         if !matches!(self.plan, Planned::Run(_)) {
             return Ok(());
         }
-        prompt.show(&"\n".to_owned());
-        match prompt.confirm(&format!("Run {}?", shown(&self.target.command))) {
-            Ok(true) => self.ran = Ran::Approved,
-            Ok(false) => self.ran = Ran::Declined { interrupted: false },
-            Err(error) => {
-                self.ran = Ran::Declined {
-                    interrupted: error.is::<Interrupted>(),
-                };
-                return Err(error);
-            }
-        }
+        self.ran = match prompt.confirm(&format!("Run {}?", shown(&self.target.command)))? {
+            true => Ran::Approved,
+            false => Ran::Declined,
+        };
         Ok(())
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt) {
+    fn apply(&mut self, applying: &mut dyn Applying) {
         if !matches!(self.ran, Ran::Approved) {
             return;
         }
-        prompt.start_progress(Phase::Counted {
+        applying.start_progress(Phase::Counted {
             activity: RUNNING,
             items: vec![self.name.clone()],
         });
-        prompt.progress().started(0);
+        applying.progress().started(0);
         let command = execute(
             &self.target.command,
             Some(self.home),
@@ -188,14 +183,27 @@ impl Target for Cleanup<'_> {
             Ok(output) => Ran::Succeeded(output),
             Err(error) => Ran::Failed(vec![self.failure(error)]),
         };
-        prompt.progress().finished(0);
+        applying.progress().finished(0);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(Outcome {
+            plan_failures: if view.plan_view {
+                &self.plan_failures
+            } else {
+                &[]
+            },
             cleanup: self,
             width: view.width,
         })
+    }
+
+    fn plan_failures(&self) -> Box<dyn Render + '_> {
+        Box::new(FailedSection(entries::failed(
+            &self.plan_failures,
+            &[],
+            self.home,
+        )))
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -325,7 +333,7 @@ impl Render for Listing<'_> {
         }
         if !cleanup.plan_failures.is_empty() {
             writeln!(f)?;
-            entries::failed(&cleanup.plan_failures, cleanup.home).render(f, decision)?;
+            entries::failed(&cleanup.plan_failures, &[], cleanup.home).render(f, decision)?;
         }
         Ok(())
     }
@@ -333,6 +341,7 @@ impl Render for Listing<'_> {
 
 /// What running the command gave, after the questions; empty when it asked nothing.
 struct Outcome<'a> {
+    plan_failures: &'a [Failure],
     cleanup: &'a Cleanup<'a>,
     width: usize,
 }
@@ -342,12 +351,9 @@ impl Render for Outcome<'_> {
         let name = &self.cleanup.name;
         match &self.cleanup.ran {
             Ran::NotAsked => {}
-            Ran::Declined { .. } | Ran::Approved => {
+            Ran::Declined | Ran::Approved => {
                 writeln!(f)?;
                 writeln!(f, "Didn't run {name}.")?;
-                if let Ran::Declined { interrupted: true } = self.cleanup.ran {
-                    writeln!(f, "Stopped.")?;
-                }
             }
             Ran::Succeeded(output) => {
                 writeln!(f)?;
@@ -360,12 +366,18 @@ impl Render for Outcome<'_> {
                     writeln!(f, "  {muted}{}{muted:#}", display::escaped(line))?;
                 }
             }
-            Ran::Failed(failures) => {
-                writeln!(f)?;
-                entries::failed(failures, self.cleanup.home).render(f, decision)?;
-            }
+            Ran::Failed(_) => {}
         }
-        Ok(())
+        let removal = match &self.cleanup.ran {
+            Ran::Failed(failures) => &failures[..],
+            _ => &[],
+        };
+        FailedSection(entries::failed(
+            self.plan_failures,
+            removal,
+            self.cleanup.home,
+        ))
+        .render(f, decision)
     }
 }
 
@@ -382,6 +394,7 @@ mod tests {
         width: 80,
         dry_run: false,
         verbose: false,
+        plan_view: false,
     };
     const DEADLINES: Deadlines = Deadlines {
         dry_run: Duration::from_secs(20),
@@ -574,23 +587,6 @@ mod tests {
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
             "\nDidn't run tool-clean.\n"
-        );
-    }
-
-    #[test]
-    fn ctrl_c_at_the_question_stops_and_runs_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("ran");
-        let target = target(words(&["touch", marker.to_str().unwrap()]), None);
-        let mut cleanup = planned(&target, DEADLINES);
-
-        let (_, applied) = apply(&mut cleanup, vec![Reply::Interrupt]);
-
-        assert!(applied.unwrap_err().is::<Interrupted>());
-        assert!(!marker.exists());
-        assert_eq!(
-            render(&*cleanup.outcome(VIEW)),
-            "\nDidn't run tool-clean.\nStopped.\n"
         );
     }
 

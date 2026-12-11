@@ -13,7 +13,7 @@ use anyhow::Result;
 
 use crate::display::{self, join_and};
 use crate::progress::Progress;
-use crate::prompt::{Launch, Prompt};
+use crate::prompt::{Applying, Launch, Prompt};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
@@ -25,6 +25,9 @@ pub struct View {
     pub width: usize,
     pub dry_run: bool,
     pub verbose: bool,
+    /// The plan showed in the plan view, which has a header in place of the plan's title, and
+    /// left no failed step in the scrollback for the summary to skip.
+    pub plan_view: bool,
 }
 
 /// A kind of thing balai cleans. A run plans it and lists the plan, then applies the plan and
@@ -45,13 +48,17 @@ pub trait Target {
     /// The size of every candidate the plan lists, a lower bound when one has no size; `None`
     /// when it lists none.
     fn planned_size(&self) -> Option<Size>;
-    /// Asks the target's questions and keeps the answers, removing nothing; fails with
-    /// `Interrupted` when Ctrl-C stops a question.
+    /// How many questions `ask` asks at most.
+    fn questions(&self) -> usize;
+    /// Asks the target's questions and keeps the answers, removing nothing; asking again starts
+    /// over.
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()>;
     /// Removes what the answers allow, once every target is asked.
-    fn apply(&mut self, prompt: &mut dyn Prompt);
+    fn apply(&mut self, applying: &mut dyn Applying);
     /// What the run removed and kept, and the steps that failed, for stdout after the questions.
     fn outcome(&self, view: View) -> Box<dyn Render + '_>;
+    /// The plan's Failed section, after a blank line; nothing when no step of the plan failed.
+    fn plan_failures(&self) -> Box<dyn Render + '_>;
     /// The space the run freed, a lower bound when what it ran reports no size; `None` when it
     /// removed and ran nothing.
     fn freed(&self) -> Option<Size>;
@@ -162,6 +169,10 @@ mod tests {
 
         fn plan(&mut self, _: &dyn Progress) {}
 
+        fn questions(&self) -> usize {
+            0
+        }
+
         fn listing(&self, _: View) -> Box<dyn Render + '_> {
             Box::new(String::new())
         }
@@ -178,9 +189,13 @@ mod tests {
             Ok(())
         }
 
-        fn apply(&mut self, _: &mut dyn Prompt) {}
+        fn apply(&mut self, _: &mut dyn Applying) {}
 
         fn outcome(&self, _: View) -> Box<dyn Render + '_> {
+            Box::new(String::new())
+        }
+
+        fn plan_failures(&self) -> Box<dyn Render + '_> {
             Box::new(String::new())
         }
 

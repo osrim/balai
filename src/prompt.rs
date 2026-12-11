@@ -6,24 +6,248 @@ use anyhow::Result;
 
 use crate::progress::{Phase, Progress};
 use crate::question::Lettered;
+use crate::review::DELETE_QUESTION;
 use crate::screen::Render;
+use crate::target::Target;
 
+/// What the targets ask through, one question at a time.
 pub trait Prompt {
-    /// Writes part of the conversation, such as a review card, next to the questions.
-    fn show(&mut self, value: &dyn Render);
+    /// The terminal columns the questions and the review card wrap at.
+    fn width(&self) -> usize;
+    /// Starts a review: `card` shows under `heading` until the review is answered.
+    fn review(&mut self, heading: &str, card: &dyn Render);
+    /// Shows `value` with the next question, such as what deleting removes.
+    fn note(&mut self, value: &dyn Render);
+    fn confirm(&mut self, question: &str) -> Result<bool>;
+    fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice>;
+}
+
+/// Where the removals write once every question is answered.
+pub trait Applying {
     /// Writes a line to the record of the run, such as what was deleted, above any live line.
     fn report(&mut self, value: &dyn Render);
     /// Whether the record of the run goes to a terminal, which gets one outcome line per removal
     /// instead of a line before each.
     fn records_to_terminal(&self) -> bool;
-    /// The terminal columns the conversation wraps its prose at.
-    fn width(&self) -> usize;
-    /// Names the work under way on the live line, when there is one, until the next question.
+    /// Names the work under way on the live line, when there is one.
     fn start_progress(&mut self, phase: Phase);
     /// Where the work under way reports its items.
     fn progress(&self) -> &dyn Progress;
-    fn confirm(&mut self, question: &str) -> Result<bool>;
-    fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice>;
+}
+
+/// A question as the plan view asks it.
+#[derive(Debug, Clone, Copy)]
+pub enum Question<'a> {
+    Confirm(&'a str),
+    Choose(&'a str, &'a [Choice]),
+}
+
+impl Question<'_> {
+    /// What Esc answers: no, or Keep it.
+    pub fn safe_answer(&self) -> Answer {
+        match self {
+            Question::Confirm(_) => Answer::Confirmed(false),
+            Question::Choose(..) => Answer::Chosen(Choice::Keep),
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Question::Confirm(text) | Question::Choose(text, _) => text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Confirmed(bool),
+    Chosen(Choice),
+}
+
+/// What the person did at a question.
+#[derive(Debug)]
+pub enum Reply {
+    Answered(Answer),
+    /// Backspace: back to the question before.
+    Back,
+    /// `q`: leave the view and remove nothing.
+    Quit,
+    /// Ctrl-C: leave the view, remove nothing, and exit with 130.
+    Stop,
+}
+
+/// Asks one question at a time, as the plan view does with its keys.
+pub trait Ask {
+    fn width(&self) -> usize;
+    /// The questions start over from the first, with the answers kept so far replayed.
+    fn restart(&mut self);
+    /// The next target's questions start.
+    fn start_target(&mut self);
+    fn review(&mut self, heading: &str, card: &dyn Render);
+    fn note(&mut self, value: &dyn Render);
+    /// Takes an answer given before going back, without asking.
+    fn replay(&mut self, question: Question, answer: Answer);
+    /// Asks `question` with `selected` highlighted, or the safe answer when `None`.
+    fn ask(&mut self, question: Question, selected: Option<Answer>) -> Result<Reply>;
+}
+
+/// How asking every target's questions ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Asked {
+    Answered,
+    Quit,
+    Stopped,
+}
+
+/// Asks every target's questions in order, removing nothing. Going back starts the questions
+/// over and replays the answers kept, since an answer can change the questions after it.
+pub fn ask_every(
+    targets: &mut [Box<dyn Target + '_>],
+    ask: &mut dyn Ask,
+    launch: &mut dyn Launch,
+) -> Result<Asked> {
+    let mut conversation = Conversation {
+        ask,
+        given: Vec::new(),
+        at: 0,
+        selected: None,
+    };
+    'questions: loop {
+        conversation.at = 0;
+        conversation.ask.restart();
+        for target in targets.iter_mut() {
+            conversation.ask.start_target();
+            match target.ask(&mut conversation, launch) {
+                Ok(()) => {}
+                Err(error) if error.is::<Back>() => continue 'questions,
+                Err(error) if error.is::<Quit>() => return Ok(Asked::Quit),
+                Err(error) if error.is::<Interrupted>() => return Ok(Asked::Stopped),
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(Asked::Answered);
+    }
+}
+
+/// The answers given so far, which a pass over the questions replays up to `at`.
+struct Conversation<'a> {
+    ask: &'a mut dyn Ask,
+    given: Vec<Given>,
+    at: usize,
+    /// The earlier answer to highlight at the question going back reached.
+    selected: Option<Answer>,
+}
+
+struct Given {
+    answer: Answer,
+    confirms_delete: bool,
+}
+
+/// Backspace at a question with an answer before it.
+#[derive(Debug)]
+struct Back;
+
+/// The person pressed `q` in the plan view.
+#[derive(Debug)]
+pub struct Quit;
+
+impl Conversation<'_> {
+    fn next(&mut self, question: Question) -> Result<Answer> {
+        let confirms_delete = matches!(question, Question::Confirm(DELETE_QUESTION));
+        if let Some(given) = self.given.get(self.at) {
+            self.at += 1;
+            self.ask.replay(question, given.answer);
+            return Ok(given.answer);
+        }
+        loop {
+            let reply = self.ask.ask(question, self.selected.take())?;
+            let answer = match reply {
+                Reply::Answered(answer) => answer,
+                Reply::Back if self.given.is_empty() => continue,
+                Reply::Back => {
+                    let back_to = if confirms_delete {
+                        self.given.len() - 1
+                    } else {
+                        self.given
+                            .iter()
+                            .rposition(|given| !given.confirms_delete)
+                            .unwrap_or_default()
+                    };
+                    self.selected = Some(self.given[back_to].answer);
+                    self.given.truncate(back_to);
+                    return Err(Back.into());
+                }
+                Reply::Quit => return Err(Quit.into()),
+                Reply::Stop => return Err(Interrupted.into()),
+            };
+            match answer {
+                Answer::Chosen(
+                    Choice::OpenPullRequest | Choice::OpenBranch | Choice::OpenFolder,
+                ) => {}
+                Answer::Confirmed(false) if confirms_delete => {
+                    self.given.pop();
+                    self.at -= 1;
+                }
+                answer => {
+                    self.given.push(Given {
+                        answer,
+                        confirms_delete,
+                    });
+                    self.at += 1;
+                }
+            }
+            return Ok(answer);
+        }
+    }
+}
+
+impl Prompt for Conversation<'_> {
+    fn width(&self) -> usize {
+        self.ask.width()
+    }
+
+    fn review(&mut self, heading: &str, card: &dyn Render) {
+        self.ask.review(heading, card);
+    }
+
+    fn note(&mut self, value: &dyn Render) {
+        self.ask.note(value);
+    }
+
+    fn confirm(&mut self, question: &str) -> Result<bool> {
+        match self.next(Question::Confirm(question))? {
+            Answer::Confirmed(yes) => Ok(yes),
+            Answer::Chosen(choice) => panic!("{choice:?} answers {question:?}"),
+        }
+    }
+
+    fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice> {
+        match self.next(Question::Choose(question, choices))? {
+            Answer::Chosen(choice) => Ok(choice),
+            Answer::Confirmed(yes) => panic!("{yes} answers {question:?}"),
+        }
+    }
+}
+
+/// Answers yes to each target's question and keeps each review, reading no key.
+pub struct Unattended;
+
+impl Prompt for Unattended {
+    fn width(&self) -> usize {
+        80
+    }
+
+    fn review(&mut self, _: &str, _: &dyn Render) {}
+
+    fn note(&mut self, _: &dyn Render) {}
+
+    fn confirm(&mut self, _: &str) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn choose(&mut self, _: &str, _: &[Choice]) -> Result<Choice> {
+        Ok(Choice::Keep)
+    }
 }
 
 pub trait Launch {
@@ -56,7 +280,7 @@ pub enum Choice {
     Delete,
 }
 
-/// The person pressed Ctrl-C at a prompt.
+/// The person pressed Ctrl-C at a question.
 #[derive(Debug)]
 pub struct Interrupted;
 
@@ -126,9 +350,261 @@ impl fmt::Display for Left {
 
 impl std::error::Error for Left {}
 
+impl fmt::Display for Quit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("quit")
+    }
+}
+
+impl std::error::Error for Quit {}
+
+impl fmt::Display for Back {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("back")
+    }
+}
+
+impl std::error::Error for Back {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::progress::Progress;
+    use crate::size::Size;
+    use crate::target::View;
+    use crate::test_support::{Reply as Replied, answer_then_apply_all};
+
+    const REMOVE: &str = "Remove 1 codex-tmp path (1.2 kB)?";
+    const REVIEW: &str = "What should balai do with this worktree?";
+    const REVIEW_CHOICES: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];
+
+    /// A target that asks one yes/no question and then reviews one worktree, as the worktrees
+    /// target does, and keeps the last answers it got.
+    #[derive(Default)]
+    struct Asking {
+        answers: Vec<String>,
+        applied: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Target for Asking {
+        fn name(&self) -> &str {
+            "asking"
+        }
+
+        fn in_repositories(&self) -> bool {
+            false
+        }
+
+        fn plan(&mut self, _: &dyn Progress) {}
+
+        fn listing(&self, _: View) -> Box<dyn Render + '_> {
+            Box::new(String::new())
+        }
+
+        fn dry_run_work(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn planned_size(&self) -> Option<Size> {
+            None
+        }
+
+        fn questions(&self) -> usize {
+            2
+        }
+
+        fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+            self.answers.clear();
+            let remove = prompt.confirm(REMOVE)?;
+            self.answers.push(format!("remove {remove}"));
+            loop {
+                match prompt.choose(REVIEW, &REVIEW_CHOICES)? {
+                    Choice::Delete => {
+                        if prompt.confirm(DELETE_QUESTION)? {
+                            self.answers.push("delete".to_owned());
+                            return Ok(());
+                        }
+                    }
+                    Choice::OpenFolder => prompt.note(&"  Opened ~/worktree\n".to_owned()),
+                    choice => {
+                        self.answers.push(format!("{choice}"));
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        fn apply(&mut self, _: &mut dyn Applying) {
+            *self.applied.borrow_mut() = self.answers.clone();
+        }
+
+        fn outcome(&self, _: View) -> Box<dyn Render + '_> {
+            Box::new(String::new())
+        }
+
+        fn plan_failures(&self) -> Box<dyn Render + '_> {
+            Box::new(String::new())
+        }
+
+        fn freed(&self) -> Option<Size> {
+            None
+        }
+
+        fn has_failed_steps(&self) -> bool {
+            false
+        }
+    }
+
+    /// A question asked, with the answer highlighted when it was asked.
+    type Shown = (String, Option<Answer>);
+
+    /// The answers applied after `replies`, the questions asked, and how asking ended.
+    fn after(replies: Vec<Replied>) -> (Vec<String>, Vec<Shown>, Asked) {
+        let applied = Rc::default();
+        let mut targets: Vec<Box<dyn Target>> = vec![Box::new(Asking {
+            answers: Vec::new(),
+            applied: Rc::clone(&applied),
+        })];
+        let (script, asked) = answer_then_apply_all(&mut targets, replies);
+        assert!(script.is_done(), "replies left");
+        let asked_with = script.questions.into_iter().zip(script.selected).collect();
+        (applied.take(), asked_with, asked.unwrap())
+    }
+
+    fn question(text: &str, selected: Option<Answer>) -> Shown {
+        (text.to_owned(), selected)
+    }
+
+    #[test]
+    fn removal_applies_the_answers_given() {
+        let (applied, _, asked) = after(vec![Replied::Yes, Replied::Pick(Choice::Keep)]);
+
+        assert_eq!(asked, Asked::Answered);
+        assert_eq!(applied, ["remove true", "Keep it"]);
+    }
+
+    #[test]
+    fn back_asks_the_previous_question_again_with_its_answer_highlighted() {
+        let (applied, questions, _) = after(vec![
+            Replied::Yes,
+            Replied::Back,
+            Replied::No,
+            Replied::Pick(Choice::Keep),
+        ]);
+
+        assert_eq!(
+            questions,
+            [
+                question(REMOVE, None),
+                question(REVIEW, None),
+                question(REMOVE, Some(Answer::Confirmed(true))),
+                question(REVIEW, None),
+            ]
+        );
+        assert_eq!(applied, ["remove false", "Keep it"]);
+    }
+
+    #[test]
+    fn back_at_the_first_question_does_nothing() {
+        let (applied, questions, _) = after(vec![
+            Replied::Back,
+            Replied::Yes,
+            Replied::Pick(Choice::Keep),
+        ]);
+
+        assert_eq!(
+            questions[..2],
+            [question(REMOVE, None), question(REMOVE, None)]
+        );
+        assert_eq!(applied, ["remove true", "Keep it"]);
+    }
+
+    #[test]
+    fn back_at_delete_it_returns_to_the_choices_with_delete_highlighted() {
+        let (applied, questions, _) = after(vec![
+            Replied::Yes,
+            Replied::Pick(Choice::Delete),
+            Replied::Back,
+            Replied::Pick(Choice::Keep),
+        ]);
+
+        assert_eq!(
+            questions[1..],
+            [
+                question(REVIEW, None),
+                question(DELETE_QUESTION, None),
+                question(REVIEW, Some(Answer::Chosen(Choice::Delete))),
+            ]
+        );
+        assert_eq!(applied, ["remove true", "Keep it"]);
+    }
+
+    #[test]
+    fn back_after_a_deleted_review_returns_to_its_choices_not_to_delete_it() {
+        let mut targets: Vec<Box<dyn Target>> =
+            vec![Box::new(Asking::default()), Box::new(Asking::default())];
+        let replies = vec![
+            Replied::Yes,
+            Replied::Pick(Choice::Delete),
+            Replied::Yes,
+            Replied::Back,
+            Replied::Pick(Choice::Keep),
+            Replied::No,
+            Replied::Pick(Choice::Keep),
+        ];
+
+        let (script, asked) = answer_then_apply_all(&mut targets, replies);
+
+        assert_eq!(asked.unwrap(), Asked::Answered);
+        assert_eq!(script.questions[4], REVIEW);
+        assert_eq!(script.selected[4], Some(Answer::Chosen(Choice::Delete)));
+        assert!(script.is_done());
+    }
+
+    #[test]
+    fn no_at_delete_it_and_an_open_leave_nothing_to_go_back_to() {
+        let (applied, questions, _) = after(vec![
+            Replied::Yes,
+            Replied::Pick(Choice::Delete),
+            Replied::No,
+            Replied::Pick(Choice::OpenFolder),
+            Replied::Back,
+            Replied::Yes,
+            Replied::Pick(Choice::Keep),
+        ]);
+
+        assert_eq!(
+            questions[5..],
+            [
+                question(REMOVE, Some(Answer::Confirmed(true))),
+                question(REVIEW, None),
+            ]
+        );
+        assert_eq!(applied, ["remove true", "Keep it"]);
+    }
+
+    #[test]
+    fn escape_takes_no_and_keep_it() {
+        let (applied, _, _) = after(vec![Replied::Escape, Replied::Escape]);
+
+        assert_eq!(applied, ["remove false", "Keep it"]);
+    }
+
+    #[test]
+    fn a_quit_or_ctrl_c_applies_no_answer() {
+        for (reply, ended) in [
+            (Replied::Quit, Asked::Quit),
+            (Replied::Interrupt, Asked::Stopped),
+        ] {
+            let (applied, _, asked) = after(vec![Replied::Yes, reply]);
+
+            assert_eq!(asked, ended);
+            assert!(applied.is_empty(), "{applied:?}");
+        }
+    }
 
     fn launch(script: &str) -> Result<(), LaunchError> {
         let mut command = Command::new("sh");

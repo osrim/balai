@@ -63,23 +63,22 @@ fn start(fixture: &Fixture, deadline: Option<&str>) -> Session {
     pty.spawn(command)
 }
 
-/// Stops balai at its first question.
-fn quit(mut session: Session) -> String {
+/// Stops balai at its first question, and returns the review card it showed with the output.
+fn quit(mut session: Session) -> (Vec<String>, String) {
     session.wait_for_question(QUESTION);
+    let card = session.screen().lines();
     session.send(CTRL_C);
-    session.finish().output
+    (card, session.finish().output)
 }
 
-/// The plan row above the worktree's folder line.
-fn plan_row<'a>(fixture: &Fixture, output: &'a str, worktree: &Path) -> &'a str {
+/// The card line below the worktree's folder line.
+fn reason<'a>(fixture: &Fixture, card: &'a [String], worktree: &Path) -> &'a str {
     let folder = fixture.shown(worktree);
-    let lines: Vec<&str> = output.lines().map(str::trim).collect();
-    lines
-        .iter()
-        .position(|line| *line == folder)
-        .and_then(|index| index.checked_sub(1))
-        .map(|index| lines[index])
-        .unwrap_or_else(|| panic!("no plan row for {folder:?}:\n{output}"))
+    card.iter()
+        .position(|line| line.trim() == folder)
+        .and_then(|index| card.get(index + 1))
+        .map(String::as_str)
+        .unwrap_or_else(|| panic!("no card for {folder:?}:\n{}", card.join("\n")))
 }
 
 fn pids(log: &Path) -> Vec<String> {
@@ -107,12 +106,12 @@ read answer < /dev/tty\nexit 255"
         );
 
         let session = start(&fixture, None);
-        let output = quit(session);
+        let (card, output) = quit(session);
 
         assert!(!output.contains(prompt.trim()), "{output}");
 
-        let review = plan_row(&fixture, &output, &worktree);
-        assert!(review.contains("fetch failed"), "{output}");
+        let reason = reason(&fixture, &card, &worktree);
+        assert!(reason.contains("fetch failed"), "{output}");
         assert!(
             output.contains("Permission denied (publickey)."),
             "{output}"
@@ -140,7 +139,7 @@ Content-Length: 0\r\nConnection: close\r\n\r\n",
         repository_with_a_review(&fixture, "app", &format!("http://{address}/acme/app.git"));
 
     let session = start(&fixture, None);
-    let output = quit(session);
+    let (card, output) = quit(session);
 
     assert!(output.contains("could not read Username for"), "{output}");
     assert_eq!(
@@ -149,8 +148,8 @@ Content-Length: 0\r\nConnection: close\r\n\r\n",
         "{output}"
     );
 
-    let review = plan_row(&fixture, &output, &worktree);
-    assert!(review.contains("fetch failed"), "{output}");
+    let reason = reason(&fixture, &card, &worktree);
+    assert!(reason.contains("fetch failed"), "{output}");
 }
 
 #[test]
@@ -194,13 +193,16 @@ fn ctrl_c_during_a_fetch_that_never_answers_ends_balai_and_the_fetch() {
 #[test]
 fn a_host_that_never_answers_costs_one_deadline_for_all_its_repositories() {
     let fixture = Fixture::new();
-    for name in ["api", "infra", "webapp"] {
-        repository_with_a_review(&fixture, name, &format!("git@github.com:acme/{name}.git"));
-    }
+    let worktrees: Vec<PathBuf> = ["api", "infra", "webapp"]
+        .into_iter()
+        .map(|name| {
+            repository_with_a_review(&fixture, name, &format!("git@github.com:acme/{name}.git"))
+        })
+        .collect();
     let ssh_log = ssh(&fixture, "exec /bin/sleep 60");
 
     let session = start(&fixture, Some("1"));
-    let output = quit(session);
+    let (card, output) = quit(session);
 
     assert!(
         output.contains(
@@ -209,10 +211,10 @@ fn a_host_that_never_answers_costs_one_deadline_for_all_its_repositories() {
         ),
         "{output}"
     );
-    let (plan, _) = output
-        .split_once("\r\nFailed\r\n")
-        .unwrap_or_else(|| panic!("no Failed section in:\n{output}"));
-    assert_eq!(plan.matches("fetch failed").count(), 3, "{output}");
+    assert!(
+        reason(&fixture, &card, &worktrees[0]).contains("fetch failed"),
+        "{output}"
+    );
     let pids = pids(&ssh_log);
     assert_eq!(pids.len(), 1, "{pids:?}");
     assert_all_ended(&pids);

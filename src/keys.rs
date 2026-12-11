@@ -1,6 +1,7 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use console::{Key, Term};
@@ -14,12 +15,16 @@ use signal_hook::SigId;
 use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 
 const HIDE_CURSOR: &str = "\x1b[?25l";
+const ENTER_ALTERNATE_SCREEN: &str = "\x1b[?1049h";
+const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
 const SHOW_CURSOR: &str = "\x1b[?25h";
 const MINIMUM_COLUMNS: u16 = 80;
 const MINIMUM_ROWS: u16 = 24;
 
 /// The terminal mode a screen replaced, until the screen or a signal puts it back.
 static SAVED: Mutex<Option<Termios>> = Mutex::new(None);
+/// Whether a screen shows on the alternate screen, which restoring the terminal leaves.
+static ALTERNATE: AtomicBool = AtomicBool::new(false);
 
 pub enum Event {
     Key(Key),
@@ -147,8 +152,24 @@ pub fn restore_terminal() {
     let Some(mode) = saved.take() else {
         return;
     };
+    if ALTERNATE.swap(false, Ordering::SeqCst) {
+        let _ = write!(io::stderr(), "{LEAVE_ALTERNATE_SCREEN}");
+    }
     let _ = write!(io::stderr(), "{SHOW_CURSOR}");
     let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &mode);
+}
+
+/// Moves the open screen to the alternate screen, which restoring the terminal leaves.
+pub fn enter_alternate_screen() -> io::Result<()> {
+    ALTERNATE.store(true, Ordering::SeqCst);
+    write!(io::stderr(), "{ENTER_ALTERNATE_SCREEN}")
+}
+
+/// The terminal's size as (columns, rows), 80x24 when it can't be read.
+pub fn size() -> (u16, u16) {
+    termios::tcgetwinsize(io::stderr()).map_or((MINIMUM_COLUMNS, MINIMUM_ROWS), |size| {
+        (size.ws_col, size.ws_row)
+    })
 }
 
 /// The one row a screen shows instead of itself on a terminal smaller than 80x24: the full

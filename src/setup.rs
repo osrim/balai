@@ -14,7 +14,7 @@ use crate::config::{self, Config};
 use crate::detached;
 use crate::discovery::{self, Change, FailedRead, Suggested};
 use crate::display;
-use crate::prompt::{Interrupted, Left, Prompt};
+use crate::prompt::{Interrupted, Left};
 use crate::question::{
     self, Checklist, Leaving, Lettered, List, Mark, THREE_STATES, TWO_STATES, Typed, YesNo,
 };
@@ -67,11 +67,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     };
     let mut document: DocumentMut = text.parse().context("can't edit the config")?;
     let current_schedule = schedule::read(&home)?;
-    let mut terminal = Terminal {
-        screen,
-        env,
-        unattended: false,
-    };
+    let mut terminal = Terminal { screen, env };
     let answers = match ask(&mut terminal, &config, &document, &home, current_schedule) {
         Ok(answers) => answers,
         Err(error) if error.is::<Left>() || error.is::<Interrupted>() => {

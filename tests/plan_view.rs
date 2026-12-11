@@ -1,0 +1,686 @@
+mod fixture;
+mod pty;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+use fixture::{Fixture, age_worktree, commit, git, run, trash_entry};
+use pty::{Ended, Pty, Session, assert_snapshot};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+const HINT: &str = "Q Quit";
+const FIFTEEN_DAYS: Duration = Duration::from_secs(15 * 24 * 60 * 60);
+const UTF8: (&str, &str) = ("LANG", "en_US.UTF-8");
+const ASCII: (&str, &str) = ("LANG", "C");
+const ENTER: &str = "\r";
+const ESCAPE: &str = "\x1b";
+const BACKSPACE: &str = "\x7f";
+const CTRL_C: &str = "\x03";
+const DOWN: &str = "\x1b[B";
+const RIGHT: &str = "\x1b[C";
+const LEFT: &str = "\x1b[D";
+
+/// A landed worktree, a worktree to review and a codex-tmp path: three questions.
+struct Plan {
+    fixture: Fixture,
+    landed: PathBuf,
+    review: PathBuf,
+    path: PathBuf,
+}
+
+impl Plan {
+    fn new() -> Self {
+        let fixture = Fixture::new();
+        let (_, repo) = fixture.cloned_repo("app", "main");
+        let landed = fixture.idle_worktree(&repo, "landed");
+        let review = fixture.worktree(&repo, "work");
+        commit(&review, "work.txt");
+        age_worktree(&review);
+        let path = fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+        Self {
+            fixture,
+            landed,
+            review,
+            path,
+        }
+    }
+
+    fn clean_on(&self, pty: &Pty, env: &[(&str, &str)]) -> Command {
+        let mut command = self.fixture.command(&["clean"]);
+        command
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
+            .env(UTF8.0, UTF8.1)
+            .envs(env.iter().copied())
+            .stdin(pty.stdio())
+            .stdout(pty.stdio())
+            .stderr(pty.stdio());
+        command
+    }
+
+    /// Starts `balai clean` on an 80x24 pty and waits for the plan view's first question.
+    fn open(&self, env: &[(&str, &str)]) -> Session {
+        let pty = Pty::open();
+        let command = self.clean_on(&pty, env);
+        let session = pty.spawn(command);
+        session.wait_for_question(HINT);
+        session
+    }
+}
+
+/// The screen as text, with each size, commit hash and date replaced.
+fn frame(session: &Session) -> String {
+    normalized(&(session.screen().lines().join("\n") + "\n"))
+}
+
+fn normalized(text: &str) -> String {
+    let is_hash = |word: &str| word.len() == 7 && word.chars().all(|c| c.is_ascii_hexdigit());
+    let is_date = |word: &str| {
+        let date = word.trim_start_matches('(').trim_end_matches(')');
+        date.len() == 10 && date.chars().all(|c| c.is_ascii_digit() || c == '-')
+    };
+    let lines: Vec<String> = without_sizes(text)
+        .split('\n')
+        .map(|line| {
+            line.split(' ')
+                .map(|word| {
+                    if is_hash(word) && word.chars().any(|c| c.is_ascii_digit()) {
+                        "<hash>".to_owned()
+                    } else if is_date(word) {
+                        "(<date>)".to_owned()
+                    } else {
+                        word.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    lines.join("\n")
+}
+
+fn without_sizes(text: &str) -> String {
+    let units = ["B", "kB", "MB", "GB"];
+    let words: Vec<&str> = text.split(' ').collect();
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while index < words.len() {
+        let word = words[index];
+        let number = word.trim_start_matches('(');
+        let is_number =
+            !number.is_empty() && number.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let unit = words.get(index + 1).and_then(|next| {
+            units
+                .iter()
+                .find_map(|unit| next.strip_prefix(unit))
+                .filter(|rest| rest.is_empty() || rest.starts_with([')', '?', '.', ',', '\n']))
+        });
+        match unit {
+            Some(rest) if is_number => {
+                let open = &word[..word.len() - number.len()];
+                kept.push(format!("{open}<size>{rest}"));
+                index += 2;
+            }
+            _ => {
+                kept.push(word.to_owned());
+                index += 1;
+            }
+        }
+    }
+    kept.join(" ")
+}
+
+/// Sends `keys`, which close the view, and waits for balai to exit.
+fn ending_with(mut session: Session, keys: &str) -> Ended {
+    session.send(keys);
+    session.finish()
+}
+
+/// What stays on the normal screen and in its scrollback.
+fn scrollback(ended: &Ended) -> String {
+    normalized(&(ended.screen.lines().join("\n") + "\n"))
+}
+
+#[test]
+fn the_first_question_shows_the_plan_with_the_asked_section_marked() {
+    let plan = Plan::new();
+    let session = plan.open(&[]);
+
+    assert_snapshot("plan-view-01-landed.txt", &frame(&session));
+    let ended = ending_with(session, "q");
+    assert_eq!(ended.status.code(), Some(0));
+}
+
+#[test]
+fn ascii_glyphs_draw_the_same_frame() {
+    let plan = Plan::new();
+    let session = plan.open(&[ASCII]);
+
+    assert_snapshot("plan-view-01-landed.ascii.txt", &frame(&session));
+    ending_with(session, "q");
+}
+
+#[test]
+fn answering_folds_each_section_and_shows_each_review_on_its_card() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+
+    session.press("y");
+    session.press(ENTER);
+    assert_snapshot("plan-view-02-review.txt", &frame(&session));
+    session.press("d");
+    session.press(ENTER);
+    assert_snapshot("plan-view-03-delete-it.txt", &frame(&session));
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    assert!(back.contains("> d  Delete the worktree..."), "{back}");
+    session.press("k");
+    session.press(ENTER);
+    assert_snapshot("plan-view-04-folded.txt", &frame(&session));
+    let ended = ending_with(session, ENTER);
+
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert_snapshot("plan-view-05-summary.txt", &scrollback(&ended));
+    assert!(!plan.landed.exists());
+    assert!(plan.review.exists());
+    assert!(plan.path.exists());
+}
+
+#[test]
+fn q_leaves_the_view_removes_nothing_and_exits_0() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.press("y");
+    session.press(ENTER);
+
+    let ended = ending_with(session, "q");
+
+    assert_eq!(ended.status.code(), Some(0));
+    assert_eq!(scrollback(&ended), "\nNothing removed.\n");
+    assert!(!ended.screen.alternate);
+    assert!(ended.screen.cursor_visible);
+    assert!(plan.landed.exists());
+}
+
+#[test]
+fn ctrl_c_leaves_the_view_removes_nothing_and_exits_130() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.press("y");
+    session.press(ENTER);
+
+    let ended = ending_with(session, CTRL_C);
+
+    assert_eq!(ended.status.code(), Some(130));
+    assert_eq!(scrollback(&ended), "\nNothing removed.\nStopped.\n");
+    assert!(plan.landed.exists());
+}
+
+#[test]
+fn esc_keeps_and_letters_only_move_the_choice() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+
+    session.press("y");
+    session.press(ESCAPE);
+    session.press("d");
+    session.press("j");
+    let moved = frame(&session);
+    session.press(ESCAPE);
+    let ended = ending_with(session, ESCAPE);
+
+    assert!(moved.contains("> d  Delete the worktree..."), "{moved}");
+    assert!(moved.contains("Review 1 of 1"), "{moved}");
+    assert_eq!(ended.status.code(), Some(0));
+    assert!(plan.landed.exists());
+    assert!(plan.review.exists());
+    assert!(plan.path.exists());
+}
+
+#[test]
+fn a_heading_with_its_details_on_the_next_line_folds_with_its_size() {
+    let plan = Plan::new();
+    let repo = plan.fixture.projects().join("app");
+    let gone = plan.fixture.idle_worktree(&repo, "gone");
+    std::fs::remove_dir_all(&gone).expect("remove the worktree folder");
+    let mut session = plan.open(&[]);
+    let first = frame(&session);
+
+    session.press("y");
+    session.press(ENTER);
+    session.press(ESCAPE);
+    let folded = frame(&session);
+
+    assert!(
+        first.contains("➤ Remove 1 landed worktree\n  <size> · deletes"),
+        "{first}"
+    );
+    assert!(
+        folded.contains("✓ Removing 1 landed worktree  <size>\n"),
+        "{folded}"
+    );
+    ending_with(session, "q");
+}
+
+const TOO_SMALL: &str = "Make the window at least 80x24 (now 70x20).  Q Quit";
+
+#[test]
+fn a_resize_repaints_the_view_and_does_not_stop_the_run() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.press("y");
+    session.press(ENTER);
+    let before = frame(&session);
+
+    session.set_size(80, 30);
+    session.wait_for_question_again(HINT, 3);
+    let taller = frame(&session);
+    session.set_size(80, 24);
+    session.wait_for_question_again(HINT, 4);
+
+    assert_eq!(frame(&session), before);
+    assert!(taller.lines().count() == 30, "{taller}");
+    assert!(taller.contains("Review 1 of 1"), "{taller}");
+    let ended = ending_with(session, "q");
+    assert_eq!(ended.status.code(), Some(0));
+}
+
+#[test]
+fn below_80x24_the_too_small_line_shows_and_growing_brings_the_view_back_where_it_was() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.press("y");
+    session.press(ENTER);
+    let before = frame(&session);
+
+    session.set_size(70, 20);
+    session.wait_for_question(TOO_SMALL);
+    assert_eq!(session.screen().lines(), [TOO_SMALL]);
+    for key in [ENTER, ESCAPE, "d", BACKSPACE, DOWN, RIGHT, LEFT] {
+        session.press(key);
+    }
+    session.set_size(80, 24);
+    session.wait_for_question_again(HINT, 3);
+
+    assert_eq!(frame(&session), before);
+    let ended = ending_with(session, "q");
+    assert_eq!(ended.status.code(), Some(0));
+    assert!(plan.landed.exists());
+}
+
+#[test]
+fn on_the_too_small_line_q_and_ctrl_c_keep_their_plan_view_meaning() {
+    for (quit, code, said) in [
+        ("q", 0, "\nNothing removed.\n"),
+        (CTRL_C, 130, "\nNothing removed.\nStopped.\n"),
+    ] {
+        let plan = Plan::new();
+        let mut session = plan.open(&[]);
+        session.press("y");
+        session.press(ENTER);
+        session.set_size(70, 20);
+        session.wait_for_question(TOO_SMALL);
+
+        let ended = ending_with(session, quit);
+
+        assert_eq!(ended.status.code(), Some(code), "{quit:?}");
+        assert_eq!(scrollback(&ended), said, "{quit:?}");
+        assert!(!ended.screen.alternate, "{quit:?}");
+        assert!(plan.landed.exists(), "{quit:?}");
+    }
+}
+
+#[test]
+fn sigterm_and_sighup_leave_the_alternate_screen_and_restore_the_terminal() {
+    use rustix::process::Signal;
+    use rustix::termios::LocalModes;
+    use std::os::unix::process::ExitStatusExt;
+
+    for signal in [Signal::TERM, Signal::HUP] {
+        let plan = Plan::new();
+        let pty = Pty::open();
+        let saved = pty.modes();
+        let command = plan.clean_on(&pty, &[]);
+        let session = pty.spawn(command);
+        session.wait_for_question(HINT);
+        session.signal(signal);
+        let ended = session.finish();
+
+        assert_eq!(ended.status.signal(), Some(signal.as_raw()), "{signal:?}");
+        assert!(!ended.screen.alternate, "{signal:?}");
+        assert!(ended.screen.cursor_visible, "{signal:?}");
+        assert_eq!(ended.modes.local_modes, saved.local_modes, "{signal:?}");
+        assert!(
+            ended
+                .modes
+                .local_modes
+                .contains(LocalModes::ICANON | LocalModes::ISIG)
+        );
+        assert!(plan.landed.exists(), "{signal:?}");
+    }
+}
+
+const PAGE_UP: &str = "\x1b[5~";
+const PAGE_DOWN: &str = "\x1b[6~";
+const HOME: &str = "\x1b[H";
+const END: &str = "\x1b[F";
+
+/// The rules above and below the body, without their dashes.
+fn rules(session: &Session) -> (String, String) {
+    let lines = session.screen().lines();
+    let counts: Vec<String> = lines
+        .iter()
+        .filter(|line| line.starts_with("────"))
+        .map(|line| line.trim_start_matches('─').trim().to_owned())
+        .collect();
+    (counts[0].clone(), counts[1].clone())
+}
+
+fn rules_of(above: &str, below: &str) -> (String, String) {
+    (above.to_owned(), below.to_owned())
+}
+
+#[test]
+fn a_long_plan_scrolls_by_page_and_counts_the_lines_out_of_sight() {
+    let plan = Plan::new();
+    for n in 0..30 {
+        plan.fixture
+            .home_file(&format!(".codex/.tmp/git-{n:02}/HEAD"), FIFTEEN_DAYS);
+    }
+    let mut session = plan.open(&[]);
+    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+
+    session.press(RIGHT);
+    assert_eq!(rules(&session), rules_of("↑ 17 more", "↓ 5 more"));
+    session.press(PAGE_DOWN);
+    assert_eq!(rules(&session), rules_of("↑ 22 more", ""));
+    session.press(LEFT);
+    assert_eq!(rules(&session), rules_of("↑ 5 more", "↓ 17 more"));
+    session.press(PAGE_UP);
+    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+    session.press(END);
+    assert_eq!(rules(&session), rules_of("↑ 22 more", ""));
+    session.press(HOME);
+    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+    session.press(END);
+    let ended = ending_with(session, "q");
+
+    assert_eq!(ended.status.code(), Some(0));
+}
+
+#[test]
+fn the_folded_lines_stay_in_sight_above_a_section_that_fits() {
+    let plan = Plan::new();
+    let repo = plan.fixture.projects().join("app");
+    trash_entry(&repo, "gone-1733000000", FIFTEEN_DAYS);
+    for n in 0..30 {
+        plan.fixture
+            .home_file(&format!(".codex/.tmp/git-{n:02}/HEAD"), FIFTEEN_DAYS);
+    }
+    let mut session = plan.open(&[]);
+    session.press("y");
+    session.press(ENTER);
+    session.press("k");
+    session.press(ENTER);
+    let asked = frame(&session);
+
+    let body: Vec<&str> = asked.lines().skip(2).take(6).collect();
+    assert_eq!(
+        body,
+        [
+            "",
+            "✓ Removing 1 landed worktree  <size>",
+            "✓ Reviewed 1 worktree: deleting 0, keeping 1",
+            "",
+            "➤ Remove 1 Worktrunk trash entry  <size>",
+            body[5],
+        ],
+        "{asked}"
+    );
+    assert_eq!(rules(&session).0, "", "{asked}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn a_section_too_long_to_fit_starts_the_body_with_the_folded_lines_out_of_sight() {
+    let plan = Plan::new();
+    for n in 0..30 {
+        plan.fixture
+            .home_file(&format!(".codex/.tmp/git-{n:02}/HEAD"), FIFTEEN_DAYS);
+    }
+    let mut session = plan.open(&[]);
+    session.press("y");
+    session.press(ENTER);
+    session.press("k");
+    session.press(ENTER);
+    let asked = frame(&session);
+
+    assert_eq!(
+        rules(&session),
+        rules_of("↑ 3 more", "↓ 16 more"),
+        "{asked}"
+    );
+    assert_eq!(
+        asked.lines().nth(3),
+        Some("➤ Remove 31 codex-tmp paths  <size>"),
+        "{asked}"
+    );
+    ending_with(session, "q");
+}
+
+/// Answers No to the landed question and Esc to the review, and returns the frame balai drew for
+/// the codex-tmp question, as written.
+fn drawn_after_answers(env: &[(&str, &str)]) -> String {
+    let plan = Plan::new();
+    let mut session = plan.open(env);
+    session.press("n");
+    session.press(ENTER);
+    let before = session.written();
+    session.press(ESCAPE);
+    let drawn = session.output_since(before);
+    ending_with(session, "q");
+    drawn
+}
+
+#[test]
+fn colour_marks_the_asked_section_and_the_folded_lines() {
+    let drawn = drawn_after_answers(&[]);
+
+    for coloured in [
+        "\x1b[1mClean\x1b[0m  ",
+        "\x1b[90m────",
+        "\x1b[2m· Keeping 1 landed worktree\x1b[0m",
+        "\x1b[32m✓ Reviewed 1 worktree: deleting 0, keeping 1\x1b[0m",
+        "\x1b[1m\x1b[36m➤\x1b[0m \x1b[1mRemove 1 codex-tmp path\x1b[0m",
+        "\x1b[1m> n  No\x1b[0m",
+        "\x1b[90m↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit\x1b[0m",
+    ] {
+        assert!(drawn.contains(coloured), "{coloured:?} in {drawn:?}");
+    }
+}
+
+#[test]
+fn without_colour_the_view_writes_no_colour_codes() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[("NO_COLOR", "1")]);
+    session.press("n");
+    session.press(ENTER);
+    session.press(ESCAPE);
+    let ended = ending_with(session, "q");
+    let sequences: Vec<&str> = ended
+        .output
+        .split("\x1b[")
+        .skip(1)
+        .map(|rest| {
+            let end = rest
+                .find(|c: char| c.is_ascii_alphabetic())
+                .expect("a final letter");
+            &rest[..=end]
+        })
+        .collect();
+    let allowed = ["H", "J", "K", "?1049h", "?1049l", "?25l", "?25h"];
+    for sequence in &sequences {
+        assert!(
+            allowed.contains(sequence),
+            "{sequence:?} in {:?}",
+            ended.output
+        );
+    }
+    assert!(sequences.contains(&"?1049h"));
+}
+
+/// A worktree whose repository can't fetch, and a codex-tmp path in a folder balai can't write.
+fn failing() -> (Fixture, PathBuf) {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.idle_worktree(&repo, "feature");
+    let missing = fixture.root.join("missing");
+    run(git(&repo, &["remote", "set-url", "origin"]).arg(&missing));
+    let path = fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+    let parent = path
+        .parent()
+        .and_then(Path::parent)
+        .expect("the .tmp folder");
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    (fixture, path)
+}
+
+fn failing_plan() -> Plan {
+    let (fixture, path) = failing();
+    Plan {
+        fixture,
+        landed: PathBuf::new(),
+        review: PathBuf::new(),
+        path,
+    }
+}
+
+#[test]
+fn a_body_line_wider_than_80_columns_wraps_inside_the_frame() {
+    let plan = failing_plan();
+    let mut session = plan.open(&[]);
+
+    session.press(ESCAPE);
+    let lines = session.screen().lines();
+
+    assert!(lines[0].starts_with("Clean "), "{lines:#?}");
+    assert!(lines[23].ends_with("Q Quit"), "{lines:#?}");
+    let wrapped = lines
+        .iter()
+        .position(|line| line.starts_with("    fatal: '"));
+    let wrapped = wrapped.expect("the fetch's message");
+    assert_eq!(lines[wrapped].chars().count(), 80, "{lines:#?}");
+    assert!(lines[wrapped + 1].ends_with("does not appear to be a git repository"));
+    let ended = ending_with(session, "q");
+    assert!(
+        !scrollback(&ended).contains("Clean "),
+        "{}",
+        scrollback(&ended)
+    );
+}
+
+#[test]
+fn q_after_a_failed_plan_step_prints_the_failed_section_then_nothing_removed_and_exits_1() {
+    let plan = failing_plan();
+    let session = plan.open(&[]);
+
+    let ended = ending_with(session, "q");
+
+    let printed = scrollback(&ended);
+    assert_eq!(ended.status.code(), Some(1), "{printed}");
+    assert!(
+        printed.starts_with("\nFailed\n  ✗ app: can't fetch main from origin\n"),
+        "{printed}"
+    );
+    assert!(
+        printed.ends_with("run balai again\n\nNothing removed.\n"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn the_summary_lists_the_plans_failed_steps_before_the_removals() {
+    let fixture = Fixture::new();
+    let path = fixture.home_file(".t3/userdata/logs/old.log", FIFTEEN_DAYS);
+    let logs = path.parent().expect("the logs folder").to_owned();
+    let locked = logs.join("locked");
+    std::fs::create_dir(&locked).expect("make the folder");
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    mode(&locked, 0o000);
+    mode(&logs, 0o555);
+    let plan = Plan {
+        fixture,
+        landed: PathBuf::new(),
+        review: PathBuf::new(),
+        path,
+    };
+    let mut session = plan.open(&[]);
+    session.press("y");
+
+    let ended = ending_with(session, ENTER);
+    mode(&logs, 0o755);
+    mode(&locked, 0o755);
+
+    let printed = scrollback(&ended);
+    assert_eq!(ended.status.code(), Some(1), "{printed}");
+    let failed: Vec<&str> = printed
+        .lines()
+        .skip_while(|line| *line != "Failed")
+        .filter(|line| line.starts_with("  ✗ "))
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            "  ✗ ~/.t3/userdata/logs/locked: can't read the folder: Permission denied (os err",
+            "  ✗ ~/.t3/userdata/logs/old.log: can't remove the entry: Permission denied (os e",
+        ],
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_plan_with_nothing_to_ask_prints_as_plain_text_and_exits_0() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.worktree(&repo, "fresh");
+    let pty = Pty::open();
+    let plan = Plan {
+        fixture,
+        landed: PathBuf::new(),
+        review: PathBuf::new(),
+        path: PathBuf::new(),
+    };
+    let command = plan.clean_on(&pty, &[]);
+    let ended = pty.spawn(command).finish();
+
+    let printed = scrollback(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{printed}");
+    assert!(!ended.output.contains("\x1b[?1049h"), "{printed}");
+    assert!(printed.contains("Clean worktrees"), "{printed}");
+}
+
+#[test]
+fn keys_typed_before_the_view_opens_answer_nothing() {
+    let plan = Plan::new();
+    let pty = Pty::open();
+    let command = plan.clean_on(&pty, &[]);
+    let mut session = pty.spawn(command);
+
+    session.send("y\r");
+    session.wait_for_question(HINT);
+    let asked = frame(&session);
+    let ended = ending_with(session, "q");
+
+    assert!(asked.contains("> n  No"), "{asked}");
+    assert!(asked.contains("1 / 3"), "{asked}");
+    assert_eq!(ended.status.code(), Some(0));
+    assert!(plan.landed.exists());
+}

@@ -16,9 +16,9 @@ use crate::config::PathTarget;
 use crate::detached;
 use crate::display;
 use crate::glob;
-use crate::plan::{self, Failure, Step};
+use crate::plan::{self, FailedSection, Failure, Step};
 use crate::progress::{self, Phase, Progress};
-use crate::prompt::{Launch, Prompt};
+use crate::prompt::{Applying, Launch, Prompt};
 use crate::safety::{self, Allowed, Tmp};
 use crate::screen::Render;
 use crate::size::{self, Size};
@@ -200,12 +200,16 @@ impl Target for Paths<'_> {
         vec![format!("remove {}", self.noun.count(self.candidates.len()))]
     }
 
+    fn questions(&self) -> usize {
+        usize::from(!self.candidates.is_empty())
+    }
+
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         let entries = self.candidates.len();
         self.removal.ask(prompt, &self.noun, entries, self.total())
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt) {
+    fn apply(&mut self, applying: &mut dyn Applying) {
         let (cutoff, home, target, tmp) = (self.cutoff, self.home, self.target, &self.tmp);
         let recheck = |path: &Path| -> Result<bool> {
             safety::removable_match(path, home, tmp)?;
@@ -223,11 +227,27 @@ impl Target for Paths<'_> {
             tmp: Some(tmp),
             recheck: &recheck,
         };
-        self.removal.apply(prompt, batch);
+        self.removal.apply(applying, batch);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(self.removal.outcome(&self.noun, self.home, view.width))
+        let plan_failures = if view.plan_view {
+            &self.failures[..]
+        } else {
+            &[]
+        };
+        Box::new(
+            self.removal
+                .outcome(&self.noun, plan_failures, self.home, view.width),
+        )
+    }
+
+    fn plan_failures(&self) -> Box<dyn Render + '_> {
+        Box::new(FailedSection(entries::failed(
+            &self.failures,
+            &[],
+            self.home,
+        )))
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -420,7 +440,7 @@ impl Render for Listing<'_> {
         }
         if !paths.failures.is_empty() {
             writeln!(f)?;
-            entries::failed(&paths.failures, paths.home).render(f, decision)?;
+            entries::failed(&paths.failures, &[], paths.home).render(f, decision)?;
         }
         Ok(())
     }
@@ -439,7 +459,6 @@ mod tests {
 
     use super::*;
     use crate::progress::Silent;
-    use crate::prompt::Interrupted;
     use crate::screen::Styled;
     use crate::test_support::{Reply, Script, answer_then_apply};
 
@@ -447,6 +466,7 @@ mod tests {
         width: 80,
         dry_run: false,
         verbose: false,
+        plan_view: false,
     };
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
     const OLD: Duration = Duration::from_secs(15 * 24 * 60 * 60);
@@ -974,23 +994,6 @@ mod tests {
         assert!(one.exists());
         assert_eq!(render(&*paths.outcome(VIEW)), "\nKept 1 codex-tmp path.\n");
         assert_eq!(paths.freed(), None);
-    }
-
-    #[test]
-    fn ctrl_c_at_the_question_stops_and_removes_nothing() {
-        let home = Home::new();
-        let one = home.file("logs/one.log", 10, OLD);
-        let target = home.target(&["logs/*"]);
-        let mut paths = planned(&target, &home);
-
-        let (_, applied) = apply(&mut paths, vec![Reply::Interrupt]);
-
-        assert!(applied.unwrap_err().is::<Interrupted>());
-        assert!(one.exists());
-        assert_eq!(
-            render(&*paths.outcome(VIEW)),
-            "\nKept 1 codex-tmp path.\nStopped.\n"
-        );
     }
 
     #[test]

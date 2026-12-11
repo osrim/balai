@@ -1,0 +1,24 @@
+Review 1 of 1  app work                                                    2 / 3
+────────────────────────────────────────────────────────────────────────────────
+
+  ~/worktrees/work
+  Reason         not in the default branch
+  Last commit    work.txt (<date>)
+  Ahead of main  1 commit
+                   <hash>  work.txt
+  ! Warning: 1 commit exists only in this worktree's branch
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? What should balai do with this worktree?
+> k  Keep it
+  f  Open the folder
+  d  Delete the worktree...
+↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit
