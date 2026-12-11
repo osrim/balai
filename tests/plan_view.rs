@@ -765,3 +765,44 @@ fn q_after_a_review_card_failed_to_read_prints_why_and_exits_1() {
     assert!(printed.contains("work"), "{printed}");
     assert!(printed.ends_with("\nNothing removed.\n"), "{printed}");
 }
+
+#[test]
+fn a_command_question_taller_than_the_terminal_scrolls_and_keeps_its_choices_in_sight() {
+    let fixture = Fixture::new();
+    fixture.write_script("tool", "");
+    let arguments: Vec<String> = (0..24)
+        .map(|n| {
+            format!(
+                "/tmp/caches/tool/argument-{n:02}/{}",
+                "cache-file-".repeat(4)
+            )
+        })
+        .collect();
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[targets.tool-clean]\ncommand = [\"tool\", {}]\n\
+         requires = \"tool\"\n",
+        fixture.projects(),
+        arguments
+            .iter()
+            .map(|argument| format!("{argument:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    let mut session = only(fixture).open(&[]);
+
+    let mut seen = String::new();
+    for key in [HOME, RIGHT, RIGHT, RIGHT] {
+        session.press(key);
+        let lines = session.screen().lines();
+        assert_eq!(lines.len(), 24, "{lines:#?}");
+        assert!(lines[0].starts_with("Clean"), "{lines:#?}");
+        assert!(lines[23].contains(HINT), "{lines:#?}");
+        assert!(lines.iter().any(|line| line.contains("Yes")), "{lines:#?}");
+        seen.push_str(&lines.join("\n"));
+    }
+
+    for n in 0..24 {
+        assert!(seen.contains(&format!("argument-{n:02}")), "{n}: {seen}");
+    }
+    ending_with(session, "q");
+}

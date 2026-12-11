@@ -111,6 +111,13 @@ struct Pass {
     notes: Vec<String>,
 }
 
+/// The rows under the body. On a terminal too short for every row, the notes and the question
+/// scroll at the end of the body, under the plan, and only the choices and the hint stay fixed.
+struct Footer {
+    scrolled: Vec<String>,
+    fixed: Vec<String>,
+}
+
 /// The body's lines, and which of them to bring into sight when a question starts.
 struct Body {
     lines: Vec<String>,
@@ -276,21 +283,42 @@ impl PlanView {
         body
     }
 
-    /// Brings the current section into sight, with the folded lines above it when they fit.
-    fn focus(&mut self, footer: usize) {
+    /// Brings the current section into sight, with the folded lines above it when they fit, or
+    /// the question when it scrolls with the body.
+    fn focus(&mut self, footer: &Footer) {
         let body = self.body();
         let height = self.body_height(footer);
-        self.top = if body.focus_to - body.focus_from <= height {
+        self.top = if !footer.scrolled.is_empty() {
+            body.lines.len() + 1
+        } else if body.focus_to - body.focus_from <= height {
             body.focus_from
         } else {
             body.current_from
         };
     }
 
-    fn body_height(&self, footer: usize) -> usize {
-        usize::from(keys::size().1)
-            .saturating_sub(2)
-            .saturating_sub(footer)
+    /// The rows between the header's rule and the rule above the footer.
+    fn body_height(&self, footer: &Footer) -> usize {
+        usize::from(keys::size().1).saturating_sub(3 + footer.fixed.len())
+    }
+
+    fn footer(&self, question: &str, choices: &List<Answer>) -> Footer {
+        let mut asked = self.pass.notes.clone();
+        asked.extend(question_rows(question));
+        let mut fixed = choices.rows(self.decision);
+        fixed.push(self.hint());
+        let fits_with_a_body_row = 3 + asked.len() + fixed.len() < usize::from(keys::size().1);
+        if fits_with_a_body_row {
+            asked.extend(fixed);
+            return Footer {
+                scrolled: Vec::new(),
+                fixed: asked,
+            };
+        }
+        Footer {
+            scrolled: asked,
+            fixed,
+        }
     }
 
     /// The header on one line: a worktree too long to fit is cut, as the card names it in full.
@@ -341,23 +369,24 @@ impl PlanView {
 
     /// The whole frame, at most as many lines as the terminal has rows.
     fn frame(&mut self, question: &str, choices: &List<Answer>) -> String {
-        let mut footer: Vec<String> = self.pass.notes.clone();
-        footer.extend(question_rows(question));
-        footer.extend(choices.rows(self.decision));
-        footer.push(self.hint());
-        let height = self.body_height(footer.len() + 1);
-        let body = self.body().lines;
+        let footer = self.footer(question, choices);
+        let height = self.body_height(&footer);
+        let mut body = self.body().lines;
+        if !footer.scrolled.is_empty() {
+            body.push(String::new());
+            body.extend(footer.scrolled);
+        }
         self.top = self.top.min(body.len().saturating_sub(height));
         let below = body.len().saturating_sub(self.top + height);
         let mut lines = vec![self.header(), self.rule(self.top, HIDDEN_ABOVE)];
         lines.extend(body.into_iter().skip(self.top).take(height));
         lines.resize(2 + height, String::new());
         lines.push(self.rule(below, HIDDEN_BELOW));
-        lines.extend(footer);
+        lines.extend(footer.fixed);
         lines.join("\n")
     }
 
-    fn scroll(&mut self, key: &Key, footer: usize) {
+    fn scroll(&mut self, key: &Key, footer: &Footer) {
         let page = self.body_height(footer).max(1);
         self.top = match key {
             Key::ArrowLeft | Key::PageUp => self.top.saturating_sub(page),
@@ -428,13 +457,7 @@ impl Ask for PlanView {
             choices = choices.highlighting(index);
         }
         let text = question.text().to_owned();
-        let footer = |view: &Self, choices: &List<Answer>| {
-            view.pass.notes.len()
-                + question_rows(&text).len()
-                + choices.rows(view.decision).len()
-                + 2
-        };
-        self.focus(footer(self, &choices));
+        self.focus(&self.footer(&text, &choices));
         let reply = loop {
             let too_small = keys::too_small();
             let drawn = match &too_small {
@@ -455,7 +478,7 @@ impl Ask for PlanView {
                 | Key::PageUp
                 | Key::PageDown
                 | Key::Home
-                | Key::End => self.scroll(&key, footer(self, &choices)),
+                | Key::End => self.scroll(&key, &self.footer(&text, &choices)),
                 key => {
                     if let Pressed::Answered(answer) = choices.press(&key) {
                         break Reply::Answered(answer);
