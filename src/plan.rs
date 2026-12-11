@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::config::ScanFolder;
 use crate::detached;
+use crate::discovery::FailedRead;
 use crate::display::{self, count, join_and, plural};
 use crate::gh::{self, PullRequest, State, Unavailable};
 use crate::git;
@@ -83,6 +84,7 @@ pub enum SkippedCheck {
     ScanFolderNotFound(PathBuf),
     ScanFolderWithoutRepositories(ScanFolder),
     GitNotFound,
+    ToolConfigUnreadable(FailedRead),
 }
 
 #[derive(Debug)]
@@ -140,9 +142,8 @@ impl fmt::Display for Unanswered {
 }
 
 impl Unanswered {
-    /// `infra`, `infra and webapp`, or `infra, webapp and 10 more`.
     fn names(&self) -> String {
-        let names: Vec<_> = self
+        let names: Vec<String> = self
             .repositories
             .iter()
             .map(|repository| {
@@ -150,14 +151,10 @@ impl Unanswered {
                     .file_name()
                     .unwrap_or(repository.as_os_str())
                     .to_string_lossy()
+                    .into_owned()
             })
             .collect();
-        match names.as_slice() {
-            [] => String::new(),
-            [only] => only.to_string(),
-            [first, second] => format!("{first} and {second}"),
-            [first, second, rest @ ..] => format!("{first}, {second} and {} more", rest.len()),
-        }
+        display::two_and_more(&names)
     }
 }
 
@@ -724,15 +721,25 @@ pub fn write_skipped_checks(
         .partition(|check| matches!(check, SkippedCheck::PullRequests { .. }));
     for check in pull_requests.into_iter().chain(others) {
         writeln!(f, "  {}", check.cause(home))?;
-        if let SkippedCheck::PullRequests { worktrees, .. } = check {
-            let wait = if *worktrees == 1 { "waits" } else { "wait" };
-            writeln!(
-                f,
-                "    {} {wait} for your decision",
-                count(*worktrees, "worktree")
-            )?;
+        match check {
+            SkippedCheck::PullRequests { worktrees, .. } => {
+                let wait = if *worktrees == 1 { "waits" } else { "wait" };
+                writeln!(
+                    f,
+                    "    {} {wait} for your decision",
+                    count(*worktrees, "worktree")
+                )?;
+            }
+            SkippedCheck::ToolConfigUnreadable(failed_read) => {
+                for line in failed_read.lines().iter().skip(1) {
+                    writeln!(f, "  {line}")?;
+                }
+            }
+            _ => {}
         }
-        write_hint(f, decision, &check.hint(home, config))?;
+        if let Some(hint) = check.hint(home, config) {
+            write_hint(f, decision, &hint)?;
+        }
     }
     Ok(())
 }
@@ -911,10 +918,11 @@ impl SkippedCheck {
                 )
             }
             Self::GitNotFound => "worktrees: can't find git".to_owned(),
+            Self::ToolConfigUnreadable(failed_read) => failed_read.lines().remove(0),
         }
     }
 
-    fn hint(&self, home: &Path, config: &Path) -> String {
+    fn hint(&self, home: &Path, config: &Path) -> Option<String> {
         let hint = match self {
             Self::PullRequests { cause, .. } => match cause {
                 PullRequestSkip::Gh(Unavailable::NotFound) => {
@@ -934,7 +942,10 @@ impl SkippedCheck {
                 }
             },
             Self::ScanFolderNotFound(_) => {
-                return format!("fix scan_folders in {}", display::folder(config, home));
+                return Some(format!(
+                    "fix scan_folders in {}",
+                    display::folder(config, home)
+                ));
             }
             Self::ScanFolderWithoutRepositories(scan_folder) if scan_folder.depth.get() == 1 => {
                 "if repositories sit deeper, set a depth for it in the config"
@@ -943,8 +954,9 @@ impl SkippedCheck {
                 "if repositories sit deeper, raise its depth in the config"
             }
             Self::GitNotFound => "add /usr/bin to PATH, then run balai again",
+            Self::ToolConfigUnreadable(_) => return None,
         };
-        hint.to_owned()
+        Some(hint.to_owned())
     }
 }
 

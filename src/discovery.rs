@@ -7,8 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::config::ScanFolder;
-use crate::{detached, display, home_scan, worktrees};
+use crate::config::{Discovery, ScanFolder};
+use crate::progress::{Phase, Progress};
+use crate::term::Decision;
+use crate::{detached, display, home_scan, style, worktrees};
+
+/// The sources of a folder only the scan of the home folder names.
+pub const HOME_SCAN: &str = "found in home folder";
 
 /// A developer tool that keeps repositories or worktrees in a folder of its own.
 struct KnownTool {
@@ -174,7 +179,7 @@ fn absolute_path(variable: &str) -> Option<PathBuf> {
 }
 
 /// A known tool's config balai couldn't read, so it used the tool's default.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedRead {
     pub tool: &'static str,
     /// The file and what's wrong with it.
@@ -243,7 +248,38 @@ pub enum Change {
     Raise { from: NonZeroU32, to: NonZeroU32 },
 }
 
+impl Suggested {
+    /// The known tools that name the folder, or `found in home folder`.
+    pub fn sources(&self) -> String {
+        if self.tools.is_empty() {
+            HOME_SCAN.to_owned()
+        } else {
+            self.tools.join(", ")
+        }
+    }
+
+    /// The missed repositories by their main checkout's folder name: `infra and payments`.
+    pub fn missed_names(&self) -> String {
+        let names: Vec<String> = self
+            .missed
+            .iter()
+            .map(|common_dir| display::folder_name(&worktrees::main_worktree(common_dir)))
+            .collect();
+        display::two_and_more(&names)
+    }
+}
+
 impl Change {
+    /// `new`, or `1 → 2 levels deep`.
+    pub fn label(self, decision: Decision) -> String {
+        match self {
+            Self::Add(_) => "new".to_owned(),
+            Self::Raise { from, to } => {
+                format!("{from} {} {to} levels deep", decision.glyph(style::ARROW))
+            }
+        }
+    }
+
     /// The depth the scan folder gets.
     pub fn depth(self) -> NonZeroU32 {
         match self {
@@ -252,8 +288,24 @@ impl Change {
     }
 }
 
-/// Reads the known tools' folders, then scans the home folder for [`HOME_SCAN_TIME`].
-pub fn read(home: &Path, environment: &Environment) -> Sources {
+/// The live line's phase while [`read`] reads the known tools' configs.
+pub fn reading_tools() -> Phase {
+    Phase::ToolConfigs {
+        tools: KNOWN_TOOLS
+            .iter()
+            .map(|tool| tool.name.to_owned())
+            .collect(),
+    }
+}
+
+/// Reads the known tools' folders, then scans the home folder for [`HOME_SCAN_TIME`], each when
+/// `discovery` turns it on, telling `progress` the tool or folder it's at.
+pub fn read(
+    home: &Path,
+    environment: &Environment,
+    discovery: Discovery,
+    progress: &dyn Progress,
+) -> Sources {
     let mut reader = Reader {
         home,
         environment,
@@ -265,59 +317,70 @@ pub fn read(home: &Path, environment: &Environment) -> Sources {
             deadline: Instant::now(),
         },
     };
-    for tool in &KNOWN_TOOLS {
-        match tool.finds {
-            Finds::Defaults { folders, depth } => {
-                for folder in folders {
-                    reader.add(tool.name, &home.join(folder), depth);
+    if discovery.tools {
+        progress.phase(reading_tools());
+        for (at, tool) in KNOWN_TOOLS.iter().enumerate() {
+            progress.started(at);
+            match tool.finds {
+                Finds::Defaults { folders, depth } => {
+                    for folder in folders {
+                        reader.add(tool.name, &home.join(folder), depth);
+                    }
+                }
+                Finds::T3Code => reader.read_t3_code(tool.name),
+                Finds::Orca => {
+                    reader.read_orca(tool.name);
+                    reader.add(tool.name, &home.join("orca/projects"), 1);
+                }
+                Finds::Ghq => reader.read_ghq(tool.name),
+                Finds::RepoBar => reader.read_repobar(tool.name),
+                Finds::Gwq => reader.read_gwq(tool.name),
+                Finds::Codex => {
+                    let codex_home = environment
+                        .codex_home
+                        .clone()
+                        .unwrap_or_else(|| home.join(".codex"));
+                    let config = codex_home.join("config.toml");
+                    let default = codex_home.join("worktrees");
+                    let key = ["desktop", "git-worktree-root"];
+                    reader.read_toml(tool.name, &config, key, Some(default), WORKTREES_DEPTH);
+                }
+                Finds::Herdr => {
+                    let config = environment
+                        .herdr_config_path
+                        .clone()
+                        .unwrap_or_else(|| home.join(".config/herdr/config.toml"));
+                    let default = home.join(".herdr/worktrees");
+                    let key = ["worktrees", "directory"];
+                    reader.read_toml(tool.name, &config, key, Some(default), WORKTREES_DEPTH);
+                }
+                Finds::CloneDirectory(settings) => {
+                    reader.read_clone_directory(tool.name, &home.join(settings));
                 }
             }
-            Finds::T3Code => reader.read_t3_code(tool.name),
-            Finds::Orca => {
-                reader.read_orca(tool.name);
-                reader.add(tool.name, &home.join("orca/projects"), 1);
-            }
-            Finds::Ghq => reader.read_ghq(tool.name),
-            Finds::RepoBar => reader.read_repobar(tool.name),
-            Finds::Gwq => reader.read_gwq(tool.name),
-            Finds::Codex => {
-                let codex_home = environment
-                    .codex_home
-                    .clone()
-                    .unwrap_or_else(|| home.join(".codex"));
-                let config = codex_home.join("config.toml");
-                let default = codex_home.join("worktrees");
-                let key = ["desktop", "git-worktree-root"];
-                reader.read_toml(tool.name, &config, key, Some(default), WORKTREES_DEPTH);
-            }
-            Finds::Herdr => {
-                let config = environment
-                    .herdr_config_path
-                    .clone()
-                    .unwrap_or_else(|| home.join(".config/herdr/config.toml"));
-                let default = home.join(".herdr/worktrees");
-                let key = ["worktrees", "directory"];
-                reader.read_toml(tool.name, &config, key, Some(default), WORKTREES_DEPTH);
-            }
-            Finds::CloneDirectory(settings) => {
-                reader.read_clone_directory(tool.name, &home.join(settings));
-            }
+            progress.finished(at);
         }
     }
     let mut sources = reader.sources;
     sources.deadline = Instant::now() + HOME_SCAN_TIME;
-    let scan = home_scan::scan(home, sources.deadline);
-    for found in scan.found {
-        let path = fs::canonicalize(&found.folder).unwrap_or(found.folder);
-        let written = display::tilde(&path, &reader.resolved_home);
-        let repositories = found
-            .repositories
-            .iter()
-            .filter_map(|repository| common_dir(repository))
-            .collect();
-        sources.add(written, path, NonZeroU32::MIN, None, repositories);
+    if discovery.home {
+        let scan = home_scan::scan(home, sources.deadline, &mut |folder| {
+            progress.phase(Phase::HomeScan {
+                folder: display::folder(folder, home),
+            });
+        });
+        for found in scan.found {
+            let path = fs::canonicalize(&found.folder).unwrap_or(found.folder);
+            let written = display::tilde(&path, &reader.resolved_home);
+            let repositories = found
+                .repositories
+                .iter()
+                .filter_map(|repository| common_dir(repository))
+                .collect();
+            sources.add(written, path, NonZeroU32::MIN, None, repositories);
+        }
+        sources.home_scan_stopped_early = scan.stopped_early;
     }
-    sources.home_scan_stopped_early = scan.stopped_early;
     for source in sources
         .folders
         .iter_mut()
@@ -1129,6 +1192,7 @@ fn common_dir(folder: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress::Silent;
 
     struct Home(tempfile::TempDir);
 
@@ -1161,12 +1225,17 @@ mod tests {
         }
 
         fn sources(&self) -> Sources {
-            read(&self.path(""), &self.environment())
+            read(
+                &self.path(""),
+                &self.environment(),
+                Discovery::default(),
+                &Silent,
+            )
         }
 
         /// The suggestions with no scan folders, and the failed reads' lines.
         fn read(&self, environment: &Environment) -> (Vec<Suggested>, Vec<Vec<String>>) {
-            let sources = read(&self.path(""), environment);
+            let sources = read(&self.path(""), environment, Discovery::default(), &Silent);
             let failed = sources.failed_reads.iter().map(FailedRead::lines).collect();
             (sources.suggested(&[], &[]), failed)
         }

@@ -321,6 +321,8 @@ pub struct List<'a, C> {
     /// The choice the list starts on, which Esc chooses.
     start: usize,
     keys: &'static str,
+    /// A line under the question.
+    context: Option<String>,
 }
 
 impl<'a, C: Lettered> List<'a, C> {
@@ -331,6 +333,15 @@ impl<'a, C: Lettered> List<'a, C> {
             highlight: start,
             start,
             keys,
+            context: None,
+        }
+    }
+
+    /// Shows `context` under the question, wrapped with an indent of 2.
+    pub fn with_context(self, context: String) -> Self {
+        Self {
+            context: Some(context),
+            ..self
         }
     }
 
@@ -385,8 +396,14 @@ impl<C: Lettered> Field for List<'_, C> {
         let keys = display::wrap(self.keys, width)
             .into_iter()
             .map(|line| format!("{muted}{line}{muted:#}"));
+        let context = self.context.iter().flat_map(|context| {
+            display::wrap(context, width.saturating_sub(2))
+                .into_iter()
+                .map(|line| format!("  {line}"))
+        });
         asked_lines(question, width)
             .into_iter()
+            .chain(context)
             .chain(self.rows(decision))
             .chain(keys)
             .collect()

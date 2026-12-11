@@ -1,0 +1,10 @@
+Weekly check  2 new folders
+  ~/conductor/workspaces  1 -> 2 levels deep  Conductor             1 repo
+  ~/code                  new                 found in home folder  2 repos
+
+? Set depth 2 for ~/conductor/workspaces?
+  Conductor · misses app
+  y  Yes
+> n  No
+  x  Never ask again
+up/down or a letter to move, enter to choose, esc for no, ctrl-c to stop

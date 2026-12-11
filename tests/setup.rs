@@ -10,7 +10,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fixture::{Fixture, assert_all_ended, init_repo};
+use fixture::{Fixture, assert_all_ended, init_repo, today};
 use pty::{Ended, Pty};
 
 const FOLDERS_QUESTION: &str = "? Where are your repositories?";
@@ -22,12 +22,6 @@ const ENTER: &str = "\r";
 
 fn config_path(fixture: &Fixture) -> PathBuf {
     fixture.root.join("home/.config/balai/config.toml")
-}
-
-fn weekly_check(fixture: &Fixture) -> PathBuf {
-    fixture
-        .root
-        .join("home/Library/Application Support/balai/weekly-check.toml")
 }
 
 fn launch_agent(fixture: &Fixture) -> PathBuf {
@@ -49,10 +43,11 @@ fn launchctl_calls(fixture: &Fixture) -> String {
         .replace(&fixture.root.display().to_string(), "<root>")
 }
 
-/// A fixture with no config, so setup makes its first run.
+/// A fixture with no config and no weekly check, so setup makes its first run.
 fn first_run() -> Fixture {
     let fixture = Fixture::new();
     fs::remove_file(config_path(&fixture)).expect("remove the config");
+    fs::remove_file(fixture.weekly_check()).expect("remove the weekly check's date");
     fixture
 }
 
@@ -299,7 +294,7 @@ fn q_or_escape_leaves_with_nothing_saved_and_exit_0() {
         assert_eq!(ended.status.code(), Some(0), "{keys:?}: {screen}");
         assert!(screen.ends_with("Nothing saved."), "{keys:?}: {screen}");
         assert!(!config_path(&fixture).exists(), "{keys:?}");
-        assert!(!weekly_check(&fixture).exists(), "{keys:?}");
+        assert!(!fixture.weekly_check().exists(), "{keys:?}");
         assert!(!launch_agent(&fixture).exists(), "{keys:?}");
         assert_eq!(launchctl_calls(&fixture), "", "{keys:?}");
     }
@@ -860,18 +855,6 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
     assert_eq!(launchctl_calls(&fixture), "");
 }
 
-/// Today's date in UTC, as `weekly-check.toml` writes it.
-fn today() -> String {
-    let output = Command::new("date")
-        .args(["-u", "+%F"])
-        .output()
-        .expect("date runs");
-    String::from_utf8(output.stdout)
-        .expect("a date")
-        .trim()
-        .to_owned()
-}
-
 #[test]
 fn a_tools_folder_starts_unchecked_says_the_weekly_check_asks_again_and_saving_writes_the_date() {
     let fixture = first_run();
@@ -908,7 +891,7 @@ fn a_tools_folder_starts_unchecked_says_the_weekly_check_asks_again_and_saving_w
         "scan_folders = []\n"
     );
     assert_eq!(
-        fs::read_to_string(weekly_check(&fixture)).expect("the weekly check's date"),
+        fs::read_to_string(fixture.weekly_check()).expect("the weekly check's date"),
         format!("last_check = {}\n", today())
     );
 }
