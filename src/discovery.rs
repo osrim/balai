@@ -74,6 +74,8 @@ struct Source {
     path: PathBuf,
     depth: NonZeroU32,
     tools: Vec<&'static str>,
+    /// What [`repositories`] finds under the folder at its depth, read once.
+    repositories: Vec<PathBuf>,
 }
 
 /// A folder to add as a scan folder, or a scan folder to look deeper in.
@@ -86,7 +88,7 @@ pub struct Suggested {
     pub change: Change,
     /// The known tools that name the folder, in list order; none for the scan of the home folder.
     pub tools: Vec<&'static str>,
-    /// The repositories under the folder that the scan folders don't find.
+    /// The git common folders of the repositories under the folder that the scan folders don't find.
     pub missed: Vec<PathBuf>,
 }
 
@@ -131,6 +133,12 @@ pub fn read(home: &Path) -> Sources {
         sources.add(written, path, NonZeroU32::MIN, None);
     }
     sources.home_scan_stopped_early = scan.stopped_early;
+    for source in &mut sources.folders {
+        source.repositories = repositories(&[ScanFolder {
+            path: source.path.clone(),
+            depth: source.depth,
+        }]);
+    }
     sources
 }
 
@@ -156,12 +164,14 @@ impl Sources {
                 path,
                 depth,
                 tools: tool.into_iter().collect(),
+                repositories: Vec::new(),
             }),
         }
     }
 
     /// The folders to suggest in asking order: tool folders first, then the home scan's. Cheap
-    /// to call again with other scan folders, since it reads no tool and scans no home folder.
+    /// to call again with other scan folders, since it reads no tool and walks only the scan
+    /// folders.
     pub fn suggested(
         &self,
         scan_folders: &[ScanFolder],
@@ -173,13 +183,12 @@ impl Sources {
             .iter()
             .filter(|source| !left_out.contains(&source.path))
             .filter_map(|source| {
-                let missed: Vec<PathBuf> = repositories(&[ScanFolder {
-                    path: source.path.clone(),
-                    depth: source.depth,
-                }])
-                .into_iter()
-                .filter(|repository| !found.contains(repository))
-                .collect();
+                let missed: Vec<PathBuf> = source
+                    .repositories
+                    .iter()
+                    .filter(|repository| !found.contains(repository))
+                    .cloned()
+                    .collect();
                 if missed.is_empty() {
                     return None;
                 }
@@ -205,13 +214,34 @@ impl Sources {
     }
 }
 
-/// The repositories the walk finds under `scan_folders`, with symlinks resolved.
-fn repositories(scan_folders: &[ScanFolder]) -> Vec<PathBuf> {
-    scan_folders
+/// The repositories the walk finds under `scan_folders`, once each, as their git common folders
+/// with symlinks resolved, so a linked worktree counts as its repository.
+pub fn repositories(scan_folders: &[ScanFolder]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for folder in scan_folders
         .iter()
         .flat_map(|scan_folder| worktrees::repository_folders(scan_folder).unwrap_or_default())
-        .filter_map(|folder| fs::canonicalize(folder).ok())
-        .collect()
+    {
+        if let Some(common_dir) = common_dir(&folder).filter(|dir| !found.contains(dir)) {
+            found.push(common_dir);
+        }
+    }
+    found
+}
+
+/// Reads the git common folder from the files git writes, without running git, since setup
+/// looks at many folders.
+fn common_dir(folder: &Path) -> Option<PathBuf> {
+    let git_dir = match worktrees::gitfile_path(folder) {
+        Some(git_dir) => git_dir,
+        None if folder.join(".git").is_dir() => folder.join(".git"),
+        None => folder.to_path_buf(),
+    };
+    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(relative) => git_dir.join(relative.trim_end_matches(['\n', '\r'])),
+        Err(_) => git_dir,
+    };
+    fs::canonicalize(common_dir).ok()
 }
 
 #[cfg(test)]
@@ -412,10 +442,37 @@ mod tests {
         home.repo("conductor/workspaces/app/feature");
         home.repo("code/app");
         let sources = home.sources();
-        fs::remove_dir_all(home.path("conductor")).unwrap();
+        home.repo("code/added-after-the-read");
 
         let suggested = sources.suggested(&home.scan_folders(&[("conductor/workspaces", 2)]), &[]);
 
         assert_eq!(shown(&suggested), [("~/code", add(1), vec![], 1)]);
+    }
+
+    #[test]
+    fn a_linked_worktree_counts_as_the_repository_of_its_main_checkout() {
+        let home = Home::new();
+        home.repo("code/app");
+        for name in ["feature", "fix"] {
+            let git_dir = home.path(&format!("code/app/.git/worktrees/{name}"));
+            fs::create_dir_all(&git_dir).unwrap();
+            fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+            let worktree = home.path(&format!("conductor/workspaces/app/{name}"));
+            fs::create_dir_all(&worktree).unwrap();
+            fs::write(
+                worktree.join(".git"),
+                format!("gitdir: {}\n", git_dir.display()),
+            )
+            .unwrap();
+        }
+
+        assert_eq!(shown(&home.suggested(&[("code", 1)], &[])), []);
+        assert_eq!(
+            shown(&home.suggested(&[], &[])),
+            [
+                ("~/conductor/workspaces", add(2), vec!["Conductor"], 1),
+                ("~/code", add(1), vec![], 1),
+            ]
+        );
     }
 }

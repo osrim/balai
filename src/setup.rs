@@ -22,7 +22,6 @@ use crate::schedule::{self, Days, Schedule, Time};
 use crate::screen::Screen;
 use crate::style;
 use crate::term::Decision;
-use crate::worktrees;
 use crate::{STOPPED_BY_CTRL_C, SUCCEEDED, Terminal, term};
 
 const WEEKLY_CHECK: &str = "Library/Application Support/balai/weekly-check.toml";
@@ -475,7 +474,7 @@ fn scan_folder_rows(
                 .map(|at| suggestions.remove(at));
             let repositories = match &raise {
                 Some(raise) => raise.missed.len(),
-                None => worktrees::repository_folders(scan_folder).map_or(0, |found| found.len()),
+                None => discovery::repositories(std::slice::from_ref(scan_folder)).len(),
             };
             Row {
                 path: scan_folder.path.clone(),
