@@ -19,10 +19,10 @@ const CTRL_C: &str = "\x03";
 const SIGINT: i32 = 2;
 
 /// A clone named `name` with one idle merged worktree, whose fetches wait `delay` seconds.
-fn landed_worktree_with_slow_fetches(name: &str, delay: &str) -> Fixture {
+fn merged_worktree_with_slow_fetches(name: &str, delay: &str) -> Fixture {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo(name, "main");
-    fixture.idle_worktree(&repo, "landed");
+    fixture.idle_worktree(&repo, "merged");
     fixture.trace_git("fetch", delay);
     fixture
 }
@@ -68,7 +68,7 @@ fn assert_only_rows_above_the_plan(ended: &Ended) {
 
 #[test]
 fn the_live_line_starts_at_once_counts_shows_a_wait_and_leaves_only_rows_above_the_plan() {
-    let fixture = landed_worktree_with_slow_fetches("app", "3");
+    let fixture = merged_worktree_with_slow_fetches("app", "3");
     let pty = Pty::open();
     let command = dry_run_on(&fixture, &pty);
 
@@ -105,7 +105,7 @@ fn the_live_line_starts_at_once_counts_shows_a_wait_and_leaves_only_rows_above_t
 #[test]
 fn at_40_columns_the_live_line_and_each_row_never_take_more_than_39() {
     let fixture =
-        landed_worktree_with_slow_fetches("漢字-a-repository-with-a-rather-long-name", "2.5");
+        merged_worktree_with_slow_fetches("漢字-a-repository-with-a-rather-long-name", "2.5");
     let pty = Pty::with_size(40, 24);
     let command = dry_run_on(&fixture, &pty);
 
@@ -136,7 +136,7 @@ fn at_40_columns_the_live_line_and_each_row_never_take_more_than_39() {
 #[test]
 fn after_a_resize_to_40_columns_the_live_line_takes_at_most_39() {
     let fixture =
-        landed_worktree_with_slow_fetches("漢字-a-repository-with-a-rather-long-name", "3");
+        merged_worktree_with_slow_fetches("漢字-a-repository-with-a-rather-long-name", "3");
     let pty = Pty::open();
     let command = dry_run_on(&fixture, &pty);
     let mut session = pty.spawn(command);
@@ -158,7 +158,7 @@ fn after_a_resize_to_40_columns_the_live_line_takes_at_most_39() {
 
 #[test]
 fn a_plan_written_to_a_pipe_keeps_the_live_line_on_the_terminal() {
-    let fixture = landed_worktree_with_slow_fetches("app", "0");
+    let fixture = merged_worktree_with_slow_fetches("app", "0");
     let pty = Pty::open();
     let plan = fixture.root.join("plan.txt");
     let mut command = dry_run_on(&fixture, &pty);
@@ -186,7 +186,7 @@ fn a_plan_written_to_a_pipe_keeps_the_live_line_on_the_terminal() {
 
 #[test]
 fn with_stderr_off_the_terminal_no_live_line_is_written() {
-    let fixture = landed_worktree_with_slow_fetches("app", "0");
+    let fixture = merged_worktree_with_slow_fetches("app", "0");
     let pty = Pty::open();
     let errors = fixture.root.join("errors.txt");
     let mut command = dry_run_on(&fixture, &pty);
@@ -205,7 +205,7 @@ fn with_stderr_off_the_terminal_no_live_line_is_written() {
 
 #[test]
 fn no_color_keeps_the_spinner_and_the_text_without_styles() {
-    let fixture = landed_worktree_with_slow_fetches("app", "2.5");
+    let fixture = merged_worktree_with_slow_fetches("app", "2.5");
     let pty = Pty::open();
     let mut command = dry_run_on(&fixture, &pty);
     command.env("NO_COLOR", "1");
@@ -228,7 +228,7 @@ fn no_color_keeps_the_spinner_and_the_text_without_styles() {
 
 #[test]
 fn a_locale_that_is_not_utf8_drops_the_spinner() {
-    let fixture = landed_worktree_with_slow_fetches("app", "0");
+    let fixture = merged_worktree_with_slow_fetches("app", "0");
     let pty = Pty::open();
     let mut command = dry_run_on(&fixture, &pty);
     command.env("LC_ALL", "C");
@@ -250,7 +250,7 @@ fn a_locale_that_is_not_utf8_drops_the_spinner() {
 
 #[test]
 fn ctrl_c_while_planning_ends_balai_within_a_second_with_the_cursor_shown() {
-    let fixture = landed_worktree_with_slow_fetches("app", "60");
+    let fixture = merged_worktree_with_slow_fetches("app", "60");
     let pty = Pty::open();
     let command = dry_run_on(&fixture, &pty);
     let mut session = pty.spawn(command);
@@ -270,7 +270,7 @@ fn ctrl_c_while_planning_ends_balai_within_a_second_with_the_cursor_shown() {
 
 #[test]
 fn a_dumb_terminal_gets_no_live_line() {
-    let fixture = landed_worktree_with_slow_fetches("app", "0");
+    let fixture = merged_worktree_with_slow_fetches("app", "0");
     let pty = Pty::open();
     let mut command = dry_run_on(&fixture, &pty);
     command.env("TERM", "dumb");
@@ -282,9 +282,9 @@ fn a_dumb_terminal_gets_no_live_line() {
     assert!(!ended.output.contains("\x1b[K"), "{:?}", ended.output);
 }
 
-/// A landed worktree, a mise dry run that fails, and no container runtime running.
+/// A merged worktree, a mise dry run that fails, and no container runtime running.
 fn rows_fixture() -> Fixture {
-    let fixture = landed_worktree_with_slow_fetches("app", "0");
+    let fixture = merged_worktree_with_slow_fetches("app", "0");
     fixture.write_script(
         "mise",
         "echo \"mise ERROR config not trusted\" >&2\nexit 1\n",

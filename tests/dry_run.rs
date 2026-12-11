@@ -280,7 +280,7 @@ fn a_command_target_in_the_plan_makes_the_total_a_lower_bound() {
 }
 
 #[test]
-fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
+fn lists_merged_worktrees_with_submodules_git_wont_remove_as_reviews() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let library = fixture.root.join("library");
@@ -1061,7 +1061,7 @@ fn reports_a_failed_worktree_lists_the_others_and_exits_1() {
 }
 
 #[test]
-fn removes_a_landed_clean_worktree() {
+fn removes_a_merged_clean_worktree() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
     let worktree = fixture.idle_worktree(&repo, "feature");
@@ -1088,7 +1088,7 @@ fn reviews_a_worktree_that_is_not_in_the_default_branch() {
 }
 
 #[test]
-fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
+fn reviews_a_merged_worktree_with_changes_or_untracked_files() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
     run(&mut git(
@@ -1184,7 +1184,7 @@ fn plans_failed_fetches_and_every_kind_of_worktree_with_reviews_by_risk() {
     fixture.idle_worktree(&alpha, "alpha-idle");
     run(git(&alpha, &["remote", "set-url", "origin"]).arg(&missing));
     let (_, bravo) = fixture.cloned_repo("bravo", "main");
-    fixture.idle_worktree(&bravo, "bravo-landed");
+    fixture.idle_worktree(&bravo, "bravo-merged");
     let dirty = fixture.worktree(&bravo, "bravo-dirty");
     fs::write(dirty.join("notes.txt"), "draft\n").expect("untracked file");
     age_worktree(&dirty);
@@ -1211,8 +1211,8 @@ fn plans_failed_fetches_and_every_kind_of_worktree_with_reviews_by_risk() {
         "\
 + Would remove 1 merged worktree
  <size> · and its branch · tidies git's records in 1 repository
-  bravo  bravo-landed  <size>
-  ~/worktrees/bravo-landed
+  bravo  bravo-merged  <size>
+  ~/worktrees/bravo-merged
   Records of deleted worktrees
     bravo
       ~/worktrees/bravo-stale
@@ -1248,7 +1248,7 @@ Not shown: 1 used in the last 3 days
 }
 
 #[test]
-fn skips_a_landed_worktree_outside_home() {
+fn skips_a_merged_worktree_outside_home() {
     let fixture = Fixture::new();
     let repo = fixture.repo("app");
     let outside = fixture.root.join("elsewhere/feature");
@@ -1414,7 +1414,7 @@ fn reports_once_that_gh_is_not_installed_with_the_worktrees_affected() {
     let repo = fixture.github_repo("app");
     idle_worktree_ahead(&fixture, &repo, "one");
     idle_worktree_ahead(&fixture, &repo, "two");
-    fixture.idle_worktree(&repo, "landed");
+    fixture.idle_worktree(&repo, "merged");
 
     let listing = fixture.listing();
 
@@ -1554,7 +1554,7 @@ fn lists_a_worktree_whose_tracked_file_was_deleted_before_the_idle_period() {
 fn writes_no_escape_or_carriage_return_to_files() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
-    fixture.idle_worktree(&repo, "landed");
+    fixture.idle_worktree(&repo, "merged");
     let broken = fixture.idle_worktree(&repo, "broken");
     let index = git_dir(&broken).join("index");
     fs::write(&index, "not an index").expect("corrupt index");
@@ -1747,7 +1747,7 @@ fn footer(output: &std::process::Output) -> String {
 fn a_dry_run_names_every_part_the_command_would_do() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
-    fixture.idle_worktree(&repo, "landed");
+    fixture.idle_worktree(&repo, "merged");
     let gone = fixture.idle_worktree(&repo, "gone");
     fs::remove_dir_all(&gone).expect("remove worktree folder");
     let work = fixture.worktree(&repo, "work");
@@ -2145,7 +2145,7 @@ fn a_fetch_that_fails_at_once_does_not_skip_its_host() {
     let refused = fixture.github_repo("app0");
     idle_worktree_ahead(&fixture, &refused, "feature0");
     let fetched = fixture.github_repo("app1");
-    let landed = fixture.idle_worktree(&fetched, "landed");
+    let merged = fixture.idle_worktree(&fetched, "merged");
     let fetches = fixture.ssh_hanging_for("none", "*app0*");
     fixture.gh(true, &[]);
 
@@ -2154,7 +2154,7 @@ fn a_fetch_that_fails_at_once_does_not_skip_its_host() {
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
     assert_eq!(events(&fetches).len(), 2, "{:?}", events(&fetches));
-    line_for(&fixture, section(&listing, "Would remove"), &landed);
+    line_for(&fixture, section(&listing, "Would remove"), &merged);
     let entry = failed_entry(&listing, "app0: ");
     assert_eq!(
         entry[0], "  x app0: can't fetch main from origin",
@@ -2339,13 +2339,13 @@ fn keeps_the_fetch_failure_beside_an_open_pull_request() {
     );
 }
 
-/// Cloned repositories under the scan folder, each with one landed idle worktree named after it.
-fn landed_in_each(fixture: &Fixture, names: &[&str]) -> Vec<PathBuf> {
+/// Cloned repositories under the scan folder, each with one merged idle worktree named after it.
+fn merged_in_each(fixture: &Fixture, names: &[&str]) -> Vec<PathBuf> {
     names
         .iter()
         .map(|name| {
             let (_, repo) = fixture.cloned_repo(name, "main");
-            fixture.idle_worktree(&repo, &format!("{name}-landed"));
+            fixture.idle_worktree(&repo, &format!("{name}-merged"));
             repo
         })
         .collect()
@@ -2360,7 +2360,7 @@ fn dry_run_with(fixture: &Fixture, args: &[&str]) -> Output {
 #[test]
 fn repo_by_name_limits_the_plan_and_the_fetches_to_the_repositories_named() {
     let fixture = Fixture::new();
-    let repos = landed_in_each(&fixture, &["alpha", "infra", "webapp"]);
+    let repos = merged_in_each(&fixture, &["alpha", "infra", "webapp"]);
     let log = fixture.log_git_calls();
 
     let output = dry_run_with(&fixture, &["--repo", "webapp", "--repo", "infra"]);
@@ -2398,7 +2398,7 @@ fn repo_by_name_limits_the_plan_and_the_fetches_to_the_repositories_named() {
 #[test]
 fn repo_by_path_selects_the_main_checkout_it_resolves_to() {
     let fixture = Fixture::new();
-    landed_in_each(&fixture, &["infra", "webapp"]);
+    merged_in_each(&fixture, &["infra", "webapp"]);
     let link = fixture.root.join("home/link");
     std::os::unix::fs::symlink(fixture.projects().join("webapp"), &link).expect("symlink");
 
@@ -2424,7 +2424,7 @@ fn repo_by_path_selects_the_main_checkout_it_resolves_to() {
 #[test]
 fn repo_names_one_repository_once_however_often_it_is_given() {
     let fixture = Fixture::new();
-    let repos = landed_in_each(&fixture, &["infra", "webapp"]);
+    let repos = merged_in_each(&fixture, &["infra", "webapp"]);
     let path = repos[1].display().to_string();
 
     let output = dry_run_with(&fixture, &["--repo", "webapp", "--repo", &path]);
@@ -2439,7 +2439,7 @@ fn repo_names_one_repository_once_however_often_it_is_given() {
 #[test]
 fn a_repo_value_that_matches_nothing_stops_before_any_fetch_with_exit_2() {
     let fixture = Fixture::new();
-    landed_in_each(&fixture, &["alpha", "infra", "webapp"]);
+    merged_in_each(&fixture, &["alpha", "infra", "webapp"]);
     let log = fixture.log_git_calls();
     let scan_folder = fixture.shown(&fixture.projects());
 
@@ -3096,7 +3096,7 @@ fn a_dry_run_past_the_deadline_is_a_failed_step() {
 }
 
 #[test]
-fn reviews_a_landed_worktree_outside_every_scan_folder_of_a_main_checkout_outside_them() {
+fn reviews_a_merged_worktree_outside_every_scan_folder_of_a_main_checkout_outside_them() {
     let fixture = Fixture::new();
     let code = fixture.code_scan_folder();
     let main = fixture.projects().join("app");
@@ -3131,7 +3131,7 @@ fn an_outside_worktree_that_is_already_a_review_keeps_its_own_reason_and_sorts_f
     let fixture = Fixture::new();
     let main = main_checkout_outside_the_scan_folders(&fixture);
     let elsewhere = fixture.root.join("home/elsewhere");
-    idle_worktree_at(&main, &elsewhere.join("landed"), "landed");
+    idle_worktree_at(&main, &elsewhere.join("merged"), "merged");
     let changed = elsewhere.join("changed");
     run(git(&main, &["worktree", "add", "-q", "-b", "changed"]).arg(&changed));
     fs::write(changed.join("draft.txt"), "unsaved\n").expect("draft");
@@ -3145,8 +3145,8 @@ fn an_outside_worktree_that_is_already_a_review_keeps_its_own_reason_and_sorts_f
         without_sizes(section(&listing, "Decide on")),
         "  * uncommitted           app  changed  <size>  merged\n\
          \x20                         ~/elsewhere/changed\n\
-         \x20 o outside your folders  app  landed  <size>\n\
-         \x20                         ~/elsewhere/landed\n",
+         \x20 o outside your folders  app  merged  <size>\n\
+         \x20                         ~/elsewhere/merged\n",
         "{listing}"
     );
     assert!(line_for(&fixture, section(&listing, "Leave"), &locked).contains("locked"));
@@ -3173,7 +3173,7 @@ fn lists_the_stale_records_under_a_scan_folder_of_a_main_checkout_outside_them_a
 }
 
 #[test]
-fn skips_a_landed_worktree_outside_every_scan_folder_and_outside_home() {
+fn skips_a_merged_worktree_outside_every_scan_folder_and_outside_home() {
     let fixture = Fixture::new();
     let main = main_checkout_outside_the_scan_folders(&fixture);
     let outside = idle_worktree_at(&main, &fixture.root.join("elsewhere/other"), "other");
@@ -3189,11 +3189,11 @@ fn skips_a_landed_worktree_outside_every_scan_folder_and_outside_home() {
 fn a_dry_run_writes_no_run_record() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
-    fixture.idle_worktree(&repo, "landed");
+    fixture.idle_worktree(&repo, "merged");
 
     let listing = fixture.listing();
 
-    assert!(listing.contains("landed"), "{listing}");
+    assert!(listing.contains("merged"), "{listing}");
     assert!(!fixture.run_record().exists());
 }
 

@@ -39,7 +39,7 @@ pub struct Lookup<'a> {
     pub head: &'a str,
 }
 
-/// The landed rule for one run: it asks whether pull requests are available at most once,
+/// The merged rule for one run: it asks whether pull requests are available at most once,
 /// counts the worktrees whose pull request check it skipped, and collects the hosts that gave
 /// no answer. After one lookup without an answer, it starts no further lookup.
 pub struct Rule<'a> {
@@ -79,7 +79,7 @@ pub struct UncheckedOrigin {
 
 #[derive(Debug, PartialEq)]
 pub struct Verdict {
-    /// Why the worktree hasn't landed, empty when it has.
+    /// Why the worktree isn't merged, empty when it is.
     pub reasons: Vec<&'static str>,
     pub pull_request: Option<PullRequest>,
     /// Set when the origin stopped the worktree's pull request check.
@@ -810,7 +810,7 @@ mod tests {
         check.verdicts.remove(0).unwrap()
     }
 
-    fn landed(pull_request: Option<PullRequest>) -> Verdict {
+    fn merged(pull_request: Option<PullRequest>) -> Verdict {
         Verdict {
             reasons: Vec::new(),
             pull_request,
@@ -818,7 +818,7 @@ mod tests {
         }
     }
 
-    fn not_landed(reasons: &[&'static str], pull_request: Option<PullRequest>) -> Verdict {
+    fn not_merged(reasons: &[&'static str], pull_request: Option<PullRequest>) -> Verdict {
         Verdict {
             reasons: reasons.to_vec(),
             pull_request,
@@ -827,10 +827,10 @@ mod tests {
     }
 
     /// A verdict in a clone of a local repository, whose origin stops the pull request check.
-    fn not_landed_on_a_local_origin(reasons: &[&'static str]) -> Verdict {
+    fn not_merged_on_a_local_origin(reasons: &[&'static str]) -> Verdict {
         Verdict {
             unchecked_origin: Some(UncheckedOrigin { host: None }),
-            ..not_landed(reasons, None)
+            ..not_merged(reasons, None)
         }
     }
 
@@ -880,11 +880,11 @@ mod tests {
     #[test]
     fn compares_with_the_local_default_branch_without_a_remote() {
         let fixture = Fixture::new();
-        let landed_worktree = fixture.worktree("landed");
+        let merged_worktree = fixture.worktree("merged");
         let ahead = ahead(&fixture, "ahead");
         let mut github = GitHub::default();
 
-        let check = check(&fixture, &mut github, &[&landed_worktree, &ahead]);
+        let check = check(&fixture, &mut github, &[&merged_worktree, &ahead]);
 
         assert_eq!(check.default_branch.as_deref(), Some("refs/heads/main"));
         assert_eq!(check.compared_with.as_deref(), Some("refs/heads/main"));
@@ -893,8 +893,8 @@ mod tests {
         assert_eq!(
             verdicts,
             [
-                landed(None),
-                not_landed(&["not in the default branch"], None)
+                merged(None),
+                not_merged(&["not in the default branch"], None)
             ]
         );
     }
@@ -910,11 +910,11 @@ mod tests {
             check.compared_with.as_deref(),
             Some("refs/remotes/origin/trunk")
         );
-        assert_eq!(check.verdicts[0].as_ref().unwrap(), &landed(None));
+        assert_eq!(check.verdicts[0].as_ref().unwrap(), &merged(None));
     }
 
     #[test]
-    fn a_remote_without_a_default_branch_lands_no_worktree() {
+    fn a_remote_without_a_default_branch_proves_no_worktree_merged() {
         let fixture = Fixture::cloned("trunk");
         git(&fixture.repo, &["remote", "set-head", "origin", "--delete"]);
         let worktree = fixture.worktree("feature");
@@ -925,7 +925,7 @@ mod tests {
         assert!(check.failures.is_empty());
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed_on_a_local_origin(&["default branch not found"])
+            &not_merged_on_a_local_origin(&["default branch not found"])
         );
     }
 
@@ -941,7 +941,7 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut GitHub::default(), &worktree);
 
-        assert_eq!(verdict, landed(None));
+        assert_eq!(verdict, merged(None));
     }
 
     #[test]
@@ -965,12 +965,12 @@ mod tests {
 
         assert_eq!(
             verdict,
-            not_landed_on_a_local_origin(&["not in the default branch"])
+            not_merged_on_a_local_origin(&["not in the default branch"])
         );
     }
 
     #[test]
-    fn a_deleted_remote_branch_alone_does_not_land_a_worktree() {
+    fn a_deleted_remote_branch_alone_does_not_prove_a_worktree_merged() {
         let fixture = Fixture::cloned("main");
         let worktree = ahead(&fixture, "feature");
         git(&worktree, &["push", "-q", "origin", "feature"]);
@@ -981,12 +981,12 @@ mod tests {
 
         assert_eq!(
             verdict,
-            not_landed_on_a_local_origin(&["not in the default branch"])
+            not_merged_on_a_local_origin(&["not in the default branch"])
         );
     }
 
     #[test]
-    fn a_worktree_without_commits_has_not_landed() {
+    fn a_worktree_without_commits_is_not_merged() {
         let fixture = Fixture::cloned("main");
         let worktree = fixture.home.join("worktrees/orphan");
         git(
@@ -1005,12 +1005,12 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut github, &worktree);
 
-        assert_eq!(verdict, not_landed(&["no commits"], None));
+        assert_eq!(verdict, not_merged(&["no commits"], None));
         assert_eq!(github.probes, 0);
     }
 
     #[test]
-    fn a_failed_fetch_keeps_the_resolved_default_branch_and_lands_no_worktree() {
+    fn a_failed_fetch_keeps_the_resolved_default_branch_and_proves_no_worktree_merged() {
         let fixture = github_fixture_on_trunk_that_cannot_fetch();
         let worktree = fixture.worktree("feature");
 
@@ -1030,12 +1030,12 @@ mod tests {
         );
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed(&["fetch failed"], None)
+            &not_merged(&["fetch failed"], None)
         );
     }
 
     #[test]
-    fn a_fetch_without_a_result_keeps_the_default_branch_and_lands_no_worktree() {
+    fn a_fetch_without_a_result_keeps_the_default_branch_and_proves_no_worktree_merged() {
         let fixture = Fixture::cloned("main");
         let worktree = fixture.worktree("feature");
         let unfetched = resolve_default_branch(&fixture.repo);
@@ -1063,7 +1063,7 @@ mod tests {
         );
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed_on_a_local_origin(&["fetch failed"])
+            &not_merged_on_a_local_origin(&["fetch failed"])
         );
     }
 
@@ -1107,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn a_merged_pull_request_for_the_head_lands_the_worktree() {
+    fn a_merged_pull_request_for_the_head_proves_the_worktree_merged() {
         let fixture = github_fixture();
         let worktree = ahead(&fixture, "feature");
         let mut github = GitHub::default().with("feature", State::Merged, &head(&worktree));
@@ -1117,7 +1117,7 @@ mod tests {
         assert_eq!(check.github_repository.as_deref(), Some(REPOSITORY));
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
+            &merged(Some(pull_request(State::Merged, &head(&worktree), 1)))
         );
         assert_eq!(
             github.calls,
@@ -1129,19 +1129,19 @@ mod tests {
     fn looks_up_every_branch_that_needs_it_in_one_call_per_repository() {
         let fixture = github_fixture();
         let one = ahead(&fixture, "one");
-        let landed_worktree = fixture.worktree("landed");
+        let merged_worktree = fixture.worktree("merged");
         let two = ahead(&fixture, "two");
         let mut github = GitHub::default();
 
-        let check = check(&fixture, &mut github, &[&one, &landed_worktree, &two]);
+        let check = check(&fixture, &mut github, &[&one, &merged_worktree, &two]);
 
         let verdicts: Vec<Verdict> = check.verdicts.into_iter().map(Result::unwrap).collect();
         assert_eq!(
             verdicts,
             [
-                not_landed(&["not in the default branch"], None),
-                landed(None),
-                not_landed(&["not in the default branch"], None),
+                not_merged(&["not in the default branch"], None),
+                merged(None),
+                not_merged(&["not in the default branch"], None),
             ]
         );
         assert_eq!(
@@ -1157,25 +1157,25 @@ mod tests {
     fn keeps_each_answer_with_its_worktree() {
         let fixture = github_fixture();
         let one = ahead(&fixture, "one");
-        let landed_worktree = fixture.worktree("landed");
+        let merged_worktree = fixture.worktree("merged");
         let two = ahead(&fixture, "two");
         let mut github = GitHub::default()
             .with("one", State::Merged, &head(&one))
             .failing("two");
 
-        let check = check(&fixture, &mut github, &[&one, &landed_worktree, &two]);
+        let check = check(&fixture, &mut github, &[&one, &merged_worktree, &two]);
 
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &landed(Some(pull_request(State::Merged, &head(&one), 1)))
+            &merged(Some(pull_request(State::Merged, &head(&one), 1)))
         );
-        assert_eq!(check.verdicts[1].as_ref().unwrap(), &landed(None));
+        assert_eq!(check.verdicts[1].as_ref().unwrap(), &merged(None));
         let failure = format!("{:#}", check.verdicts[2].as_ref().unwrap_err());
         assert!(failure.contains("lookup of two failed"), "{failure}");
     }
 
     #[test]
-    fn a_fork_branch_with_the_same_name_and_another_commit_lands_no_worktree() {
+    fn a_fork_branch_with_the_same_name_and_another_commit_proves_no_worktree_merged() {
         let fixture = github_fixture();
         let worktree = ahead(&fixture, "feature");
         let fork_head = "f0".repeat(20);
@@ -1187,7 +1187,7 @@ mod tests {
 
         assert_eq!(
             verdict,
-            not_landed(
+            not_merged(
                 &["pull request open"],
                 Some(pull_request(State::Open, &head(&worktree), 2))
             )
@@ -1195,7 +1195,7 @@ mod tests {
     }
 
     #[test]
-    fn a_merged_pull_request_lands_a_worktree_whose_head_branch_was_deleted() {
+    fn a_merged_pull_request_proves_merged_a_worktree_whose_head_branch_was_deleted() {
         let fixture = github_fixture();
         let worktree = ahead(&fixture, "feature");
         git(
@@ -1209,7 +1209,7 @@ mod tests {
 
         assert_eq!(
             verdict,
-            landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
+            merged(Some(pull_request(State::Merged, &head(&worktree), 1)))
         );
     }
 
@@ -1228,7 +1228,7 @@ mod tests {
 
         assert_eq!(
             verdict,
-            not_landed(
+            not_merged(
                 &["pull request open"],
                 Some(pull_request(State::Open, &sha, 2))
             )
@@ -1236,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reused_branch_lands_on_its_exact_merged_pull_request_after_the_others() {
+    fn a_reused_branch_is_merged_by_its_exact_merged_pull_request_after_the_others() {
         let fixture = github_fixture();
         let worktree = ahead(&fixture, "feature");
         let sha = head(&worktree);
@@ -1249,7 +1249,7 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut github, &worktree);
 
-        assert_eq!(verdict, landed(Some(pull_request(State::Merged, &sha, 4))));
+        assert_eq!(verdict, merged(Some(pull_request(State::Merged, &sha, 4))));
     }
 
     #[test]
@@ -1261,7 +1261,7 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut github, &worktree);
 
-        assert_eq!(verdict, not_landed(&["not in the default branch"], None));
+        assert_eq!(verdict, not_merged(&["not in the default branch"], None));
     }
 
     #[test]
@@ -1274,7 +1274,7 @@ mod tests {
 
         assert_eq!(
             verdict,
-            not_landed(
+            not_merged(
                 &["pull request closed without merging"],
                 Some(pull_request(State::Closed, &head(&worktree), 1))
             )
@@ -1291,7 +1291,7 @@ mod tests {
 
         assert_eq!(
             verdict,
-            not_landed(
+            not_merged(
                 &["pull request open"],
                 Some(pull_request(State::Open, &head(&worktree), 1))
             )
@@ -1311,11 +1311,11 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut github, &worktree);
 
-        assert_eq!(verdict, landed(Some(pull_request(State::Merged, &sha, 2))));
+        assert_eq!(verdict, merged(Some(pull_request(State::Merged, &sha, 2))));
     }
 
     #[test]
-    fn a_merged_pull_request_lands_a_worktree_whose_fetch_failed() {
+    fn a_merged_pull_request_proves_merged_a_worktree_whose_fetch_failed() {
         let fixture = github_fixture();
         let worktree = ahead(&fixture, "feature");
         fixture.break_origin_fetch();
@@ -1326,12 +1326,12 @@ mod tests {
         assert_eq!(check.failures.len(), 1);
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
+            &merged(Some(pull_request(State::Merged, &head(&worktree), 1)))
         );
     }
 
     #[test]
-    fn a_merged_pull_request_lands_a_worktree_whose_last_fetched_default_branch_is_gone() {
+    fn a_merged_pull_request_proves_merged_a_worktree_whose_last_fetched_default_branch_is_gone() {
         let fixture = github_fixture();
         let worktree = ahead(&fixture, "feature");
         git(
@@ -1357,7 +1357,7 @@ mod tests {
         assert!(check.failures.is_empty(), "{:?}", check.failures);
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &landed(Some(pull_request(State::Merged, &head(&worktree), 1)))
+            &merged(Some(pull_request(State::Merged, &head(&worktree), 1)))
         );
     }
 
@@ -1372,7 +1372,7 @@ mod tests {
 
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed(
+            &not_merged(
                 &["fetch failed", "pull request open"],
                 Some(pull_request(State::Open, &head(&worktree), 1))
             )
@@ -1398,7 +1398,7 @@ mod tests {
             assert!(check.failures.is_empty(), "{:?}", check.failures);
             assert_eq!(
                 check.verdicts.remove(0).unwrap(),
-                not_landed(&["not in the default branch"], None)
+                not_merged(&["not in the default branch"], None)
             );
         }
         assert_eq!(
@@ -1424,7 +1424,7 @@ mod tests {
         assert!(check.verdicts[0].is_err());
         assert_eq!(
             check.verdicts[1].as_ref().unwrap(),
-            &not_landed(&["not in the default branch"], None)
+            &not_merged(&["not in the default branch"], None)
         );
     }
 
@@ -1433,11 +1433,11 @@ mod tests {
         let fixture = github_fixture();
         let one = ahead(&fixture, "one");
         let two = ahead(&fixture, "two");
-        let landed_worktree = fixture.worktree("landed");
+        let merged_worktree = fixture.worktree("merged");
         let mut github = GitHub::unavailable(gh::Unavailable::NotFound);
         let mut rule = Rule::new(Some(&mut github));
 
-        let identities = [&one, &two, &landed_worktree].map(|path| fixture.identity(path));
+        let identities = [&one, &two, &merged_worktree].map(|path| fixture.identity(path));
         check_with(
             &mut rule,
             &fixture.repo,
@@ -1497,7 +1497,7 @@ mod tests {
             check.verdicts[0].as_ref().unwrap(),
             &Verdict {
                 unchecked_origin: Some(UncheckedOrigin { host: None }),
-                ..not_landed(&["not in the default branch"], None)
+                ..not_merged(&["not in the default branch"], None)
             }
         );
         assert_eq!(rule.skipped_checks().count(), 0);
@@ -1527,12 +1527,12 @@ mod tests {
     #[test]
     fn looks_up_no_pull_request_for_a_worktree_in_the_default_branch() {
         let fixture = github_fixture();
-        let worktree = fixture.worktree("landed");
+        let worktree = fixture.worktree("merged");
         let mut github = GitHub::default();
 
         let verdict = verdict(&fixture, &mut github, &worktree);
 
-        assert_eq!(verdict, landed(None));
+        assert_eq!(verdict, merged(None));
         assert_eq!(github.probes, 0);
         assert!(github.calls.is_empty());
     }
@@ -1558,7 +1558,7 @@ mod tests {
 
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed(&["not in the default branch"], None)
+            &not_merged(&["not in the default branch"], None)
         );
         assert_eq!(rule.skipped_checks().count(), 0);
         drop(rule);
@@ -1590,7 +1590,7 @@ mod tests {
 
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_landed(&["not in the default branch"], None)
+            &not_merged(&["not in the default branch"], None)
         );
         assert_eq!(rule.skipped_checks().collect::<Vec<_>>(), [NON_UTF8_CHECK]);
         drop(rule);
@@ -1620,7 +1620,7 @@ mod tests {
     }
 
     #[test]
-    fn lands_a_worktree_on_a_non_utf8_branch_without_a_skipped_check() {
+    fn a_worktree_on_a_non_utf8_branch_is_merged_without_a_skipped_check() {
         let Some(fixture) = Fixture::cloned_reftable("main") else {
             return;
         };
@@ -1636,7 +1636,7 @@ mod tests {
             [&fixture.identity(&worktree)],
         );
 
-        assert_eq!(check.verdicts[0].as_ref().unwrap(), &landed(None));
+        assert_eq!(check.verdicts[0].as_ref().unwrap(), &merged(None));
         assert_eq!(rule.skipped_checks().count(), 0);
         drop(rule);
         assert!(github.calls.is_empty());

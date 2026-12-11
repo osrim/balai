@@ -32,8 +32,8 @@ For each repository, it does the following:
 3. Skips each worktree that isn't idle. A linked worktree must be idle for 3
    days, and the main checkout for 30 days.
 4. For a linked worktree that is unlocked and clean (`git status --porcelain`
-   prints nothing), runs the landed check:
-   - If the worktree has landed, runs `git worktree remove`.
+   prints nothing), runs the merge check:
+   - If the worktree is merged, runs `git worktree remove`.
    - If its pull request was closed without merging, keeps it and lists it for
      review.
 5. Removes every `node_modules` directory in each idle worktree that remains,
@@ -47,14 +47,14 @@ A worktree is idle for N days when both are true:
 - The worktree's git `HEAD`, `index`, and `logs/HEAD` didn't change within N
   days.
 
-### Landed check
+### Merge check
 
-1. If HEAD is an ancestor of `origin/HEAD`, the worktree has landed. The script
+1. If HEAD is an ancestor of `origin/HEAD`, the worktree is merged. The script
    falls back to `origin/main` when `origin/HEAD` isn't set.
 2. Otherwise, if HEAD is on a branch, the script lists the pull requests for
    that branch with `gh pr list --head <branch> --state all`, and keeps only
    those whose head commit is HEAD.
-   - If any of them is merged, the worktree has landed.
+   - If any of them is merged, the worktree is merged.
    - Otherwise, if any of them is closed, the worktree goes to review.
 3. In any other case, the script keeps the worktree.
 

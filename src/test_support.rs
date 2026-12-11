@@ -15,7 +15,7 @@ use crate::detached::NoAnswer;
 use crate::error;
 use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
-use crate::landed::{Lookup, PullRequests};
+use crate::merged::{Lookup, PullRequests};
 use crate::plan::Plan;
 use crate::progress::{self, End, Phase, Progress, Silent};
 use crate::prompt::{

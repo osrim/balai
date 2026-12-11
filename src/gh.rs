@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 
 use crate::detached::{self, NoAnswer};
-use crate::landed::{Lookup, PullRequests};
+use crate::merged::{Lookup, PullRequests};
 
 pub const HOST: &str = "github.com";
 const BRANCHES_PER_CALL: usize = 50;

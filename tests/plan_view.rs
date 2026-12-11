@@ -25,7 +25,7 @@ const ALTERNATE_SCREEN: &str = "\x1b[?1049h";
 /// A merged worktree, a worktree to review and a Codex temporary checkout: three questions.
 struct Plan {
     fixture: Fixture,
-    landed: PathBuf,
+    merged: PathBuf,
     review: PathBuf,
     path: PathBuf,
 }
@@ -34,14 +34,14 @@ impl Plan {
     fn new() -> Self {
         let fixture = Fixture::new();
         let (_, repo) = fixture.cloned_repo("app", "main");
-        let landed = fixture.idle_worktree(&repo, "landed");
+        let merged = fixture.idle_worktree(&repo, "merged");
         let review = fixture.worktree(&repo, "work");
         commit(&review, "work.txt");
         age_worktree(&review);
         let path = fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
         Self {
             fixture,
-            landed,
+            merged,
             review,
             path,
         }
@@ -172,7 +172,7 @@ fn the_first_question_shows_the_plan_with_the_asked_section_marked() {
     let plan = Plan::new();
     let session = plan.open(&[]);
 
-    assert_snapshot("plan-view-01-landed.txt", &frame(&session));
+    assert_snapshot("plan-view-01-merged.txt", &frame(&session));
     let ended = ending_with(session, "q");
     assert_eq!(ended.status.code(), Some(0));
 }
@@ -220,7 +220,7 @@ fn ascii_glyphs_draw_the_same_frame() {
     let plan = Plan::new();
     let session = plan.open(&[ASCII]);
 
-    assert_snapshot("plan-view-01-landed.ascii.txt", &frame(&session));
+    assert_snapshot("plan-view-01-merged.ascii.txt", &frame(&session));
     ending_with(session, "q");
 }
 
@@ -246,7 +246,7 @@ fn answering_folds_each_section_and_shows_each_review_on_its_card() {
 
     assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
     assert_snapshot("plan-view-05-summary.txt", &scrollback(&ended));
-    assert!(!plan.landed.exists());
+    assert!(!plan.merged.exists());
     assert!(plan.review.exists());
     assert!(plan.path.exists());
 }
@@ -264,7 +264,7 @@ fn q_leaves_the_view_removes_nothing_and_exits_0() {
     assert_eq!(scrollback(&ended), "\nNothing removed.\n");
     assert!(!ended.screen.alternate);
     assert!(ended.screen.cursor_visible);
-    assert!(plan.landed.exists());
+    assert!(plan.merged.exists());
     assert!(!plan.fixture.run_record().exists());
 }
 
@@ -279,7 +279,7 @@ fn ctrl_c_leaves_the_view_removes_nothing_and_exits_130() {
 
     assert_eq!(ended.status.code(), Some(130));
     assert_eq!(scrollback(&ended), "\nNothing removed.\nStopped.\n");
-    assert!(plan.landed.exists());
+    assert!(plan.merged.exists());
     assert!(!plan.fixture.run_record().exists());
 }
 
@@ -299,7 +299,7 @@ fn esc_keeps_and_letters_only_move_the_choice() {
     assert!(moved.contains("➤ d  Delete the worktree..."), "{moved}");
     assert!(moved.contains("Worktree 1 of 1"), "{moved}");
     assert_eq!(ended.status.code(), Some(0));
-    assert!(plan.landed.exists());
+    assert!(plan.merged.exists());
     assert!(plan.review.exists());
     assert!(plan.path.exists());
 }
@@ -372,7 +372,7 @@ fn too_short_for_the_view_the_too_small_line_shows_and_growing_brings_the_view_b
     assert_eq!(frame(&session), before);
     let ended = ending_with(session, "q");
     assert_eq!(ended.status.code(), Some(0));
-    assert!(plan.landed.exists());
+    assert!(plan.merged.exists());
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn at_40_columns_the_view_wraps_the_plan_header_and_hint_to_the_width() {
     session.set_columns(40);
     session.wait_for_frame(QUIT_HINT);
 
-    assert_snapshot("plan-view-01-landed-40-columns.txt", &frame(&session));
+    assert_snapshot("plan-view-01-merged-40-columns.txt", &frame(&session));
     ending_with(session, "q");
 }
 
@@ -463,7 +463,7 @@ fn on_the_too_small_line_q_and_ctrl_c_keep_their_plan_view_meaning() {
         assert_eq!(ended.status.code(), Some(code), "{quit:?}");
         assert_eq!(scrollback(&ended), said, "{quit:?}");
         assert!(!ended.screen.alternate, "{quit:?}");
-        assert!(plan.landed.exists(), "{quit:?}");
+        assert!(plan.merged.exists(), "{quit:?}");
         assert!(!plan.fixture.run_record().exists(), "{quit:?}");
     }
 }
@@ -494,7 +494,7 @@ fn sigterm_and_sighup_leave_the_alternate_screen_and_restore_the_terminal() {
                 .local_modes
                 .contains(LocalModes::ICANON | LocalModes::ISIG)
         );
-        assert!(plan.landed.exists(), "{signal:?}");
+        assert!(plan.merged.exists(), "{signal:?}");
         assert!(!plan.fixture.run_record().exists(), "{signal:?}");
     }
 }
@@ -615,7 +615,7 @@ fn a_section_too_long_to_fit_starts_the_body_with_the_folded_lines_out_of_sight(
     ending_with(session, "q");
 }
 
-/// Answers No to the landed question and Esc to the review, and returns the frame balai drew for
+/// Answers No to the merged question and Esc to the review, and returns the frame balai drew for
 /// the codex-tmp question, as written.
 fn drawn_after_answers(env: &[(&str, &str)]) -> String {
     let plan = Plan::new();
@@ -696,7 +696,7 @@ fn failing_plan() -> Plan {
     let (fixture, path) = failing();
     Plan {
         fixture,
-        landed: PathBuf::new(),
+        merged: PathBuf::new(),
         review: PathBuf::new(),
         path,
     }
@@ -759,7 +759,7 @@ fn the_summary_lists_the_plans_failed_steps_before_the_removals() {
     mode(&logs, 0o555);
     let plan = Plan {
         fixture,
-        landed: PathBuf::new(),
+        merged: PathBuf::new(),
         review: PathBuf::new(),
         path,
     };
@@ -814,7 +814,7 @@ fn removal_leaves_a_finished_row_and_a_failed_row_after_the_plan_view() {
     ] {
         let fixture = Fixture::new();
         let (_, repo) = fixture.cloned_repo("app", "main");
-        let landed = fixture.idle_worktree(&repo, "landed");
+        let merged = fixture.idle_worktree(&repo, "merged");
         let path = fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
         let tmp = path
             .parent()
@@ -827,7 +827,7 @@ fn removal_leaves_a_finished_row_and_a_failed_row_after_the_plan_view() {
         mode(0o555);
         let plan = Plan {
             fixture,
-            landed,
+            merged,
             review: PathBuf::new(),
             path,
         };
@@ -840,7 +840,7 @@ fn removal_leaves_a_finished_row_and_a_failed_row_after_the_plan_view() {
         mode(0o755);
 
         assert_eq!(ended.status.code(), Some(1), "{:?}", ended.output);
-        assert!(!plan.landed.exists());
+        assert!(!plan.merged.exists());
         assert_snapshot(snapshot, &removal_rows(&ended));
         assert!(
             !ended
@@ -862,7 +862,7 @@ fn a_plan_with_nothing_to_ask_prints_as_plain_text_and_exits_0() {
     let pty = Pty::open();
     let plan = Plan {
         fixture,
-        landed: PathBuf::new(),
+        merged: PathBuf::new(),
         review: PathBuf::new(),
         path: PathBuf::new(),
     };
@@ -892,7 +892,7 @@ fn keys_typed_before_the_view_opens_answer_nothing() {
     assert!(asked.contains("➤ n  No"), "{asked}");
     assert!(asked.contains("question 1 of 3"), "{asked}");
     assert_eq!(ended.status.code(), Some(0));
-    assert!(plan.landed.exists());
+    assert!(plan.merged.exists());
 }
 
 #[test]
@@ -915,7 +915,7 @@ fn backspace_at_the_first_question_keeps_the_choice_and_the_section() {
 fn only(fixture: Fixture) -> Plan {
     Plan {
         fixture,
-        landed: PathBuf::new(),
+        merged: PathBuf::new(),
         review: PathBuf::new(),
         path: PathBuf::new(),
     }

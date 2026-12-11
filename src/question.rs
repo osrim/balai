@@ -484,7 +484,7 @@ mod tests {
     const REVIEW: &str = "What should happen to this worktree?";
     const LIST_KEYS: &str =
         "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop";
-    const LANDED: &str = "Remove 1 merged worktree (12.3 kB) and delete 1 branch?";
+    const MERGED: &str = "Remove 1 merged worktree (12.3 kB) and delete 1 branch?";
     const EVERY_CHOICE: [Choice; 6] = [
         Choice::Keep,
         Choice::KeepWithNext(2),
@@ -599,14 +599,14 @@ mod tests {
         let typed = after(YesNo::default(), &[Key::Char('n')]);
 
         assert_eq!(
-            typed.lines(LANDED, 48, Decision::PLAIN),
+            typed.lines(MERGED, 48, Decision::PLAIN),
             [
                 "? Remove 1 merged worktree (12.3 kB) and delete",
                 "  1 branch? (y/N) n"
             ]
         );
         assert_eq!(
-            YesNo::default().lines(LANDED, 54, Decision::PLAIN),
+            YesNo::default().lines(MERGED, 54, Decision::PLAIN),
             [
                 "? Remove 1 merged worktree (12.3 kB) and delete 1",
                 "  branch? (y/N) "
@@ -803,7 +803,7 @@ mod tests {
     #[test]
     fn an_answer_is_cyan_and_moves_whole_to_the_next_line() {
         assert_eq!(
-            answered(LANDED, "yes", 48, STYLED),
+            answered(MERGED, "yes", 48, STYLED),
             [
                 format!(
                     "{asked}?{asked:#} Remove 1 merged worktree (12.3 kB) and delete",

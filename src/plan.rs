@@ -11,7 +11,7 @@ use crate::display::{self, count, join_and, plural};
 use crate::gh::{self, PullRequest, State, Unavailable};
 use crate::git;
 use crate::identity::Identity;
-use crate::landed::{self, PullRequestSkip, UncheckedOrigin};
+use crate::merged::{self, PullRequestSkip, UncheckedOrigin};
 use crate::scope::Scope;
 use crate::screen::Render;
 use crate::size::Size;
@@ -218,18 +218,18 @@ const NOT_MERGED: &str = "not in the default branch";
 const OUTSIDE_SCAN_FOLDERS: &str = "outside every scan folder";
 
 impl Review {
-    pub fn is_landed(&self) -> bool {
+    pub fn is_merged(&self) -> bool {
         self.reasons == [CHANGES]
     }
 
     /// The reasons as the plan and the review card word them.
     pub fn reason(&self) -> String {
-        let landed = self.is_landed();
+        let merged = self.is_merged();
         let worded: Vec<String> = self
             .reasons
             .iter()
             .map(|&reason| match reason {
-                CHANGES if landed => "merged, uncommitted changes".to_owned(),
+                CHANGES if merged => "merged, uncommitted changes".to_owned(),
                 CHANGES => "uncommitted changes".to_owned(),
                 NOT_MERGED => "not merged".to_owned(),
                 OUTSIDE_SCAN_FOLDERS => "outside your folders".to_owned(),
@@ -275,7 +275,7 @@ impl Review {
         {
             parts.push(format!("#{number}"));
         }
-        if self.is_landed() {
+        if self.is_merged() {
             parts.push("merged".to_owned());
         }
         if let Some(pull_request) = &self.pull_request
@@ -317,7 +317,7 @@ impl Review {
 enum Concern {
     Changes,
     Submodules,
-    NotLanded,
+    NotMerged,
     FetchFailed,
     PullRequestOpen,
     NoCommits,
@@ -330,7 +330,7 @@ impl Concern {
         Some(match reason {
             CHANGES => Self::Changes,
             "has submodules" => Self::Submodules,
-            NOT_MERGED => Self::NotLanded,
+            NOT_MERGED => Self::NotMerged,
             "fetch failed" => Self::FetchFailed,
             "pull request open" => Self::PullRequestOpen,
             "no commits" => Self::NoCommits,
@@ -344,7 +344,7 @@ impl Concern {
         match self {
             Self::Changes => "uncommitted",
             Self::Submodules => "submodules",
-            Self::NotLanded => "not merged",
+            Self::NotMerged => "not merged",
             Self::FetchFailed => "fetch failed",
             Self::PullRequestOpen => "PR open",
             Self::NoCommits => "no commits",
@@ -360,7 +360,7 @@ impl Concern {
     fn tag(self) -> Tag {
         let (mark, role) = match self {
             Self::Changes | Self::Submodules => (style::CHANGES_MARK, style::WARN),
-            Self::NotLanded => (style::EMPTY_MARK, Style::new()),
+            Self::NotMerged => (style::EMPTY_MARK, Style::new()),
             Self::FetchFailed => (style::FAIL_MARK, style::FAIL),
             Self::PullRequestOpen => (style::OPEN_MARK, style::OPEN),
             Self::NoCommits | Self::OutsideScanFolders => (style::EMPTY_MARK, style::MUTED),
@@ -457,12 +457,12 @@ impl Plan {
         repositories
     }
 
-    /// Why removing this landed worktree keeps its branch, or `None` when it deletes it.
+    /// Why removing this merged worktree keeps its branch, or `None` when it deletes it.
     pub fn kept_branch(&self, candidate: &Candidate) -> Option<&'static str> {
         let identity = &candidate.identity;
         let branch = identity.lossy_branch()?;
         let default_branch = self.default_branches.get(&identity.repo);
-        if landed::is_default_branch(&branch, default_branch.map(String::as_str)) {
+        if merged::is_default_branch(&branch, default_branch.map(String::as_str)) {
             return Some("default branch");
         }
         self.reviews
@@ -473,8 +473,8 @@ impl Plan {
             .then_some("checked out elsewhere")
     }
 
-    /// The branches in `repo` that removing the landed worktrees deletes.
-    pub fn landed_branches_in(&self, repo: &Path) -> Vec<&[u8]> {
+    /// The branches in `repo` that removing the merged worktrees deletes.
+    pub fn merged_branches_in(&self, repo: &Path) -> Vec<&[u8]> {
         self.to_remove
             .iter()
             .filter(|candidate| {
@@ -498,7 +498,7 @@ impl Plan {
         branches.len()
     }
 
-    /// The Remove heading; the landed question is this heading and a question mark.
+    /// The Remove heading; the merged question is this heading and a question mark.
     pub fn remove_heading(&self) -> Option<String> {
         let mut clauses = Vec::new();
         if !self.to_remove.is_empty() {
@@ -1103,7 +1103,7 @@ impl Listing<'_> {
         Ok(())
     }
 
-    /// The landed worktrees and stale records; the short plan sums them up.
+    /// The merged worktrees and stale records; the short plan sums them up.
     fn write_remove(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let plan = self.plan;
         let stale = plan.repositories_with_stale_records();
@@ -1435,7 +1435,7 @@ mod tests {
         }
     }
 
-    fn landed(repo: &str, branch: &str, path: &str, bytes: u64) -> Candidate {
+    fn merged(repo: &str, branch: &str, path: &str, bytes: u64) -> Candidate {
         Candidate {
             identity: identity(repo, Some(branch), path),
             size: size(bytes),
@@ -1467,27 +1467,27 @@ mod tests {
         }
     }
 
-    fn landed_rows() -> Vec<Candidate> {
+    fn merged_rows() -> Vec<Candidate> {
         vec![
-            landed(
+            merged(
                 "balai",
                 "feat/deliver-mvp-milestone-issues",
                 "/Users/dev/worktrees/balai/t3-9d360a56-fe4ff326ff0aa0e8",
                 2_200_000,
             ),
-            landed(
+            merged(
                 "infra",
                 "feat/alerts-v2",
                 "/Users/dev/worktrees/infra/t3-5a6b7c8d-1e2f3a4b5c6d7e8f",
                 401_400,
             ),
-            landed(
+            merged(
                 "infra",
                 "chore/bump-terraform-1.9",
                 "/Users/dev/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01",
                 319_500,
             ),
-            landed(
+            merged(
                 "webapp",
                 "fix/login-redirect",
                 "/Users/dev/.cursor/worktrees/webapp/k3f9x",
@@ -1499,7 +1499,7 @@ mod tests {
     /// The UX-4 rich fixture of SPEC section 10: three repositories, ten worktrees.
     fn rich() -> Plan {
         let mut plan = Plan {
-            to_remove: landed_rows(),
+            to_remove: merged_rows(),
             reviews: vec![
                 review(
                     "balai",
@@ -1559,7 +1559,7 @@ mod tests {
     /// Screen 25: a failed fetch, a wrapped reason, and the Failed section.
     fn failed_fetch() -> Plan {
         Plan {
-            to_remove: vec![landed(
+            to_remove: vec![merged(
                 "webapp",
                 "fix/login-redirect",
                 "/Users/dev/.cursor/worktrees/webapp/k3f9x",
@@ -1675,7 +1675,7 @@ correct access rights\nand the repository exists."
     #[test]
     fn escapes_control_characters_in_repository_and_branch_names() {
         let plan = Plan {
-            to_remove: vec![landed(
+            to_remove: vec![merged(
                 "ap\np",
                 "fix\tsize",
                 "/Users/dev/worktrees/app/one",
@@ -1720,7 +1720,7 @@ correct access rights\nand the repository exists."
             "Remove 4 merged worktrees (44.9 MB) and delete their branches"
         );
         assert_screen(
-            "plan-11-landed-question.txt",
+            "plan-11-merged-question.txt",
             &plan,
             &format!("{}\n? {heading}? (y/N) \n", items(&plan, Decision::PLAIN)),
         );
@@ -1924,7 +1924,7 @@ hint: rename the branch with git branch -m, then run balai again\n"
             )
         };
         Plan {
-            to_remove: vec![landed(
+            to_remove: vec![merged(
                 "alpha",
                 "fix/typo",
                 "/Users/dev/worktrees/alpha/typo",
@@ -2356,7 +2356,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
     #[test]
     fn a_repository_that_only_failed_still_tells_apart_two_with_one_folder_name() {
         let mut plan = Plan {
-            to_remove: vec![landed("app", "one", "/Users/dev/worktrees/one", 840)],
+            to_remove: vec![merged("app", "one", "/Users/dev/worktrees/one", 840)],
             ..Plan::default()
         };
         plan.failures.push(Failure {
@@ -2425,8 +2425,8 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let long = "feature/a-branch-name-that-is-longer-than-forty";
         let plan = Plan {
             to_remove: vec![
-                landed("app", long, "/Users/dev/worktrees/app/long", 2_200_000),
-                landed("app", "short", "/Users/dev/worktrees/app/short", 401_400),
+                merged("app", long, "/Users/dev/worktrees/app/long", 2_200_000),
+                merged("app", "short", "/Users/dev/worktrees/app/short", 401_400),
             ],
             ..Plan::default()
         };
@@ -2444,7 +2444,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
     }
 
     #[test]
-    fn a_review_detail_names_the_merged_pull_request_a_worktree_landed_by() {
+    fn a_review_detail_names_the_merged_pull_request_a_worktree_is_merged_by() {
         let dirty = review(
             "app",
             Some("b"),
@@ -2547,8 +2547,8 @@ x /Volumes/work: Permission denied (os error 13)\n"
     fn a_remove_row_on_the_default_branch_keeps_it_and_the_heading_leaves_it_out() {
         let mut plan = Plan {
             to_remove: vec![
-                landed("app", "trunk", "/Users/dev/worktrees/app/trunk", 2_200_000),
-                landed(
+                merged("app", "trunk", "/Users/dev/worktrees/app/trunk", 2_200_000),
+                merged(
                     "app",
                     "feature",
                     "/Users/dev/worktrees/app/feature",
@@ -2580,7 +2580,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
     #[test]
     fn a_remove_row_whose_branch_a_review_has_checked_out_keeps_it() {
         let plan = Plan {
-            to_remove: vec![landed("app", "shared", "/Users/dev/worktrees/app/one", 840)],
+            to_remove: vec![merged("app", "shared", "/Users/dev/worktrees/app/one", 840)],
             reviews: vec![review(
                 "app",
                 Some("shared"),
@@ -2608,8 +2608,8 @@ x /Volumes/work: Permission denied (os error 13)\n"
     fn two_remove_rows_on_one_branch_delete_it_once() {
         let plan = Plan {
             to_remove: vec![
-                landed("app", "shared", "/Users/dev/worktrees/app/one", 840),
-                landed("app", "shared", "/Users/dev/worktrees/app/two", 840),
+                merged("app", "shared", "/Users/dev/worktrees/app/one", 840),
+                merged("app", "shared", "/Users/dev/worktrees/app/two", 840),
             ],
             ..Plan::default()
         };
@@ -2630,7 +2630,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
     #[test]
     fn stale_records_join_the_heading_by_repository_count_and_list_under_remove() {
         let mut plan = Plan {
-            to_remove: landed_rows(),
+            to_remove: merged_rows(),
             records_to_prune: vec![
                 stale("balai", "t3-0a1b2c3d-gone"),
                 stale("infra", "t3-4d5e6f70-gone"),
@@ -2689,7 +2689,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
     }
 
     #[test]
-    fn names_a_review_by_its_landing_its_changes_and_its_pull_request_number() {
+    fn names_a_review_by_whether_it_is_merged_its_changes_and_its_pull_request_number() {
         let worded = |reasons: &[&'static str], pull_request| {
             review("app", Some("b"), "/w", 1, reasons, pull_request).reason()
         };
@@ -2861,10 +2861,10 @@ all used in the last 1 day.\n"
 
     #[test]
     fn names_two_repositories_with_one_folder_name_by_their_paths() {
-        let mut work = landed("app", "two", "/Users/dev/worktrees/two", 840);
+        let mut work = merged("app", "two", "/Users/dev/worktrees/two", 840);
         work.identity.repo = PathBuf::from("/Users/dev/work/app");
         let plan = Plan {
-            to_remove: vec![landed("app", "one", "/Users/dev/worktrees/one", 840), work],
+            to_remove: vec![merged("app", "one", "/Users/dev/worktrees/one", 840), work],
             ..Plan::default()
         };
 
@@ -2878,7 +2878,7 @@ all used in the last 1 day.\n"
     fn the_scope_line_wraps_and_tells_apart_two_selected_repositories_with_one_name() {
         let shared = PathBuf::from("/Users/dev/work/app");
         let plan = Plan {
-            to_remove: vec![landed("app", "done", "/Users/dev/worktrees/app/one", 1_000)],
+            to_remove: vec![merged("app", "done", "/Users/dev/worktrees/app/one", 1_000)],
             scope: Some(Scope {
                 selected: vec![
                     PathBuf::from("/Users/dev/projects/app"),
