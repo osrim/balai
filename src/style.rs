@@ -74,3 +74,7 @@ pub const RULE: Glyph = Glyph {
     unicode: "─",
     ascii: "-",
 };
+pub const MOVE_KEYS: Glyph = Glyph {
+    unicode: "↑↓",
+    ascii: "up/down",
+};
