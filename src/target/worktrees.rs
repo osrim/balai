@@ -172,7 +172,7 @@ pub fn ask(
     summary: &mut Summary,
 ) -> Result<Answers> {
     let remove_landed = removal::ask(plan, prompt, summary)?;
-    let reviews = review::ask_each(plan, home, prompt, launch, summary)?;
+    let reviews = review::ask_each(plan, remove_landed, home, prompt, launch, summary)?;
     Ok(Answers {
         remove_landed,
         reviews,

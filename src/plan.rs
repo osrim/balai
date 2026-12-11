@@ -472,6 +472,17 @@ impl Plan {
             .then_some("checked out elsewhere")
     }
 
+    /// The branches in `repo` that removing the landed worktrees deletes.
+    pub fn landed_branches_in(&self, repo: &Path) -> Vec<&[u8]> {
+        self.to_remove
+            .iter()
+            .filter(|candidate| {
+                candidate.identity.repo == repo && self.kept_branch(candidate).is_none()
+            })
+            .filter_map(|candidate| candidate.identity.branch_bytes())
+            .collect()
+    }
+
     fn branches_to_delete(&self) -> usize {
         let mut branches: Vec<(&Path, &[u8])> = Vec::new();
         for candidate in &self.to_remove {

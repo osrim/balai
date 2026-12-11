@@ -50,8 +50,10 @@ enum Answer {
 }
 
 /// Asks about each review in plan order, removing nothing; opens what the person asks to see.
+/// A yes to `remove_landed` counts commits as if the landed branches were already deleted.
 pub fn ask_each(
     plan: &Plan,
+    remove_landed: bool,
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
@@ -62,13 +64,18 @@ pub fn ask_each(
     let mut answers = Answers::default();
     for (index, review) in plan.reviews.iter().enumerate() {
         summary.asked = true;
+        let departing = if remove_landed {
+            plan.landed_branches_in(&review.candidate.identity.repo)
+        } else {
+            Vec::new()
+        };
         let heading = Heading {
             number: index + 1,
             total,
             repository: display::repository(&review.candidate.identity.repo, &repositories, home),
             branch: display::branch(review.candidate.identity.lossy_branch().as_deref()).to_owned(),
         };
-        let card = match card(review, heading, home, prompt.width()) {
+        let card = match card(review, heading, &departing, home, prompt.width()) {
             Ok(card) => card,
             Err(error) => {
                 summary.unreviewed -= 1;
@@ -81,7 +88,11 @@ pub fn ask_each(
         };
         prompt.show(&card);
         let choices = choices(review, &card, total - index - 1, plan.gh_answer);
-        match ask(review, &card, &choices, home, prompt, launch, summary)? {
+        let asking = Asking {
+            review,
+            departing: &departing,
+        };
+        match ask(&asking, &card, &choices, home, prompt, launch, summary)? {
             Answer::Keep => answers.kept += 1,
             Answer::KeepRest => {
                 answers.kept += 1;
@@ -130,9 +141,15 @@ pub fn apply(
     }
 }
 
+/// A review being asked about, with the branches the approved landed removals delete.
+struct Asking<'a> {
+    review: &'a Review,
+    departing: &'a [&'a [u8]],
+}
+
 /// Asks about one review until it is answered.
 fn ask(
-    review: &Review,
+    asking: &Asking,
     card: &Card,
     choices: &[Choice],
     home: &Path,
@@ -140,12 +157,13 @@ fn ask(
     launch: &mut dyn Launch,
     summary: &mut Summary,
 ) -> Result<Answer> {
+    let review = asking.review;
     loop {
         match prompt.choose(QUESTION, choices)? {
             Choice::Keep => return Ok(Answer::Keep),
             Choice::KeepWithNext(_) => return Ok(Answer::KeepRest),
             Choice::Delete => {
-                if let Some(answer) = delete(review, card, prompt, summary)? {
+                if let Some(answer) = delete(asking, card, prompt, summary)? {
                     return Ok(answer);
                 }
             }
@@ -238,13 +256,13 @@ fn open(target: &OsStr) -> Command {
 /// Shows what deleting discards and asks to confirm; `None` when the answer is no, which goes
 /// back to the choices.
 fn delete(
-    review: &Review,
+    asking: &Asking,
     card: &Card,
     prompt: &mut dyn Prompt,
     summary: &mut Summary,
 ) -> Result<Option<Answer>> {
-    let identity = &review.candidate.identity;
-    let losses = match Losses::read(identity) {
+    let identity = &asking.review.candidate.identity;
+    let losses = match Losses::read(identity, asking.departing) {
         Ok(losses) => losses,
         Err(error) => {
             prompt.report(&DeleteEnded {
@@ -339,8 +357,15 @@ impl Card {
     }
 }
 
-/// Reads history at the planned tip, or shows only the plan's facts when the checkout changed.
-fn card(review: &Review, heading: Heading, home: &Path, width: usize) -> Result<Card> {
+/// Reads history at the planned tip, or shows only the plan's facts when the checkout changed;
+/// counts commits as if the `departing` branches were already deleted.
+fn card(
+    review: &Review,
+    heading: Heading,
+    departing: &[&[u8]],
+    home: &Path,
+    width: usize,
+) -> Result<Card> {
     let identity = &review.candidate.identity;
     let worktree = &identity.path;
     let mut card = Card {
@@ -368,7 +393,12 @@ fn card(review: &Review, heading: Heading, home: &Path, width: usize) -> Result<
                 card.ahead = Some((short_name(default_branch).to_owned(), ahead));
             }
         }
-        card.only_here = worktree_removal::only_here(worktree, tip, identity.branch_bytes())?;
+        let excluded: Vec<&[u8]> = identity
+            .branch_bytes()
+            .into_iter()
+            .chain(departing.iter().copied())
+            .collect();
+        card.only_here = worktree_removal::only_here(worktree, tip, &excluded)?;
     }
     Ok(card)
 }
@@ -641,7 +671,7 @@ mod tests {
     use crate::screen::Styled;
     use crate::target::worktrees;
     use crate::test_support::{
-        DEADLINE, Fixture, Launched, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN,
+        DEADLINE, Fixture, GitHub, Launched, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN,
         assert_snapshot, commit, git, init_submodules, report, strip, text,
         worktree_on_non_utf8_branch,
     };
@@ -2015,6 +2045,36 @@ uncommitted file. The branch is kept.\n"
 
         assert_eq!(summary.removed, 1, "{summary}");
         assert!(!worktree.exists(), "{summary}");
+    }
+
+    #[test]
+    fn deletes_a_detached_review_whose_commit_only_an_approved_landed_branch_holds() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let landed = fixture.worktree("feature");
+        commit(&landed, "work.txt", "work");
+        let tip = git(&landed, &["rev-parse", "HEAD"]).trim().to_owned();
+        let detached = fixture.home.join("worktrees/detached");
+        git(
+            &fixture.repo,
+            &["worktree", "add", "-q", "--detach", &text(&detached), &tip],
+        );
+        let plan = fixture.plan_with(&mut GitHub::default().with("feature", State::Merged, &tip));
+        assert_eq!((plan.to_remove.len(), plan.reviews.len()), (1, 1), "{plan}");
+        let mut script = Script::new([Reply::Yes, Reply::Pick(Choice::Delete), Reply::Yes]);
+
+        let (summary, _) = run_script(&fixture, &plan, &mut script);
+
+        let shown = &script.shown;
+        assert!(
+            shown.contains("  ! Warning: 1 commit is in no branch\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  and its 1 commit that is in no branch.\n"),
+            "{shown}"
+        );
+        assert!(!landed.exists() && !detached.exists(), "{summary}");
     }
 
     #[test]
