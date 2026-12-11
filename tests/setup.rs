@@ -1013,6 +1013,28 @@ fn a_tool_config_setup_cant_read_shows_dimmed_below_the_scan_folder_rows() {
 }
 
 #[test]
+fn a_tool_cli_that_runs_past_2_seconds_falls_back_to_the_tools_config() {
+    let fixture = first_run();
+    let home = fixture.root.join("home");
+    init_repo(&home.join("src/github.com/acme/app"));
+    fs::write(home.join(".gitconfig"), "[ghq]\n\troot = ~/src\n").expect("git config");
+    fixture.write_script("ghq", "/bin/sleep 3\necho /elsewhere\n");
+    let pty = Pty::with_size(120, 24);
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    assert!(
+        ended.output.contains("[ ] ~/src  add  ghq  1 repo"),
+        "{:?}",
+        ended.output
+    );
+}
+
+#[test]
 fn a_tool_config_setup_cant_read_shows_dimmed_above_the_folder_field_with_no_rows() {
     let fixture = first_run();
     let home = fixture.root.join("home");

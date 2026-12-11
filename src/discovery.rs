@@ -1,9 +1,11 @@
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::ScanFolder;
@@ -25,22 +27,39 @@ enum Finds {
     /// The worktrees folder, previous worktrees folders and "add project" base folder in T3
     /// Code's settings.
     T3Code,
+    /// The worktrees folders in Orca's profile state, then its default projects folder.
+    Orca,
+    /// Every root `ghq` clones into.
+    Ghq,
+    /// RepoBar's local projects folder, from its CLI or its user defaults.
+    RepoBar,
+    /// `gwq`'s worktrees folder, from its CLI or its config.
+    Gwq,
+    /// The worktrees folder in the config in Codex's home.
+    Codex,
+    /// The worktrees folder in Herdr's config.
+    Herdr,
     /// `git.defaultCloneDirectory` in the VS Code settings file at this path from `~/`.
     CloneDirectory(&'static str),
 }
 
 /// The tools balai suggests the folders of, in asking order.
-const KNOWN_TOOLS: [KnownTool; 9] = [
+const KNOWN_TOOLS: [KnownTool; 14] = [
     KnownTool {
         name: "T3 Code",
         finds: Finds::T3Code,
     },
     KnownTool {
         name: "Orca",
-        finds: Finds::Defaults {
-            folders: &["orca/projects"],
-            depth: 1,
-        },
+        finds: Finds::Orca,
+    },
+    KnownTool {
+        name: "ghq",
+        finds: Finds::Ghq,
+    },
+    KnownTool {
+        name: "gwq",
+        finds: Finds::Gwq,
     },
     KnownTool {
         name: "VS Code",
@@ -58,6 +77,10 @@ const KNOWN_TOOLS: [KnownTool; 9] = [
         },
     },
     KnownTool {
+        name: "Codex",
+        finds: Finds::Codex,
+    },
+    KnownTool {
         name: "Claude Squad",
         finds: Finds::Defaults {
             folders: &[".claude-squad/worktrees"],
@@ -70,6 +93,14 @@ const KNOWN_TOOLS: [KnownTool; 9] = [
             folders: &[".windsurf/worktrees"],
             depth: 2,
         },
+    },
+    KnownTool {
+        name: "Herdr",
+        finds: Finds::Herdr,
+    },
+    KnownTool {
+        name: "RepoBar",
+        finds: Finds::RepoBar,
     },
     KnownTool {
         name: "GitHub Desktop",
@@ -103,21 +134,42 @@ const KNOWN_TOOLS: [KnownTool; 9] = [
 
 const WORKTREES_DEPTH: u32 = 2;
 
-/// The environment variables that move a known tool's folders, passed as a value so tests never
-/// change the process environment.
+const REPOBAR_DEFAULTS: &str = "Library/Preferences/com.steipete.repobar.plist";
+const REPOBAR_SETTINGS_KEY: &str = "com.steipete.repobar.settings";
+
+const ORCA_PROFILE_STATE: &str =
+    "Library/Application Support/orca/profiles/local-default/profile-state.db";
+
+/// How long balai waits for a known tool's CLI before it reads the tool's config.
+const CLI_TIME: Duration = Duration::from_secs(2);
+
+/// The `PATH` the tools' CLIs run with, and the environment variables that move a known tool's
+/// folders, passed as a value so tests never change the process environment.
 #[derive(Default)]
 pub struct Environment {
+    pub path: Option<OsString>,
     pub t3code_home: Option<PathBuf>,
+    pub ghq_root: Option<OsString>,
+    pub codex_home: Option<PathBuf>,
+    pub herdr_config_path: Option<PathBuf>,
 }
 
 impl Environment {
     pub fn from_process() -> Self {
         Self {
-            t3code_home: env::var_os("T3CODE_HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute()),
+            path: env::var_os("PATH"),
+            t3code_home: absolute_path("T3CODE_HOME"),
+            ghq_root: env::var_os("GHQ_ROOT").filter(|roots| !roots.is_empty()),
+            codex_home: absolute_path("CODEX_HOME"),
+            herdr_config_path: absolute_path("HERDR_CONFIG_PATH"),
         }
     }
+}
+
+fn absolute_path(variable: &str) -> Option<PathBuf> {
+    env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 /// A known tool's config balai couldn't read, so it used the tool's default.
@@ -203,6 +255,7 @@ impl Change {
 pub fn read(home: &Path, environment: &Environment) -> Sources {
     let mut reader = Reader {
         home,
+        environment,
         resolved_home: fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()),
         sources: Sources {
             folders: Vec::new(),
@@ -218,7 +271,33 @@ pub fn read(home: &Path, environment: &Environment) -> Sources {
                     reader.add(tool.name, &home.join(folder), depth);
                 }
             }
-            Finds::T3Code => reader.read_t3_code(tool.name, environment),
+            Finds::T3Code => reader.read_t3_code(tool.name),
+            Finds::Orca => {
+                reader.read_orca(tool.name);
+                reader.add(tool.name, &home.join("orca/projects"), 1);
+            }
+            Finds::Ghq => reader.read_ghq(tool.name),
+            Finds::RepoBar => reader.read_repobar(tool.name),
+            Finds::Gwq => reader.read_gwq(tool.name),
+            Finds::Codex => {
+                let codex_home = environment
+                    .codex_home
+                    .clone()
+                    .unwrap_or_else(|| home.join(".codex"));
+                let config = codex_home.join("config.toml");
+                let default = codex_home.join("worktrees");
+                let key = ["desktop", "git-worktree-root"];
+                reader.read_toml(tool.name, &config, key, Some(default), WORKTREES_DEPTH);
+            }
+            Finds::Herdr => {
+                let config = environment
+                    .herdr_config_path
+                    .clone()
+                    .unwrap_or_else(|| home.join(".config/herdr/config.toml"));
+                let default = home.join(".herdr/worktrees");
+                let key = ["worktrees", "directory"];
+                reader.read_toml(tool.name, &config, key, Some(default), WORKTREES_DEPTH);
+            }
             Finds::CloneDirectory(settings) => {
                 reader.read_clone_directory(tool.name, &home.join(settings));
             }
@@ -253,6 +332,7 @@ pub fn read(home: &Path, environment: &Environment) -> Sources {
 /// Collects the known tools' folders and failed reads.
 struct Reader<'a> {
     home: &'a Path,
+    environment: &'a Environment,
     resolved_home: PathBuf,
     sources: Sources,
 }
@@ -283,8 +363,9 @@ impl Reader<'_> {
         display::folder(folder, self.home)
     }
 
-    fn read_t3_code(&mut self, tool: &'static str, environment: &Environment) {
-        let t3_home = environment
+    fn read_t3_code(&mut self, tool: &'static str) {
+        let t3_home = self
+            .environment
             .t3code_home
             .clone()
             .unwrap_or_else(|| self.home.join(".t3"));
@@ -293,9 +374,8 @@ impl Reader<'_> {
         let json = match Json::open(&settings) {
             Ok(json) => json,
             Err(problem) => {
-                self.fail(tool, &settings, &problem, Some(self.shown(&default)));
-                self.add(tool, &default, WORKTREES_DEPTH);
-                return;
+                let default = Some(default);
+                return self.fail_with_default(tool, &settings, &problem, default, WORKTREES_DEPTH);
             }
         };
         let json = json.as_ref();
@@ -310,27 +390,7 @@ impl Reader<'_> {
             self.add(tool, &folder, WORKTREES_DEPTH);
         }
         let key = "previousWorktreesDirectories";
-        match json.map_or(Ok(None), |json| json.strings(key)) {
-            Ok(values) => {
-                for value in values.unwrap_or_default() {
-                    match folder_value(&value, self.home, Placement::AbsoluteOrPerRepository) {
-                        Ok(Some(folder)) => self.add(tool, &folder, WORKTREES_DEPTH),
-                        Ok(None) => {}
-                        Err(NotAbsolute) => {
-                            let problem =
-                                format!("{key} holds {value}, which doesn't start with / or ~/");
-                            self.fail(tool, &settings, &problem, None);
-                        }
-                    }
-                }
-            }
-            Err(WrongType) => self.fail(
-                tool,
-                &settings,
-                &format!("{key} isn't a list of paths"),
-                None,
-            ),
-        }
+        self.read_previous(tool, &settings, json, key, WORKTREES_DEPTH);
         let Some(base) = self.read_folder(
             tool,
             &settings,
@@ -356,6 +416,325 @@ impl Reader<'_> {
             }
         };
         self.add(tool, &base, depth);
+    }
+
+    /// Names the previous worktrees folders in the list at `key` that still exist.
+    fn read_previous(
+        &mut self,
+        tool: &'static str,
+        file: &Path,
+        json: Option<&Json>,
+        key: &str,
+        depth: u32,
+    ) {
+        match json.map_or(Ok(None), |json| json.strings(key)) {
+            Ok(values) => {
+                let values = values.unwrap_or_default();
+                self.add_each(
+                    tool,
+                    file,
+                    key,
+                    &values,
+                    depth,
+                    Placement::AbsoluteOrPerRepository,
+                );
+            }
+            Err(WrongType) => {
+                self.fail(tool, file, &format!("{key} isn't a list of paths"), None);
+            }
+        }
+    }
+
+    fn read_orca(&mut self, tool: &'static str) {
+        let profile_state = self.home.join(ORCA_PROFILE_STATE);
+        let default = self.home.join("orca/workspaces");
+        let json = match self.orca_settings(&profile_state) {
+            Ok(json) => json,
+            Err(problem) => {
+                return self.fail_with_default(tool, &profile_state, problem, Some(default), 1);
+            }
+        };
+        let json = json.as_ref();
+        let Some(folder) = self.read_folder(
+            tool,
+            &profile_state,
+            json,
+            "workspaceDir",
+            Some(default),
+            Placement::AbsoluteOrPerRepository,
+        ) else {
+            return;
+        };
+        let depth = match json.map_or(Ok(None), |json| json.bool("nestWorkspaces")) {
+            Ok(Some(true)) => 2,
+            Ok(_) => 1,
+            Err(WrongType) => {
+                let default = format!("depth 1 for {}", self.shown(&folder));
+                let problem = "nestWorkspaces isn't true or false";
+                self.fail(tool, &profile_state, problem, Some(default));
+                1
+            }
+        };
+        self.add(tool, &folder, depth);
+        self.read_previous(tool, &profile_state, json, "workspaceDirHistory", depth);
+    }
+
+    /// Orca's settings document, none when Orca keeps no profile state, or what's wrong.
+    fn orca_settings(&self, profile_state: &Path) -> Result<Option<Json<'static>>, &'static str> {
+        match fs::metadata(profile_state) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("can't be read"),
+            Ok(_) => {}
+        }
+        // shortcut: a path that isn't UTF-8 is passed to SQLite lossily.
+        let uri = format!(
+            "file:{}?immutable=1",
+            profile_state
+                .to_string_lossy()
+                .replace('%', "%25")
+                .replace('?', "%3f")
+                .replace('#', "%23")
+        );
+        let query = "SELECT payload FROM profile_state_documents WHERE domain = 'settings'";
+        let settings = self
+            .run("sqlite3", &["-readonly", &uri, query])
+            .filter(|output| output.status.success())
+            .ok_or("isn't valid SQLite")?;
+        if settings.stdout.is_empty() {
+            return Ok(None);
+        }
+        Json::parse(String::from_utf8_lossy(&settings.stdout).into_owned())
+            .map(Some)
+            .ok_or("settings isn't valid JSON")
+    }
+
+    fn read_repobar(&mut self, tool: &'static str) {
+        let root = ["localProjects", "rootPath"];
+        let from_cli = self
+            .cli("repobar", &["settings", "show", "--json"])
+            .and_then(Json::parse)
+            .and_then(|json| json.string(&root).ok())
+            .and_then(|value| {
+                value
+                    .map_or(Ok(None), |value| {
+                        folder_value(&value, self.home, Placement::Absolute)
+                    })
+                    .ok()
+            });
+        if let Some(folder) = from_cli {
+            if let Some(folder) = folder {
+                self.add(tool, &folder, 1);
+            }
+            return;
+        }
+        let defaults = self.home.join(REPOBAR_DEFAULTS);
+        let json = match repobar_settings(&defaults) {
+            Ok(json) => json,
+            Err(problem) => return self.fail(tool, &defaults, problem, None),
+        };
+        let value = json.map_or(Ok(None), |json| {
+            json.string(&["settings", root[0], root[1]])
+        });
+        let key = "settings.localProjects.rootPath";
+        if let Some(folder) =
+            self.folder_from(tool, &defaults, key, value, None, Placement::Absolute)
+        {
+            self.add(tool, &folder, 1);
+        }
+    }
+
+    fn read_ghq(&mut self, tool: &'static str) {
+        const DEPTH: u32 = 3;
+        if let Some(roots) = self.cli("ghq", &["root", "--all"]) {
+            for root in roots.lines().filter(|root| root.starts_with('/')) {
+                self.add(tool, Path::new(root), DEPTH);
+            }
+            return;
+        }
+        if let Some(roots) = &self.environment.ghq_root {
+            for root in env::split_paths(roots).filter(|root| root.is_absolute()) {
+                self.add(tool, &root, DEPTH);
+            }
+            return;
+        }
+        let git_config = self.home.join(".gitconfig");
+        let default = self.home.join("ghq");
+        let roots = match self.run("git", &["config", "--path", "--get-all", "ghq.root"]) {
+            Some(output) if output.status.success() => {
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            }
+            Some(output) if output.status.code() == Some(1) => String::new(),
+            _ => {
+                let shown = self.shown(&default);
+                self.fail(tool, &git_config, "isn't valid git config", Some(shown));
+                String::new()
+            }
+        };
+        let roots: Vec<String> = roots.lines().map(str::to_owned).collect();
+        if roots.is_empty() {
+            self.add(tool, &default, DEPTH);
+        }
+        self.add_each(
+            tool,
+            &git_config,
+            "ghq.root",
+            &roots,
+            DEPTH,
+            Placement::Absolute,
+        );
+    }
+
+    /// What the tool's CLI `program` prints with `args`, or none when it's missing, fails, or
+    /// runs past [`CLI_TIME`].
+    fn cli(&self, program: &str, args: &[&str]) -> Option<String> {
+        self.run(program, args)
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// `program` run with `args` from the home folder, or none when it's missing or runs past
+    /// [`CLI_TIME`].
+    // shortcut: a program that prints more than a pipe holds before it exits runs into the deadline.
+    fn run(&self, program: &str, args: &[&str]) -> Option<std::process::Output> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(self.home)
+            .env("HOME", self.home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(path) = &self.environment.path {
+            command.env("PATH", path);
+        }
+        match &self.environment.ghq_root {
+            Some(roots) => command.env("GHQ_ROOT", roots),
+            None => command.env_remove("GHQ_ROOT"),
+        };
+        let mut child = command.spawn().ok()?;
+        let deadline = Instant::now() + CLI_TIME;
+        while child.try_wait().ok()?.is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().ok()
+    }
+
+    /// Names each folder in `values`, the setting `key` in `file`, with `depth`.
+    fn add_each(
+        &mut self,
+        tool: &'static str,
+        file: &Path,
+        key: &str,
+        values: &[String],
+        depth: u32,
+        placement: Placement,
+    ) {
+        for value in values {
+            match folder_value(value, self.home, placement) {
+                Ok(Some(folder)) => self.add(tool, &folder, depth),
+                Ok(None) => {}
+                Err(NotAbsolute) => {
+                    let problem = format!("{key} holds {value}, which doesn't start with / or ~/");
+                    self.fail(tool, file, &problem, None);
+                }
+            }
+        }
+    }
+
+    fn read_gwq(&mut self, tool: &'static str) {
+        const DEPTH: u32 = 4;
+        let from_cli = self
+            .cli("gwq", &["config", "get", "worktree.basedir"])
+            .and_then(|value| {
+                folder_value(
+                    value.trim_end(),
+                    self.home,
+                    Placement::AbsoluteOrPerRepository,
+                )
+                .ok()
+            });
+        match from_cli {
+            Some(folder) => {
+                if let Some(folder) = folder {
+                    self.add(tool, &folder, DEPTH);
+                }
+            }
+            None => {
+                let config = self.home.join(".config/gwq/config.toml");
+                let default = self.home.join("worktrees");
+                self.read_toml(tool, &config, ["worktree", "basedir"], Some(default), DEPTH);
+            }
+        }
+    }
+
+    /// Names the folder the string at `[table] key` in the TOML file `config` names, or
+    /// `default`.
+    fn read_toml(
+        &mut self,
+        tool: &'static str,
+        config: &Path,
+        [table, key]: [&str; 2],
+        default: Option<PathBuf>,
+        depth: u32,
+    ) {
+        let value = match fs::read_to_string(config) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(_) => return self.fail_with_default(tool, config, "can't be read", default, depth),
+            Ok(text) => match text.parse::<toml::Table>() {
+                Err(_) => {
+                    return self.fail_with_default(
+                        tool,
+                        config,
+                        "isn't valid TOML",
+                        default,
+                        depth,
+                    );
+                }
+                Ok(document) => match document.get(table) {
+                    None => Ok(None),
+                    Some(toml::Value::Table(table)) => match table.get(key) {
+                        None => Ok(None),
+                        Some(toml::Value::String(value)) => {
+                            Ok(Some(value.clone()).filter(|value| !value.is_empty()))
+                        }
+                        Some(_) => Err(WrongType),
+                    },
+                    Some(_) => Err(WrongType),
+                },
+            },
+        };
+        let key = format!("{table}.{key}");
+        if let Some(folder) = self.folder_from(
+            tool,
+            config,
+            &key,
+            value,
+            default,
+            Placement::AbsoluteOrPerRepository,
+        ) {
+            self.add(tool, &folder, depth);
+        }
+    }
+
+    /// Records that `file` has `problem`, and names `default` in its place.
+    fn fail_with_default(
+        &mut self,
+        tool: &'static str,
+        file: &Path,
+        problem: &str,
+        default: Option<PathBuf>,
+        depth: u32,
+    ) {
+        let shown = default.as_deref().map(|default| self.shown(default));
+        self.fail(tool, file, problem, shown);
+        if let Some(default) = default {
+            self.add(tool, &default, depth);
+        }
     }
 
     fn read_clone_directory(&mut self, tool: &'static str, settings: &Path) {
@@ -386,7 +765,22 @@ impl Reader<'_> {
         default: Option<PathBuf>,
         placement: Placement,
     ) -> Option<PathBuf> {
-        let problem = match json.map_or(Ok(None), |json| json.string(key)) {
+        let value = json.map_or(Ok(None), |json| json.string(&[key]));
+        self.folder_from(tool, settings, key, value, default, placement)
+    }
+
+    /// The folder `value`, the setting `key` in `file`, names: `default` when it's missing or
+    /// unusable, or none for a folder relative to each repository where `placement` allows one.
+    fn folder_from(
+        &mut self,
+        tool: &'static str,
+        settings: &Path,
+        key: &str,
+        value: Result<Option<String>, WrongType>,
+        default: Option<PathBuf>,
+        placement: Placement,
+    ) -> Option<PathBuf> {
+        let problem = match value {
             Ok(None) => return default,
             Ok(Some(value)) => match folder_value(&value, self.home, placement) {
                 Ok(folder) => return folder,
@@ -398,6 +792,46 @@ impl Reader<'_> {
         self.fail(tool, settings, &problem, shown);
         default
     }
+}
+
+/// RepoBar's settings in its user defaults, none when it keeps none, or what's wrong.
+fn repobar_settings(defaults: &Path) -> Result<Option<Json<'static>>, &'static str> {
+    match fs::metadata(defaults) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("can't be read"),
+        Ok(_) => {}
+    }
+    let dictionary = Command::new("plutil")
+        .arg("-p")
+        .arg(defaults)
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout.starts_with(b"{"));
+    if !dictionary {
+        return Err("isn't a valid property list");
+    }
+    let mut extract = Command::new("plutil")
+        .args(["-extract", &escaped(REPOBAR_SETTINGS_KEY), "raw", "-o", "-"])
+        .arg(defaults)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "can't be read")?;
+    let encoded = extract.stdout.take().ok_or("can't be read")?;
+    let decoded = Command::new("base64")
+        .arg("-D")
+        .stdin(encoded)
+        .stderr(Stdio::null())
+        .output();
+    if !extract.wait().is_ok_and(|status| status.success()) {
+        return Ok(None);
+    }
+    decoded
+        .ok()
+        .filter(|decoded| decoded.status.success())
+        .and_then(|decoded| Json::parse(String::from_utf8_lossy(&decoded.stdout).into_owned()))
+        .map(Some)
+        .ok_or("com.steipete.repobar.settings isn't valid JSON")
 }
 
 struct NotAbsolute;
@@ -433,7 +867,22 @@ struct WrongType;
 
 /// A JSON config, read with `plutil`, which accepts comments and trailing commas.
 struct Json<'a> {
-    path: &'a Path,
+    input: JsonInput<'a>,
+}
+
+enum JsonInput<'a> {
+    File(&'a Path),
+    Text(String),
+}
+
+impl Json<'static> {
+    /// `text` when it holds a JSON object.
+    fn parse(text: String) -> Option<Self> {
+        let json = Self {
+            input: JsonInput::Text(text),
+        };
+        json.is_object().then_some(json)
+    }
 }
 
 impl<'a> Json<'a> {
@@ -444,16 +893,29 @@ impl<'a> Json<'a> {
             Err(_) => return Err("can't be read".to_owned()),
             Ok(_) => {}
         }
-        let json = Self { path };
-        match json.plutil(&["-convert", "json", "-o", "-"]) {
-            Some(text) if text.starts_with('{') => Ok(Some(json)),
-            _ => Err("isn't valid JSON".to_owned()),
+        let json = Self {
+            input: JsonInput::File(path),
+        };
+        if json.is_object() {
+            Ok(Some(json))
+        } else {
+            Err("isn't valid JSON".to_owned())
         }
     }
 
-    /// The value at `key`, a top-level key, or none when it's missing or an empty string.
-    fn string(&self, key: &str) -> Result<Option<String>, WrongType> {
-        let key = escaped(key);
+    fn is_object(&self) -> bool {
+        self.plutil(&["-convert", "json", "-o", "-"])
+            .is_some_and(|text| text.starts_with('{'))
+    }
+
+    /// The value at the key path `keys`, from the top level, or none when it's missing or an
+    /// empty string.
+    fn string(&self, keys: &[&str]) -> Result<Option<String>, WrongType> {
+        let key = keys
+            .iter()
+            .map(|key| escaped(key))
+            .collect::<Vec<_>>()
+            .join(".");
         Ok(self
             .value(&key, "string")?
             .filter(|value| !value.is_empty()))
@@ -495,15 +957,25 @@ impl<'a> Json<'a> {
         }
     }
 
-    /// What `plutil` prints with `args` on the file, or none when it fails.
+    /// What `plutil` prints with `args` on the input, or none when it fails.
     fn plutil(&self, args: &[&str]) -> Option<String> {
-        let output = Command::new("plutil")
+        let mut command = Command::new("plutil");
+        command
             .args(args)
-            .arg(self.path)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let output = match &self.input {
+            JsonInput::File(path) => command.arg(path).stdin(Stdio::null()).output().ok()?,
+            JsonInput::Text(text) => {
+                let mut child = command.arg("-").stdin(Stdio::piped()).spawn().ok()?;
+                let mut stdin = child.stdin.take()?;
+                let written = io::Write::write_all(&mut stdin, text.as_bytes());
+                drop(stdin);
+                let output = child.wait_with_output().ok()?;
+                written.ok()?;
+                output
+            }
+        };
         output
             .status
             .success()
@@ -654,7 +1126,7 @@ mod tests {
         }
 
         fn sources(&self) -> Sources {
-            read(&self.path(""), &Environment::default())
+            read(&self.path(""), &self.environment())
         }
 
         /// The suggestions with no scan folders, and the failed reads' lines.
@@ -676,6 +1148,28 @@ mod tests {
 
         fn paths(&self, relative: &[&str]) -> Vec<PathBuf> {
             relative.iter().map(|path| self.path(path)).collect()
+        }
+
+        /// Puts a script named `name` on the `PATH` of [`Home::environment`].
+        fn stub(&self, name: &str, body: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.path(".bin").join(name);
+            self.file(&format!(".bin/{name}"), &format!("#!/bin/sh\n{body}\n"));
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// No tool variables, and a `PATH` with the stubs before the system's programs.
+        fn environment(&self) -> Environment {
+            let mut path = self.path(".bin").into_os_string();
+            path.push(":/usr/bin:/bin");
+            Environment {
+                path: Some(path),
+                ..Environment::default()
+            }
+        }
+
+        fn written(&self, environment: &Environment) -> Vec<String> {
+            written(&self.read(environment).0)
         }
     }
 
@@ -916,7 +1410,7 @@ mod tests {
             if let Some(text) = settings(key) {
                 home.file(file, &text);
             }
-            let (suggested, failed) = home.read(&Environment::default());
+            let (suggested, failed) = home.read(&home.environment());
             check(tool, default, suggested, failed);
         }
     }
@@ -1012,7 +1506,7 @@ mod tests {
         home.repo(".t3/worktrees/app/feature");
         fs::create_dir_all(home.path(T3_SETTINGS)).unwrap();
 
-        let (suggested, failed) = home.read(&Environment::default());
+        let (suggested, failed) = home.read(&home.environment());
 
         assert_eq!(written(&suggested), ["~/.t3/worktrees"]);
         assert_eq!(
@@ -1146,6 +1640,7 @@ mod tests {
         home.repo(".chosen/app/feature");
         let environment = Environment {
             t3code_home: Some(home.path(".t3-moved")),
+            ..home.environment()
         };
 
         let (suggested, _) = home.read(&environment);
@@ -1199,7 +1694,7 @@ mod tests {
                 &format!("{{\"previousWorktreesDirectories\": {previous}}}"),
             );
 
-            let (suggested, failed) = home.read(&Environment::default());
+            let (suggested, failed) = home.read(&home.environment());
 
             assert_eq!(written(&suggested), ["~/.t3/worktrees"]);
             assert_eq!(
@@ -1227,7 +1722,7 @@ mod tests {
                 &format!("{{\"addProjectBaseDirectory\": \"~/.projects\"{layout}}}"),
             );
 
-            let (suggested, failed) = home.read(&Environment::default());
+            let (suggested, failed) = home.read(&home.environment());
 
             assert_eq!(
                 shown(&suggested),
@@ -1235,6 +1730,554 @@ mod tests {
                 "{layout}"
             );
             assert_eq!(failed.len(), failed_reads, "{layout}");
+        }
+    }
+
+    /// The ways a tool's CLI can fail: missing, exiting with an error, or running past 2 seconds.
+    const BROKEN_CLIS: [Option<&str>; 3] = [None, Some("exit 1"), Some("sleep 3")];
+
+    #[test]
+    fn every_ghq_root_comes_from_its_cli_with_depth_3() {
+        let home = Home::new();
+        home.repo(".a/github.com/acme/app");
+        home.repo(".b/github.com/acme/lib");
+        home.repo("ghq/github.com/acme/old");
+        home.stub(
+            "ghq",
+            &format!(
+                "[ \"$*\" = 'root --all' ] && printf '%s\\n' {:?} {:?}",
+                home.path(".a"),
+                home.path(".b")
+            ),
+        );
+
+        let (suggested, failed) = home.read(&home.environment());
+
+        assert_eq!(
+            shown(&suggested),
+            [
+                ("~/.a", add(3), vec!["ghq"], 1),
+                ("~/.b", add(3), vec!["ghq"], 1)
+            ]
+        );
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    fn a_ghq_cli_that_is_missing_fails_or_runs_past_2_seconds_falls_back_to_git_config() {
+        for cli in BROKEN_CLIS {
+            let home = Home::new();
+            home.repo(".a/github.com/acme/app");
+            home.repo(".b/github.com/acme/lib");
+            home.repo("ghq/github.com/acme/old");
+            home.file(".gitconfig", "[ghq]\n\troot = ~/.a\n\troot = ~/.b\n");
+            if let Some(body) = cli {
+                home.stub("ghq", &format!("{body}\necho /elsewhere"));
+            }
+
+            assert_eq!(
+                home.written(&home.environment()),
+                ["~/.a", "~/.b"],
+                "{cli:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ghq_without_a_root_in_git_config_uses_ghq_root_or_else_the_default() {
+        let home = Home::new();
+        home.repo("ghq/github.com/acme/app");
+        home.repo(".moved/github.com/acme/app");
+
+        assert_eq!(home.written(&home.environment()), ["~/ghq"]);
+        let environment = Environment {
+            ghq_root: Some(home.path(".moved").into_os_string()),
+            ..home.environment()
+        };
+        assert_eq!(home.written(&environment), ["~/.moved"]);
+    }
+
+    #[test]
+    fn a_git_config_that_cant_be_parsed_gives_ghqs_default_and_a_failed_read() {
+        let home = Home::new();
+        home.repo("ghq/github.com/acme/app");
+        home.file(".gitconfig", "[ghq\n");
+
+        let (suggested, failed) = home.read(&home.environment());
+
+        assert_eq!(written(&suggested), ["~/ghq"]);
+        assert_eq!(
+            failed,
+            [[
+                "tool config unreadable: ghq",
+                "  ~/.gitconfig: isn't valid git config",
+                "  default used: ~/ghq",
+            ]]
+        );
+    }
+
+    /// The tools that read a folder from a TOML config: the tool, its config from `~/`, the
+    /// table, the key, the folder's depth, and its default from `~/`.
+    const TOML_CONFIGS: [(&str, &str, &str, &str, u32, &str); 3] = [
+        (
+            "gwq",
+            ".config/gwq/config.toml",
+            "worktree",
+            "basedir",
+            4,
+            "worktrees",
+        ),
+        (
+            "Codex",
+            ".codex/config.toml",
+            "desktop",
+            "git-worktree-root",
+            2,
+            ".codex/worktrees",
+        ),
+        (
+            "Herdr",
+            ".config/herdr/config.toml",
+            "worktrees",
+            "directory",
+            2,
+            ".herdr/worktrees",
+        ),
+    ];
+
+    /// A repository `depth` levels below `folder`.
+    fn nested(folder: &str, depth: u32) -> String {
+        format!("{folder}{}/app", "/x".repeat(depth as usize - 1))
+    }
+
+    /// For each TOML tool, its folders and failed reads with `config` (none for no file), given
+    /// the table and key, and repositories at its default and at `~/.chosen`.
+    fn each_toml_tool(
+        config: impl Fn(&str, &str) -> Option<String>,
+        check: impl Fn(&str, &str, Vec<String>, Vec<Vec<String>>),
+    ) {
+        for (tool, file, table, key, depth, default) in TOML_CONFIGS {
+            let home = Home::new();
+            home.repo(&nested(default, depth));
+            home.repo(&nested(".chosen", depth));
+            if let Some(text) = config(table, key) {
+                home.file(file, &text);
+            }
+            let (suggested, failed) = home.read(&home.environment());
+            check(tool, default, written(&suggested), failed);
+        }
+    }
+
+    #[test]
+    fn each_toml_tools_setting_names_its_folder_with_the_tools_depth() {
+        for (tool, file, table, key, depth, _) in TOML_CONFIGS {
+            let home = Home::new();
+            home.repo(&nested(".chosen", depth));
+            home.file(file, &format!("[{table}]\n{key} = \"~/.chosen\"\n"));
+
+            assert_eq!(
+                shown(&home.read(&home.environment()).0),
+                [("~/.chosen", add(depth), vec![tool], 1)],
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_toml_config_table_or_key_gives_the_default_quietly() {
+        for config in [None, Some(""), Some("[other]\na = 1\n"), Some("[TABLE]\n")] {
+            each_toml_tool(
+                |table, _| config.map(|text| text.replace("TABLE", table)),
+                |tool, default, written, failed| {
+                    assert_eq!(written, [format!("~/{default}")], "{tool} with {config:?}");
+                    assert!(failed.is_empty(), "{tool}: {failed:?}");
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_toml_config_that_cant_be_parsed_or_has_a_value_of_the_wrong_type_is_a_failed_read() {
+        for (config, problem) in [
+            ("[TABLE\n", "isn't valid TOML"),
+            ("TABLE = 3\n", "TABLE.KEY isn't a path"),
+            ("[TABLE]\nKEY = 3\n", "TABLE.KEY isn't a path"),
+            (
+                "[TABLE]\nKEY = \"projects\"\n",
+                "TABLE.KEY doesn't start with / or ~/",
+            ),
+        ] {
+            each_toml_tool(
+                |table, key| Some(config.replace("TABLE", table).replace("KEY", key)),
+                |tool, default, written, failed| {
+                    let (_, file, table, key, _, _) =
+                        *TOML_CONFIGS.iter().find(|c| c.0 == tool).unwrap();
+                    let problem = problem.replace("TABLE", table).replace("KEY", key);
+                    assert_eq!(written, [format!("~/{default}")], "{tool}");
+                    assert_eq!(
+                        failed,
+                        [[
+                            format!("tool config unreadable: {tool}"),
+                            format!("  ~/{file}: {problem}"),
+                            format!("  default used: ~/{default}"),
+                        ]],
+                        "{tool} with {config:?}"
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_toml_value_relative_to_each_repository_or_a_missing_folder_suggests_nothing() {
+        for value in [".worktrees", "~/.gone"] {
+            each_toml_tool(
+                |table, key| Some(format!("[{table}]\n{key} = \"{value}\"\n")),
+                |tool, _, written, failed| {
+                    assert_eq!(written, Vec::<String>::new(), "{tool} with {value}");
+                    assert!(failed.is_empty(), "{tool}: {failed:?}");
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn gwqs_folder_comes_from_its_cli_before_its_config() {
+        let home = Home::new();
+        home.repo(&nested(".cli", 4));
+        home.repo(&nested(".chosen", 4));
+        home.file(
+            ".config/gwq/config.toml",
+            "[worktree]\nbasedir = \"~/.chosen\"\n",
+        );
+        home.stub(
+            "gwq",
+            "[ \"$*\" = 'config get worktree.basedir' ] && echo '~/.cli'",
+        );
+
+        assert_eq!(home.written(&home.environment()), ["~/.cli"]);
+    }
+
+    #[test]
+    fn a_gwq_cli_that_is_missing_fails_or_runs_past_2_seconds_falls_back_to_its_config() {
+        for cli in BROKEN_CLIS {
+            let home = Home::new();
+            home.repo(&nested(".chosen", 4));
+            home.file(
+                ".config/gwq/config.toml",
+                "[worktree]\nbasedir = \"~/.chosen\"\n",
+            );
+            if let Some(body) = cli {
+                home.stub("gwq", &format!("{body}\necho '~/.cli'"));
+            }
+
+            assert_eq!(home.written(&home.environment()), ["~/.chosen"], "{cli:?}");
+        }
+    }
+
+    #[test]
+    fn codex_home_replaces_codexs_default_home() {
+        let home = Home::new();
+        home.repo(&nested(".codex/worktrees", 2));
+        home.repo(&nested(".codex-moved/worktrees", 2));
+        home.repo(&nested(".chosen", 2));
+        let environment = Environment {
+            codex_home: Some(home.path(".codex-moved")),
+            ..home.environment()
+        };
+
+        assert_eq!(home.written(&environment), ["~/.codex-moved/worktrees"]);
+
+        home.file(
+            ".codex-moved/config.toml",
+            "[desktop]\ngit-worktree-root = \"~/.chosen\"\n",
+        );
+        assert_eq!(home.written(&environment), ["~/.chosen"]);
+    }
+
+    #[test]
+    fn herdr_config_path_names_herdrs_config() {
+        let home = Home::new();
+        home.repo(&nested(".chosen", 2));
+        home.repo(&nested(".ignored", 2));
+        home.file(
+            ".config/herdr/config.toml",
+            "[worktrees]\ndirectory = \"~/.ignored\"\n",
+        );
+        home.file(".herdr.toml", "[worktrees]\ndirectory = \"~/.chosen\"\n");
+        let environment = Environment {
+            herdr_config_path: Some(home.path(".herdr.toml")),
+            ..home.environment()
+        };
+
+        assert_eq!(home.written(&environment), ["~/.chosen"]);
+    }
+
+    const ORCA_DB: &str =
+        "Library/Application Support/orca/profiles/local-default/profile-state.db";
+
+    /// Writes Orca's profile state with `settings` as its settings document, or none.
+    fn orca(home: &Home, settings: Option<&str>) {
+        let db = home.path(ORCA_DB);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let mut sql = "CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY NOT NULL, \
+                       payload TEXT NOT NULL);"
+            .to_owned();
+        if let Some(settings) = settings {
+            sql += &format!(
+                "INSERT INTO profile_state_documents VALUES ('settings', '{}');",
+                settings.replace('\'', "''")
+            );
+        }
+        let status = Command::new("sqlite3").arg(&db).arg(sql).status().unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn orcas_worktrees_folder_comes_from_its_profile_state_with_the_depth_nesting_gives() {
+        for (nest, depth) in [
+            ("", 1),
+            (", \"nestWorkspaces\": false", 1),
+            (", \"nestWorkspaces\": true", 2),
+        ] {
+            let home = Home::new();
+            home.repo(&nested(".chosen", depth));
+            orca(
+                &home,
+                Some(&format!(
+                    "{{\"workspaceDir\": {:?}{nest}}}",
+                    home.path(".chosen")
+                )),
+            );
+
+            let (suggested, failed) = home.read(&home.environment());
+
+            assert_eq!(
+                shown(&suggested),
+                [("~/.chosen", add(depth), vec!["Orca"], 1)],
+                "{nest}"
+            );
+            assert!(failed.is_empty(), "{failed:?}");
+        }
+    }
+
+    #[test]
+    fn orcas_previous_worktrees_folders_that_still_exist_get_the_same_depth() {
+        let home = Home::new();
+        home.repo(&nested(".chosen", 2));
+        home.repo(&nested(".old", 2));
+        orca(
+            &home,
+            Some(
+                r#"{"workspaceDir": "~/.chosen", "nestWorkspaces": true,
+                    "workspaceDirHistory": ["~/.old", "~/.gone", "~/.chosen"]}"#,
+            ),
+        );
+
+        assert_eq!(
+            shown(&home.read(&home.environment()).0),
+            [
+                ("~/.chosen", add(2), vec!["Orca"], 1),
+                ("~/.old", add(2), vec!["Orca"], 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn orca_without_profile_state_or_settings_uses_its_default_worktrees_folder() {
+        for settings in [None, Some(None), Some(Some("{}"))] {
+            let home = Home::new();
+            home.repo("orca/workspaces/app");
+            if let Some(settings) = settings {
+                orca(&home, settings);
+            }
+
+            let (suggested, failed) = home.read(&home.environment());
+
+            assert_eq!(
+                shown(&suggested),
+                [("~/orca/workspaces", add(1), vec!["Orca"], 1)],
+                "{settings:?}"
+            );
+            assert!(failed.is_empty(), "{failed:?}");
+        }
+    }
+
+    #[test]
+    fn a_repository_relative_orca_worktrees_folder_suggests_nothing() {
+        let home = Home::new();
+        home.repo("orca/workspaces/app");
+        orca(&home, Some(r#"{"workspaceDir": ".orca/worktrees"}"#));
+
+        let (suggested, failed) = home.read(&home.environment());
+
+        assert_eq!(
+            shown(&suggested),
+            [("~/orca/workspaces", add(1), vec![], 1)]
+        );
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    fn orca_profile_state_that_cant_be_read_is_a_failed_read_with_the_default() {
+        for (state, problem) in [
+            (None, "isn't valid SQLite"),
+            (Some("not json"), "settings isn't valid JSON"),
+            (Some(r#"{"workspaceDir": 3}"#), "workspaceDir isn't a path"),
+        ] {
+            let home = Home::new();
+            home.repo("orca/workspaces/app");
+            match state {
+                Some(settings) => orca(&home, Some(settings)),
+                None => home.file(ORCA_DB, "garbage"),
+            }
+
+            let (suggested, failed) = home.read(&home.environment());
+
+            assert_eq!(written(&suggested), ["~/orca/workspaces"], "{state:?}");
+            assert_eq!(
+                failed,
+                [[
+                    "tool config unreadable: Orca".to_owned(),
+                    format!("  ~/{ORCA_DB}: {problem}"),
+                    "  default used: ~/orca/workspaces".to_owned(),
+                ]],
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_orca_nesting_setting_that_isnt_true_or_false_is_a_failed_read_with_depth_1() {
+        let home = Home::new();
+        home.repo("orca/workspaces/app");
+        orca(&home, Some(r#"{"nestWorkspaces": "yes"}"#));
+
+        let (suggested, failed) = home.read(&home.environment());
+
+        assert_eq!(
+            shown(&suggested),
+            [("~/orca/workspaces", add(1), vec!["Orca"], 1)]
+        );
+        assert_eq!(
+            failed,
+            [[
+                "tool config unreadable: Orca".to_owned(),
+                format!("  ~/{ORCA_DB}: nestWorkspaces isn't true or false"),
+                "  default used: depth 1 for ~/orca/workspaces".to_owned(),
+            ]]
+        );
+    }
+
+    const REPOBAR_DEFAULTS: &str = "Library/Preferences/com.steipete.repobar.plist";
+
+    /// Writes RepoBar's user defaults with `settings` as the data of its settings key.
+    fn repobar_defaults(home: &Home, settings: &str) {
+        let plist = home.path(REPOBAR_DEFAULTS);
+        fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        let settings_file = home.path(".settings.json");
+        fs::write(&settings_file, settings).unwrap();
+        let encoded = Command::new("base64")
+            .arg("-i")
+            .arg(&settings_file)
+            .output()
+            .unwrap()
+            .stdout;
+        let encoded = String::from_utf8(encoded).unwrap();
+        for args in [
+            vec!["-create", "binary1"],
+            vec![
+                "-insert",
+                "com\\.steipete\\.repobar\\.settings",
+                "-data",
+                encoded.trim_end(),
+            ],
+        ] {
+            let status = Command::new("plutil")
+                .args(args)
+                .arg(&plist)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
+
+    #[test]
+    fn repobars_projects_folder_comes_from_its_cli_with_depth_1() {
+        let home = Home::new();
+        home.repo(".cli/app");
+        home.repo(".chosen/app");
+        repobar_defaults(
+            &home,
+            r#"{"version": 3, "settings": {"localProjects": {"rootPath": "~/.chosen"}}}"#,
+        );
+        home.stub(
+            "repobar",
+            "[ \"$*\" = 'settings show --json' ] && echo '{\"localProjects\": {\"rootPath\": \"~/.cli\"}}'",
+        );
+
+        assert_eq!(
+            shown(&home.read(&home.environment()).0),
+            [("~/.cli", add(1), vec!["RepoBar"], 1)]
+        );
+    }
+
+    #[test]
+    fn a_repobar_cli_that_is_missing_fails_or_runs_past_2_seconds_falls_back_to_its_defaults() {
+        for cli in BROKEN_CLIS {
+            let home = Home::new();
+            home.repo(".chosen/app");
+            repobar_defaults(
+                &home,
+                r#"{"version": 3, "settings": {"localProjects": {"rootPath": "~/.chosen"}}}"#,
+            );
+            if let Some(body) = cli {
+                home.stub("repobar", &format!("{body}\necho '{{}}'"));
+            }
+
+            assert_eq!(home.written(&home.environment()), ["~/.chosen"], "{cli:?}");
+        }
+    }
+
+    #[test]
+    fn repobar_without_a_projects_folder_suggests_nothing() {
+        let home = Home::new();
+        home.repo(".chosen/app");
+        assert_eq!(home.read(&home.environment()), (vec![], vec![]));
+
+        repobar_defaults(&home, r#"{"version": 3, "settings": {}}"#);
+        assert_eq!(home.read(&home.environment()), (vec![], vec![]));
+    }
+
+    #[test]
+    fn repobar_defaults_that_cant_be_read_are_a_failed_read() {
+        for (defaults, problem) in [
+            (None, "isn't a valid property list"),
+            (
+                Some("not json"),
+                "com.steipete.repobar.settings isn't valid JSON",
+            ),
+            (
+                Some(r#"{"settings": {"localProjects": {"rootPath": 3}}}"#),
+                "settings.localProjects.rootPath isn't a path",
+            ),
+        ] {
+            let home = Home::new();
+            match defaults {
+                Some(settings) => repobar_defaults(&home, settings),
+                None => home.file(REPOBAR_DEFAULTS, "garbage"),
+            }
+
+            let (_, failed) = home.read(&home.environment());
+
+            assert_eq!(
+                failed,
+                [[
+                    "tool config unreadable: RepoBar".to_owned(),
+                    format!("  ~/{REPOBAR_DEFAULTS}: {problem}"),
+                ]],
+                "{defaults:?}"
+            );
         }
     }
 
