@@ -402,3 +402,50 @@ fn reports_a_missing_scan_folder_when_only_worktrunk_trash_runs() {
     );
     assert!(stdout.contains("scan folder not found: ~/gone"), "{stdout}");
 }
+
+#[test]
+fn reports_a_scan_folder_it_cannot_read_when_only_git_tmp_runs() {
+    let fixture = Fixture::new();
+    let unreadable = fixture.root.join("home/locked");
+    fs::create_dir_all(&unreadable).expect("scan folder");
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}, {unreadable:?}]\n\n[targets.worktrees]\nunattended = false\n\n\
+         [targets.worktrunk-trash]\nenabled = false\n",
+        fixture.projects()
+    ));
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).expect("lock folder");
+
+    let output = unattended(&fixture, &[]);
+
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).expect("unlock folder");
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(stdout.contains("~/locked"), "{stdout}");
+}
+
+#[test]
+fn reports_a_missing_scan_folder_when_only_git_tmp_runs() {
+    let fixture = Fixture::new();
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}, {:?}]\n\n[targets.worktrees]\nunattended = false\n\n\
+         [targets.worktrunk-trash]\nenabled = false\n",
+        fixture.projects(),
+        fixture.root.join("home/gone")
+    ));
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(stdout.contains("scan folder not found: ~/gone"), "{stdout}");
+}
