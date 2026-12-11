@@ -439,18 +439,31 @@ fn folder_lines(rows: &[Row], home: &Path) -> Vec<(String, bool)> {
 fn written_scan_folders(document: &DocumentMut) -> Vec<Value> {
     document
         .get("scan_folders")
-        .and_then(Item::as_value)
         .map(written_scan_folders_in)
         .unwrap_or_default()
 }
 
-fn written_scan_folders_in(scan_folders: &Value) -> Vec<Value> {
-    scan_folders
-        .as_array()
+/// Reads both a `scan_folders = [...]` array and `[[scan_folders]]` tables.
+fn written_scan_folders_in(scan_folders: &Item) -> Vec<Value> {
+    let entries: Vec<Value> = match scan_folders {
+        Item::ArrayOfTables(tables) => tables
+            .iter()
+            .map(|table| {
+                let mut entry = table.clone().into_inline_table();
+                entry.fmt();
+                Value::InlineTable(entry)
+            })
+            .collect(),
+        _ => scan_folders
+            .as_array()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+    };
+    entries
         .into_iter()
-        .flatten()
-        .map(|entry| {
-            let mut entry = entry.clone();
+        .map(|mut entry| {
             entry.decor_mut().clear();
             entry
         })
@@ -506,18 +519,18 @@ impl Answers {
     /// Sets each key whose answer differs from the config, and leaves every other line as it is.
     fn write_to(&self, document: &mut DocumentMut, config: &Config) {
         let folders = Value::Array(Array::from_iter(self.scan_folders.iter().cloned()));
-        match document
-            .get_mut("scan_folders")
-            .and_then(Item::as_value_mut)
-        {
-            None => document["scan_folders"] = Item::Value(folders),
+        match document.get_mut("scan_folders") {
+            Some(old) if same_entries(&written_scan_folders_in(old), &self.scan_folders) => {}
             // shortcut: a changed list loses the comments inside it.
-            Some(old) if !same_entries(&written_scan_folders_in(old), &self.scan_folders) => {
+            Some(Item::Value(old)) => {
                 let decor = old.decor().clone();
                 *old = folders;
                 *old.decor_mut() = decor;
             }
-            Some(_) => {}
+            _ => {
+                document.remove("scan_folders");
+                document.insert("scan_folders", Item::Value(folders));
+            }
         }
         let Some(unattended) = &self.unattended else {
             return;
@@ -640,6 +653,31 @@ mod tests {
                 false
             ),
             "scan_folders = [{ path = \"~/worktrees\", depth = 2 }, \"~/new\"]\n"
+        );
+    }
+
+    #[test]
+    fn scan_folders_written_as_tables_stay_when_the_list_is_unchanged() {
+        let text = "[[scan_folders]]\npath = \"~/worktrees\"\ndepth = 2\n";
+        let document: DocumentMut = text.parse().unwrap();
+        let entries: Vec<String> = written_scan_folders(&document)
+            .iter()
+            .map(Value::to_string)
+            .collect();
+
+        assert_eq!(entries, [r#"{ path = "~/worktrees", depth = 2 }"#]);
+        assert_eq!(
+            written(
+                text,
+                &[r#"{ path = "~/worktrees", depth = 2 }"#],
+                &ALL_ON,
+                false
+            ),
+            text
+        );
+        assert_eq!(
+            written(text, &[r#""~/new""#], &ALL_ON, false),
+            "scan_folders = [\"~/new\"]\n"
         );
     }
 
