@@ -1,7 +1,6 @@
 use std::env;
 use std::fs;
 use std::io::{self, IsTerminal};
-use std::iter;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +8,7 @@ use anstyle::Style;
 use anyhow::{Context, Result, bail};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
+use crate::cli::{STOPPED_BY_CTRL_C, SUCCEEDED};
 use crate::config::{self, Config, ScanFolder};
 use crate::detached;
 use crate::discovery::{self, Change, FailedRead, Suggested};
@@ -22,9 +22,10 @@ use crate::schedule::{self, Days, Schedule, Time};
 use crate::screen::Screen;
 use crate::style;
 use crate::target;
+use crate::term;
 use crate::term::Decision;
+use crate::terminal::{self, Terminal};
 use crate::weekly_check;
-use crate::{STOPPED_BY_CTRL_C, SUCCEEDED, Terminal, term};
 
 const FOLDERS_QUESTION: &str = "Where are your repositories?";
 const TARGETS_QUESTION: &str = "What should the automatic run clean?";
@@ -47,10 +48,10 @@ const TIME_FIELD: &str = "Time (24-hour):";
 /// Asks about the settings, then writes the config and the LaunchAgent, or nothing when the
 /// person leaves early.
 pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
-    crate::require_terminal(
+    terminal::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         env,
-        &crate::SETUP,
+        &terminal::SETUP,
     )?;
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
@@ -397,16 +398,16 @@ fn replace_keeping_decor(old: &mut Value, new: Value) {
 }
 
 fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(String, bool)>> {
-    let targets = unattended_targets(config);
+    let targets = config.targets.enabled();
     let lines = targets
         .iter()
-        .map(|(name, unattended)| (checklist_row(name), *unattended))
+        .map(|target| (checklist_row(target.name), target.unattended))
         .collect();
     let checked = terminal.ask(TARGETS_QUESTION, Leaving(Checklist::new(lines)))?;
     Ok(targets
         .iter()
         .zip(checked.marks)
-        .map(|((name, _), mark)| ((*name).to_owned(), mark == Mark::Checked))
+        .map(|(target, mark)| (target.name.to_owned(), mark == Mark::Checked))
         .collect())
 }
 
@@ -686,37 +687,12 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || resolved(a) == resolved(b)
 }
 
-/// Every target the config turns on, in the order a run plans them, with whether it runs
-/// unattended.
 /// A built-in target's label, or a user's target by its config name as written.
 fn checklist_row(name: &str) -> String {
     target::label(name).map_or_else(
         || name.to_owned(),
         |label| display::sentence_case(label.whole),
     )
-}
-
-fn unattended_targets(config: &Config) -> Vec<(&str, bool)> {
-    let targets = &config.targets;
-    let switch =
-        |name, switch: &config::Switch| switch.enabled.then_some((name, switch.unattended));
-    iter::once((config::WORKTREES, targets.worktrees.unattended))
-        .chain(switch(config::WORKTRUNK_TRASH, &targets.worktrunk_trash))
-        .chain(switch(config::GIT_TMP, &targets.git_tmp))
-        .chain(
-            targets
-                .paths
-                .iter()
-                .map(|target| (target.name.as_str(), target.unattended)),
-        )
-        .chain(
-            targets
-                .commands
-                .iter()
-                .map(|target| (target.name.as_str(), target.unattended)),
-        )
-        .chain(switch(config::CONTAINERS, &targets.containers))
-        .collect()
 }
 
 impl Answers {
@@ -726,8 +702,8 @@ impl Answers {
         let Some(unattended) = &self.unattended else {
             return;
         };
-        for ((name, runs), (_, was)) in unattended.targets.iter().zip(unattended_targets(config)) {
-            if *runs != was {
+        for ((name, runs), was) in unattended.targets.iter().zip(config.targets.enabled()) {
+            if *runs != was.unattended {
                 set(target_table(document, name), "unattended", *runs);
             }
         }
@@ -958,10 +934,12 @@ mod tests {
                 time: Time::NOON,
             }),
             unattended: Some(Unattended {
-                targets: unattended_targets(&config)
+                targets: config
+                    .targets
+                    .enabled()
                     .into_iter()
                     .zip(unattended)
-                    .map(|((name, _), unattended)| (name.to_owned(), *unattended))
+                    .map(|(target, unattended)| (target.name.to_owned(), *unattended))
                     .collect(),
                 fetch,
             }),

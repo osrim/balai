@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{Detail, Section, Target, View};
+use super::{Detail, Part, Section, Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
@@ -39,8 +39,7 @@ pub struct Worktrees<'a> {
     plan: Plan,
     answers: Answers,
     summary: Summary,
-    /// Removes the merged worktrees and keeps every review unasked.
-    unattended: bool,
+    part: Part,
 }
 
 impl<'a> Worktrees<'a> {
@@ -49,22 +48,25 @@ impl<'a> Worktrees<'a> {
         config_path: &'a Path,
         home: &'a Path,
         discovery: Discovery,
-        unattended: bool,
+        part: Part,
     ) -> Self {
         let worktrees = &config.targets.worktrees;
-        let runs = !unattended || worktrees.unattended;
         Self {
             scan_folders: &config.scan_folders,
             idle_days: worktrees.idle_days,
-            fetches: runs && (!unattended || worktrees.unattended_fetch),
-            looks_up_pull_requests: runs,
+            fetches: match part {
+                Part::Asked => true,
+                Part::Unasked => worktrees.unattended_fetch,
+                Part::Held => false,
+            },
+            looks_up_pull_requests: part != Part::Held,
             config_path,
             home,
             discovery,
             plan: Plan::default(),
             answers: Answers::default(),
             summary: Summary::default(),
-            unattended,
+            part,
         }
     }
 }
@@ -111,18 +113,18 @@ impl Target for Worktrees<'_> {
     }
 
     fn dry_run_work(&self) -> Vec<String> {
-        self.plan.dry_run_work(!self.unattended)
+        self.plan.dry_run_work(self.part == Part::Asked)
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
         self.summary = Summary::for_plan(&self.plan);
-        let asked = if self.unattended {
+        let asked = if self.part == Part::Asked {
+            ask(&self.plan, self.home, prompt, launch, &mut self.summary)
+        } else {
             removal::ask(&self.plan, prompt, &mut self.summary).map(|remove_merged| Answers {
                 remove_merged,
                 reviews: review::Answers::default(),
             })
-        } else {
-            ask(&self.plan, self.home, prompt, launch, &mut self.summary)
         };
         self.answers = asked?;
         Ok(())
@@ -183,10 +185,10 @@ impl Target for Worktrees<'_> {
                     .collect()
             };
         let held = left_in_place(&mut plan.to_remove.iter(), Reason::AnsweredNo);
-        let kept_review = if self.unattended {
-            Reason::KeptUnattended
-        } else {
+        let kept_review = if self.part == Part::Asked {
             Reason::AnsweredNo
+        } else {
+            Reason::KeptUnattended
         };
         LeftBehind {
             failed_steps: self.failed().steps(),
@@ -284,7 +286,7 @@ mod tests {
         Fixture, Launched, Reply, Script, answer_then_apply, commit, git, text,
     };
 
-    fn adapter<'a>(config: &'a Config, fixture: &'a Fixture, unattended: bool) -> Worktrees<'a> {
+    fn adapter<'a>(config: &'a Config, fixture: &'a Fixture, part: Part) -> Worktrees<'a> {
         Worktrees {
             plan: fixture.plan(),
             ..Worktrees::new(
@@ -292,7 +294,7 @@ mod tests {
                 Path::new("/unread/config.toml"),
                 &fixture.home,
                 Discovery::default(),
-                unattended,
+                part,
             )
         }
     }
@@ -337,7 +339,7 @@ mod tests {
         let fixture = Fixture::new();
         two_merged_and_three_reviews(&fixture);
         let config = config::defaults(&fixture.home);
-        let mut worktrees = adapter(&config, &fixture, false);
+        let mut worktrees = adapter(&config, &fixture, Part::Asked);
 
         let (script, asked) = answer_then_apply(
             &mut worktrees,
@@ -390,7 +392,7 @@ mod tests {
         let changed = fixture.worktree("first");
         fixture.worktree("second");
         let config = config::defaults(&fixture.home);
-        let mut worktrees = adapter(&config, &fixture, false);
+        let mut worktrees = adapter(&config, &fixture, Part::Asked);
         git(&changed, &["switch", "-q", "-c", "other"]);
 
         answer_then_apply(&mut worktrees, vec![Reply::Yes])
@@ -417,7 +419,7 @@ mod tests {
             commit(&worktree, &format!("{name}.txt"), name);
         }
         let config = config::defaults(&fixture.home);
-        let mut worktrees = adapter(&config, &fixture, false);
+        let mut worktrees = adapter(&config, &fixture, Part::Asked);
         let unreadable = worktrees.plan.reviews[0].candidate.identity.path.clone();
         let head = git(&unreadable, &["rev-parse", "--git-path", "HEAD"]);
         fs::write(unreadable.join(head.trim()), "not a ref\n").unwrap();
@@ -444,7 +446,7 @@ mod tests {
         let fixture = Fixture::new();
         two_merged_and_three_reviews(&fixture);
         let config = config::defaults(&fixture.home);
-        let mut worktrees = adapter(&config, &fixture, true);
+        let mut worktrees = adapter(&config, &fixture, Part::Unasked);
 
         let (script, asked) = answer_then_apply(&mut worktrees, vec![Reply::Yes]);
 
@@ -463,7 +465,7 @@ mod tests {
         let fixture = Fixture::new();
         two_merged_and_three_reviews(&fixture);
         let config = config::defaults(&fixture.home);
-        let mut worktrees = adapter(&config, &fixture, true);
+        let mut worktrees = adapter(&config, &fixture, Part::Unasked);
 
         answer_then_apply(&mut worktrees, vec![Reply::No])
             .1
@@ -476,12 +478,50 @@ mod tests {
     }
 
     #[test]
+    fn a_held_worktrees_target_neither_fetches_nor_looks_up_pull_requests() {
+        let fixture = Fixture::new();
+        let mut config = config::defaults(&fixture.home);
+        config.targets.worktrees.unattended_fetch = true;
+
+        let worktrees = adapter(&config, &fixture, Part::Held);
+
+        assert!(!worktrees.fetches);
+        assert!(!worktrees.looks_up_pull_requests);
+    }
+
+    #[test]
+    fn an_unasked_worktrees_target_fetches_only_with_unattended_fetch() {
+        let fixture = Fixture::new();
+        let mut config = config::defaults(&fixture.home);
+
+        let without = adapter(&config, &fixture, Part::Unasked);
+        assert!(!without.fetches);
+        assert!(without.looks_up_pull_requests);
+
+        config.targets.worktrees.unattended_fetch = true;
+        let with = adapter(&config, &fixture, Part::Unasked);
+        assert!(with.fetches);
+        assert!(with.looks_up_pull_requests);
+    }
+
+    #[test]
+    fn an_asked_worktrees_target_fetches_and_looks_up_pull_requests() {
+        let fixture = Fixture::new();
+        let config = config::defaults(&fixture.home);
+
+        let worktrees = adapter(&config, &fixture, Part::Asked);
+
+        assert!(worktrees.fetches);
+        assert!(worktrees.looks_up_pull_requests);
+    }
+
+    #[test]
     fn asking_again_starts_over_so_a_review_deleted_then_kept_is_left_behind() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
         commit(&worktree, "feature.txt", "feature");
         let config = config::defaults(&fixture.home);
-        let mut worktrees = adapter(&config, &fixture, false);
+        let mut worktrees = adapter(&config, &fixture, Part::Asked);
         let mut first = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
         worktrees.ask(&mut first, &mut Launched::default()).unwrap();
 

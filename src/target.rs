@@ -34,6 +34,17 @@ pub struct View {
     pub plan_view: bool,
 }
 
+/// A target's part in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// The run asks the target's questions.
+    Asked,
+    /// An automatic run removes what needs no answer and keeps the rest.
+    Unasked,
+    /// An automatic run plans it only for the run record, which holds its candidates.
+    Held,
+}
+
 /// How much of each target the plan and the summary list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Detail {

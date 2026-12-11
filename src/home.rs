@@ -6,15 +6,17 @@ use anyhow::{Context, Result};
 use console::{Key, measure_text_width};
 
 use crate::cli::CleanArgs;
+use crate::cli::{STOPPED_BY_CTRL_C, SUCCEEDED};
 use crate::config;
 use crate::display;
 use crate::keys::{ERASE_FROM_THE_TOP, Event, Keys, Size};
 use crate::notice::{self, Notice, Status};
+use crate::run::{self, Cleaned};
 use crate::screen::Screen;
 use crate::setup;
 use crate::style;
 use crate::term::{self, Decision};
-use crate::{Cleaned, HOME, STOPPED_BY_CTRL_C, SUCCEEDED};
+use crate::terminal::{self, HOME};
 
 const TAGLINE: &str = "Picking up after agents since 2026";
 
@@ -46,7 +48,7 @@ const ENTRIES: [Entry; 2] = [
 /// screen at the top of the normal screen and runs the entries chosen, coming back after each,
 /// until the person quits, a run ends with Ctrl-C, or `q` leaves a finished Clean.
 pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
-    crate::require_terminal(
+    terminal::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         env,
         &HOME,
@@ -77,7 +79,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         };
         write!(err, "{ERASE_FROM_THE_TOP}")?;
         match entry.starts {
-            Starts::Clean => match crate::clean(&CLEAN, env, screen)? {
+            Starts::Clean => match run::clean(&CLEAN, env, screen)? {
                 Cleaned::Quit(_) => {}
                 Cleaned::Summarized { code, details } => match wait(screen, decision, details)? {
                     Key::Enter => scroll_into_scrollback(screen)?,

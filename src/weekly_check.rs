@@ -15,7 +15,8 @@ use crate::discovery::{self, Change, FailedRead, Sources, Suggested};
 use crate::progress::Phase;
 use crate::question::{Lettered, List};
 use crate::term::Decision;
-use crate::{Terminal, display, run_log, setup, style};
+use crate::terminal::Terminal;
+use crate::{display, run_log, setup, style};
 
 const DATE_FILE: &str = "Library/Application Support/balai/weekly-check.toml";
 const EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
