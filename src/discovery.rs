@@ -49,7 +49,10 @@ const KNOWN_TOOLS: [KnownTool; 5] = [
             "CLionProjects",
             "RiderProjects",
             "RustroverProjects",
-            "DataSpellProjects",
+            "RustProjects",
+            "DataspellProjects",
+            "DataGripProjects",
+            "AndroidStudioProjects",
         ],
         depth: 1,
     },
@@ -403,6 +406,29 @@ mod tests {
                 ("~/PycharmProjects", add(1), vec!["JetBrains IDEs"], 1),
                 ("~/code", add(1), vec![], 1),
                 ("~/work", add(1), vec![], 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn jetbrains_ide_default_project_folders_are_suggested_as_the_ides_name_them() {
+        let home = Home::new();
+        for repo in [
+            "RustProjects/a",
+            "DataspellProjects/b",
+            "DataGripProjects/c",
+            "AndroidStudioProjects/d",
+        ] {
+            home.repo(repo);
+        }
+
+        assert_eq!(
+            shown(&home.suggested(&[], &[])),
+            [
+                ("~/RustProjects", add(1), vec!["JetBrains IDEs"], 1),
+                ("~/DataspellProjects", add(1), vec!["JetBrains IDEs"], 1),
+                ("~/DataGripProjects", add(1), vec!["JetBrains IDEs"], 1),
+                ("~/AndroidStudioProjects", add(1), vec!["JetBrains IDEs"], 1),
             ]
         );
     }
