@@ -16,7 +16,7 @@ use crate::style::{self, Glyph};
 use crate::term::{self, Decision};
 use crate::{Cleaned, HOME, STOPPED_BY_CTRL_C, SUCCEEDED};
 
-const TAGLINE: &str = "Cleans up after git and your coding agents";
+const TAGLINE: &str = "Sweeps up after your coding agents";
 const TO_THE_TOP: &str = "\x1b[H";
 const ERASE_BELOW: &str = "\x1b[J";
 
