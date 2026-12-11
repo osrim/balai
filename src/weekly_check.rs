@@ -10,7 +10,7 @@ use serde::Deserialize;
 use toml_edit::{Array, DocumentMut, Item, Value, value};
 
 use crate::config::{self, Config, ScanFolder};
-use crate::discovery::{self, Change, Sources, Suggested};
+use crate::discovery::{self, Change, FailedRead, Sources, Suggested};
 use crate::progress::Phase;
 use crate::question::{Lettered, List};
 use crate::term::Decision;
@@ -77,13 +77,14 @@ impl fmt::Display for Answer {
 }
 
 /// Lists the suggested scan folders and asks about each, adding each Yes to the config and to
-/// `config`'s scan folders. Writes the date once every question is answered.
+/// `config`'s scan folders. Writes the date once every question is answered, and returns the
+/// tool configs it couldn't read.
 pub fn run(
     terminal: &mut Terminal,
     config: &mut Config,
     config_path: &Path,
     home: &Path,
-) -> Result<()> {
+) -> Result<Vec<FailedRead>> {
     let first_phase = if config.discovery.tools {
         discovery::reading_tools()
     } else {
@@ -123,7 +124,8 @@ pub fn run(
         }
         asked?;
     }
-    write_date(home)
+    write_date(home)?;
+    Ok(sources.failed_reads)
 }
 
 /// Asks about each of `suggested` that `sources` still suggests after each Yes, counting the

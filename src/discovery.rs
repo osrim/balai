@@ -179,7 +179,7 @@ fn absolute_path(variable: &str) -> Option<PathBuf> {
 }
 
 /// A known tool's config balai couldn't read, so it used the tool's default.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedRead {
     pub tool: &'static str,
     /// The file and what's wrong with it.

@@ -53,8 +53,9 @@ use anyhow::{Context, bail};
 use cli::{CleanArgs, Command};
 use config::Config;
 use console::{Key, Term};
+use discovery::FailedRead;
 use error::{Hinted, Report};
-use plan::{DryRunFooter, Plan};
+use plan::{DryRunFooter, Plan, SkippedCheck};
 use progress::{Phase, Progress};
 use prompt::{Applying, Asked, Interrupted, Left};
 use question::{Field, Pressed};
@@ -141,6 +142,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             return Err(error);
         }
     };
+    let mut failed_reads = Vec::new();
     if !args.dry_run && !args.unattended {
         require_terminal(
             io::stdin().is_terminal() && io::stderr().is_terminal(),
@@ -152,7 +154,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             let mut terminal = Terminal { screen, env };
             match weekly_check::run(&mut terminal, &mut config, &config_path, &home) {
                 Err(error) if error.is::<Interrupted>() => return Ok(STOPPED_BY_CTRL_C),
-                checked => checked?,
+                checked => failed_reads = checked?,
             }
         }
     }
@@ -175,6 +177,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let planner = Planner {
         config: &config,
         config_path: &config_path,
+        failed_reads,
         repos: &args.repos,
         home: &home,
         unattended: args.unattended,
@@ -318,6 +321,8 @@ fn require_terminal(
 struct Planner<'a> {
     config: &'a Config,
     config_path: &'a Path,
+    /// The tool configs the weekly check couldn't read, which the plan lists as skipped checks.
+    failed_reads: Vec<FailedRead>,
     repos: &'a [OsString],
     home: &'a Path,
     unattended: bool,
@@ -356,7 +361,14 @@ impl<'a> Planner<'a> {
             .map(|scan_folder| display::folder(&scan_folder.path, self.home))
             .collect();
         screen.start_progress(env, Phase::Discovery { scan_folders });
-        let discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
+        let mut discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
+        discovery.found.skipped_checks.splice(
+            0..0,
+            self.failed_reads
+                .iter()
+                .cloned()
+                .map(SkippedCheck::ToolConfigUnreadable),
+        );
         let repositories = discovery.repositories.clone();
         let mut planned: Vec<Box<dyn Target + 'a>> = Vec::new();
         let mut not_unattended: Vec<Box<dyn Target + 'a>> = Vec::new();

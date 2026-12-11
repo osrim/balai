@@ -426,3 +426,36 @@ fn with_both_discovery_switches_false_the_check_never_runs() {
     assert!(output.contains("Clean"), "{output}");
     assert_eq!(weekly_check(&fixture), None);
 }
+
+#[test]
+fn a_tool_config_the_check_cant_read_is_a_skipped_check_and_the_check_counts_as_done() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.weekly_check()).expect("no weekly check yet");
+    let settings = fixture.root.join("home/.t3/userdata");
+    fs::create_dir_all(&settings).expect("T3 Code's settings folder");
+    fs::write(
+        settings.join("settings.json"),
+        r#"{ "worktreesDirectory": 3 }"#,
+    )
+    .expect("T3 Code's settings");
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+
+    let ended = pty.spawn(command).finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        screen.contains(
+            "Couldn't check\n\
+             \x20 tool config unreadable: T3 Code\n\
+             \x20   ~/.t3/userdata/settings.json: worktreesDirectory isn't a path\n\
+             \x20   default used: ~/.t3/worktrees\n"
+        ),
+        "{screen}"
+    );
+    assert_eq!(
+        weekly_check(&fixture),
+        Some(format!("last_check = {}\n", today()))
+    );
+}
