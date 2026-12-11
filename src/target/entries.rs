@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use super::{Action, Heading, Section, Verb};
 use crate::display::{self, plural};
-use crate::plan::{Failed, FailedSection, Failure, Step};
+use crate::plan::{Failed, Failure, Step};
 use crate::progress::{End, Phase};
 use crate::prompt::{Applying, Prompt};
 use crate::run_record::{Held, LeftBehind, Reason};
@@ -146,8 +146,9 @@ impl Removal {
         }
     }
 
-    pub fn has_failed_steps(&self) -> bool {
-        !self.failures.is_empty()
+    /// The steps that failed so far: the plan's `plan_failures`, then the removal's.
+    pub fn failed<'a>(&'a self, plan_failures: &'a [Failure], home: &'a Path) -> Failed<'a> {
+        failed(plan_failures, &self.failures, home)
     }
 
     /// The space the removals freed, `None` when they removed nothing.
@@ -155,18 +156,16 @@ impl Removal {
         (!self.removed.is_empty()).then_some(self.freed)
     }
 
-    /// The failed steps, the plan's `plan_failures` first, and the `entries` after a no, for
-    /// the run record of `target`.
+    /// The `failed_steps`, and the `entries` after a no, for the run record of `target`.
     pub fn left_behind<'a>(
         &self,
         target: &str,
-        plan_failures: &[Failure],
-        home: &Path,
+        failed_steps: Vec<String>,
         entries: impl Iterator<Item = (&'a Path, Size)>,
     ) -> LeftBehind {
         let declined = self.asked && !self.approved;
         LeftBehind {
-            failed_steps: failed(plan_failures, &self.failures, home).steps(),
+            failed_steps,
             held: entries
                 .filter(|_| declined)
                 .map(|(path, size)| Held::path(target, path, size, Reason::AnsweredNo))
@@ -175,19 +174,16 @@ impl Removal {
         }
     }
 
-    /// What the run removed and kept, after the questions, each path too when `lists_items`;
-    /// with `plan_failures`, the plan's failed steps lead the Failed section.
+    /// What the run removed and kept, after the questions, each path too when `lists_items`.
     pub fn outcome<'a>(
         &'a self,
         noun: &'a Noun,
-        plan_failures: &'a [Failure],
         home: &'a Path,
         (width, lists_items): (usize, bool),
     ) -> Outcome<'a> {
         Outcome {
             removal: self,
             noun,
-            plan_failures,
             home,
             width,
             lists_items,
@@ -214,7 +210,7 @@ pub fn failed<'a>(failures: &'a [Failure], then: &'a [Failure], home: &'a Path) 
         default_branches: &EMPTY,
         failures,
         then,
-        repositories: &[],
+        repositories: Vec::new(),
         home,
     }
 }
@@ -233,7 +229,6 @@ pub fn failed_section<'a>(failures: &'a [Failure], home: &'a Path) -> Option<Sec
 pub struct Outcome<'a> {
     removal: &'a Removal,
     noun: &'a Noun,
-    plan_failures: &'a [Failure],
     home: &'a Path,
     width: usize,
     lists_items: bool,
@@ -253,9 +248,8 @@ impl Outcome<'_> {
 impl Render for Outcome<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let removal = self.removal;
-        let failed = FailedSection(failed(self.plan_failures, &removal.failures, self.home));
         if !removal.asked {
-            return failed.render(f, decision);
+            return Ok(());
         }
         writeln!(f)?;
         if !removal.removed.is_empty() {
@@ -277,6 +271,6 @@ impl Render for Outcome<'_> {
         if removal.removed.is_empty() && removal.kept.is_empty() {
             writeln!(f, "Nothing removed.")?;
         }
-        failed.render(f, decision)
+        Ok(())
     }
 }

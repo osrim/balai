@@ -608,8 +608,7 @@ pub struct Listing<'a> {
     pub width: usize,
     pub dry_run: bool,
     pub detail: Detail,
-    /// The plan view's body: no title, as its header has one, and the short plan without the
-    /// repositories under each heading.
+    /// The plan view's body: no title, as its header has one.
     pub plan_view: bool,
 }
 
@@ -706,7 +705,7 @@ impl<'a> Listing<'a> {
                     default_branches: &plan.default_branches,
                     failures: &plan.failures,
                     then: &[],
-                    repositories: &plan.repositories(),
+                    repositories: plan.repositories(),
                     home: self.home,
                 };
                 failed.render(f, decision)
@@ -724,8 +723,7 @@ pub fn write_skipped_checks(
     home: &Path,
     config: &Path,
 ) -> fmt::Result {
-    let heading = decision.style(style::HEADING);
-    writeln!(f, "{heading}Couldn't check{heading:#}")?;
+    write_couldnt_check(f, decision)?;
     let (pull_requests, others): (Vec<_>, Vec<_>) = checks
         .iter()
         .partition(|check| matches!(check, SkippedCheck::PullRequests { .. }));
@@ -752,6 +750,12 @@ pub fn write_skipped_checks(
         }
     }
     Ok(())
+}
+
+/// The heading of a section that lists what a target couldn't check.
+pub fn write_couldnt_check(f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+    let heading = decision.style(style::HEADING);
+    writeln!(f, "{heading}Couldn't check{heading:#}")
 }
 
 /// A section's first line: its mark, its bold heading, and faint details after it.
@@ -795,7 +799,7 @@ pub struct Failed<'a> {
     /// The removal's failed steps, after the plan's.
     pub then: &'a [Failure],
     /// The repositories on screen, so two with one folder name are told apart.
-    pub repositories: &'a [&'a Path],
+    pub repositories: Vec<&'a Path>,
     pub home: &'a Path,
 }
 
@@ -850,6 +854,15 @@ impl Render for Failed<'_> {
 impl Failed<'_> {
     pub fn is_empty(&self) -> bool {
         self.unanswered.is_empty() && self.failures.is_empty() && self.then.is_empty()
+    }
+
+    /// The steps that failed after the plan, which a summary under a printed plan lists alone.
+    pub fn after_the_plan(self) -> Self {
+        Self {
+            unanswered: &[],
+            failures: &[],
+            ..self
+        }
     }
 }
 
@@ -1007,7 +1020,7 @@ impl Failed<'_> {
     }
 
     fn subject(&self, step: &Step) -> String {
-        let repository = |repo| display::repository(repo, self.repositories, self.home);
+        let repository = |repo| display::repository(repo, &self.repositories, self.home);
         match step {
             Step::ScanFolder(path) | Step::Path(path) => display::folder(path, self.home),
             Step::Command(name) => name.clone(),
@@ -1616,7 +1629,7 @@ correct access rights\nand the repository exists."
             default_branches: &BTreeMap::new(),
             failures,
             then: &[],
-            repositories,
+            repositories: repositories.to_vec(),
             home: Path::new(HOME),
         };
         Styled::new(&failed, decision).to_string()

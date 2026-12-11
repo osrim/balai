@@ -16,7 +16,7 @@ use crate::config::PathTarget;
 use crate::detached;
 use crate::display;
 use crate::glob;
-use crate::plan::{self, FailedSection, Failure, Step};
+use crate::plan::{self, Failed, Failure, Step};
 use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
@@ -228,10 +228,6 @@ impl Target for Paths<'_> {
         vec![format!("remove {}", self.noun.count(self.candidates.len()))]
     }
 
-    fn questions(&self) -> usize {
-        usize::from(!self.candidates.is_empty())
-    }
-
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         let entries = self.candidates.iter().map(|entry| &*entry.path);
         self.removal.ask(prompt, &self.noun, entries, self.total())
@@ -259,26 +255,16 @@ impl Target for Paths<'_> {
         self.removal.apply(applying, batch);
     }
 
-    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
-        let plan_failures = if view.plan_view {
-            &self.failures[..]
-        } else {
-            &[]
-        };
+    fn result(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(self.removal.outcome(
             &self.noun,
-            plan_failures,
             self.home,
             (view.width, view.detail == Detail::Verbose),
         ))
     }
 
-    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
-        Box::new(FailedSection(entries::failed(
-            &self.failures,
-            &[],
-            self.home,
-        )))
+    fn failed(&self) -> Failed<'_> {
+        self.removal.failed(&self.failures, self.home)
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -289,15 +275,10 @@ impl Target for Paths<'_> {
         self.removal.freed()
     }
 
-    fn has_failed_steps(&self) -> bool {
-        !self.failures.is_empty() || self.removal.has_failed_steps()
-    }
-
     fn left_behind(&self) -> LeftBehind {
         self.removal.left_behind(
             &self.name,
-            &self.failures,
-            self.home,
+            self.failed().steps(),
             self.candidates
                 .iter()
                 .map(|candidate| (&*candidate.path, candidate.size)),
@@ -459,8 +440,7 @@ impl Paths<'_> {
         decision: Decision,
         error: &anyhow::Error,
     ) -> fmt::Result {
-        let heading = decision.style(style::HEADING);
-        writeln!(f, "{heading}Couldn't check{heading:#}")?;
+        plan::write_couldnt_check(f, decision)?;
         let error = display::escaped(&format!("{error:#}"));
         writeln!(
             f,

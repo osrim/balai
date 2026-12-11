@@ -56,7 +56,7 @@ use config::Config;
 use console::{Key, Term};
 use discovery::FailedRead;
 use error::{Hinted, Report};
-use plan::{DryRunFooter, Plan, SkippedCheck};
+use plan::{DryRunFooter, FailedSection, Plan, SkippedCheck};
 use progress::{End, Phase, Progress};
 use prompt::{Applying, Asked, Interrupted, Left};
 use question::{Field, Pressed};
@@ -238,7 +238,11 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         Ok(run) => run,
         Err(no_match) => return wrong_repos(no_match, screen),
     };
-    let questions: usize = run.targets.iter().map(|target| target.questions()).sum();
+    let questions: usize = run
+        .targets
+        .iter()
+        .map(|target| target::questions(&target.sections(view), !args.unattended))
+        .sum();
     if args.unattended || questions == 0 {
         run.print_plan(view, screen)?;
         for target in &mut run.targets {
@@ -584,7 +588,7 @@ impl Run<'_> {
         let with_questions = self
             .targets
             .iter()
-            .filter(|target| target.questions() > 0)
+            .filter(|target| target::questions(&target.sections(view), true) > 0)
             .count();
         let title = plan_view::title(
             target::run_total(self.targets.iter().map(|target| target.planned_size())),
@@ -608,7 +612,7 @@ impl Run<'_> {
     /// After a quit, removes nothing: prints the steps that failed so far, then says so.
     fn quit(&self, stopped: bool, screen: &mut Screen) -> anyhow::Result<u8> {
         for target in &self.targets {
-            screen.print(&*target.failures_before_removal())?;
+            screen.print(&FailedSection(target.failed()))?;
         }
         screen.print(&"\nNothing removed.\n".to_owned())?;
         if stopped {

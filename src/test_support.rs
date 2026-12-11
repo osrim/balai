@@ -16,6 +16,7 @@ use crate::error;
 use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
 use crate::merged::{Lookup, PullRequests};
+use crate::plan::FailedSection;
 use crate::plan::Plan;
 use crate::progress::{self, End, Phase, Progress, Silent};
 use crate::prompt::{
@@ -23,7 +24,7 @@ use crate::prompt::{
 };
 use crate::removal::{Report, Summary};
 use crate::screen::{Reflow, Render, Styled};
-use crate::target::{Detail, Target};
+use crate::target::{self, Detail, Target, View, entries};
 use crate::term::Decision;
 use crate::worktrees;
 
@@ -39,17 +40,22 @@ pub const UNICODE_PLAIN: Decision = Decision {
     unicode: true,
 };
 
-/// The summary as balai prints it, without colour, for a home of `/Users/dev`.
+/// The summary as balai prints it, without colour, for a home of `/Users/dev`, then the steps
+/// that failed after the plan.
 pub fn report(summary: &Summary) -> String {
     let report = Report {
         summary,
-        plan: None,
         repositories: &[],
         home: Path::new("/Users/dev"),
         width: 80,
         detail: Detail::Items,
     };
-    Styled::new(&report, Decision::PLAIN).to_string()
+    let failed = FailedSection(entries::failed(&[], summary.failures(), report.home));
+    format!(
+        "{}{}",
+        Styled::new(&report, Decision::PLAIN),
+        Styled::new(&failed, Decision::PLAIN)
+    )
 }
 
 #[derive(Debug)]
@@ -260,6 +266,23 @@ pub fn answer_then_apply(target: &mut dyn Target, replies: Vec<Reply>) -> (Scrip
     let mut script = Script::new(replies);
     let asked = target.ask(&mut script, &mut Launched::default());
     if asked.is_ok() {
+        let view = View {
+            width: 80,
+            dry_run: false,
+            detail: Detail::Short,
+            plan_view: false,
+        };
+        let sections = target.sections(view);
+        let actions = target::questions(&sections, false);
+        // A review asks once or twice, and an unattended run asks about none.
+        if target::questions(&sections, true) == actions {
+            assert_eq!(
+                script.questions.len(),
+                actions,
+                "a target asks one question for each action it lists"
+            );
+        }
+        drop(sections);
         target.apply(&mut script);
     }
     (script, asked)
