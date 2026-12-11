@@ -45,11 +45,12 @@ impl Moment {
     }
 }
 
-/// The notice now, from local files only; `None` when the run record can't be read.
+/// The notice now, from local files only; `None` when the run record or LaunchAgent can't be read.
 pub fn read(home: &Path) -> Option<Notice> {
     let last = Last::read(home).ok()?;
+    let schedule = schedule::read(home).ok()?;
     let changed = fs::metadata(schedule::path(home)).and_then(|metadata| metadata.modified());
-    let scheduled = schedule::read(home).ok().flatten().zip(changed.ok());
+    let scheduled = schedule.zip(changed.ok());
     let log = run_log::path(home);
     let log = log.exists().then(|| display::folder(&log, home));
     let facts = Facts {
@@ -493,6 +494,23 @@ mod tests {
         );
 
         assert_eq!(notice.map(|notice| notice.text), None);
+    }
+
+    #[test]
+    fn an_unreadable_launch_agent_shows_no_notice() {
+        let home = tempfile::tempdir().unwrap();
+        SetupError::new(
+            ago(DAY),
+            Run::Unattended,
+            &anyhow::anyhow!("can't read the config"),
+        )
+        .write(home.path())
+        .unwrap();
+        let launch_agent = schedule::path(home.path());
+        fs::create_dir_all(launch_agent.parent().unwrap()).unwrap();
+        fs::write(&launch_agent, "not a plist").unwrap();
+
+        assert_eq!(read(home.path()).map(|notice| notice.text), None);
     }
 
     #[test]
