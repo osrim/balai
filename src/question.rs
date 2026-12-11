@@ -105,28 +105,74 @@ impl<F: Field> Field for Leaving<F> {
 pub const CHECKLIST_KEYS: &str =
     "up/down to move, space to check, enter to go on, q to leave, ctrl-c to stop";
 
-/// Rows with a box each, which Space checks or unchecks, and an optional last row of an action.
+/// Rows with a box each, which Space moves to the row's next mark, and an optional last row of
+/// an action.
 pub struct Checklist {
-    rows: Vec<String>,
-    checked: Vec<bool>,
+    rows: Vec<Row>,
     action: Option<&'static str>,
     highlight: usize,
 }
 
-/// The boxes of a checklist, and whether Enter chose its action.
+/// A row of a checklist.
+pub struct Row {
+    pub text: String,
+    pub mark: Mark,
+    /// The marks Space cycles through, in order.
+    pub marks: &'static [Mark],
+    /// The line about the row while it has a mark; none for a mark not listed.
+    pub about: Vec<(Mark, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Checked,
+    /// Keeps what the config has, instead of the change the row offers.
+    Kept,
+    Unchecked,
+}
+
+pub const TWO_STATES: [Mark; 2] = [Mark::Checked, Mark::Unchecked];
+pub const THREE_STATES: [Mark; 3] = [Mark::Checked, Mark::Kept, Mark::Unchecked];
+
+impl Mark {
+    fn shown(self) -> char {
+        match self {
+            Self::Checked => 'x',
+            Self::Kept => '~',
+            Self::Unchecked => ' ',
+        }
+    }
+}
+
+/// The marks of a checklist, and whether Enter chose its action.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Checked {
-    pub boxes: Vec<bool>,
+    pub marks: Vec<Mark>,
     pub action: Option<&'static str>,
 }
 
 impl Checklist {
-    /// `rows` as (text, checked).
+    /// `rows` as (text, checked), each with a box that Space checks or unchecks.
     pub fn new(rows: Vec<(String, bool)>) -> Self {
-        let (rows, checked) = rows.into_iter().unzip();
+        Self::of(
+            rows.into_iter()
+                .map(|(text, checked)| Row {
+                    text,
+                    mark: if checked {
+                        Mark::Checked
+                    } else {
+                        Mark::Unchecked
+                    },
+                    marks: &TWO_STATES,
+                    about: Vec::new(),
+                })
+                .collect(),
+        )
+    }
+
+    pub fn of(rows: Vec<Row>) -> Self {
         Self {
             rows,
-            checked,
             action: None,
             highlight: 0,
         }
@@ -155,13 +201,15 @@ impl Field for Checklist {
                 self.highlight = (self.highlight + 1).min(self.row_count().saturating_sub(1));
             }
             Key::Char(' ') => {
-                if let Some(checked) = self.checked.get_mut(self.highlight) {
-                    *checked = !*checked;
+                if let Some(row) = self.rows.get_mut(self.highlight) {
+                    let at = row.marks.iter().position(|mark| *mark == row.mark);
+                    let next = at.map_or(0, |at| (at + 1) % row.marks.len());
+                    row.mark = row.marks[next];
                 }
             }
             Key::Enter => {
                 return Pressed::Answered(Checked {
-                    boxes: self.checked.clone(),
+                    marks: self.rows.iter().map(|row| row.mark).collect(),
                     action: self.action.filter(|_| self.highlight == self.rows.len()),
                 });
             }
@@ -177,8 +225,7 @@ impl Field for Checklist {
         let boxes = self
             .rows
             .iter()
-            .zip(&self.checked)
-            .map(|(row, checked)| format!("[{}] {row}", if *checked { 'x' } else { ' ' }));
+            .map(|row| format!("[{}] {}", row.mark.shown(), row.text));
         let action = self.action.map(|action| format!("+   {action}"));
         let rows = boxes.chain(action).enumerate().map(|(at, row)| {
             if at == self.highlight {
@@ -187,12 +234,19 @@ impl Field for Checklist {
                 format!("  {row}")
             }
         });
+        let about = self
+            .rows
+            .get(self.highlight)
+            .and_then(|row| row.about.iter().find(|(mark, _)| *mark == row.mark))
+            .map(|(_, about)| display::wrap(about, width))
+            .unwrap_or_default();
         let keys = display::wrap(CHECKLIST_KEYS, width)
             .into_iter()
             .map(|line| format!("{muted}{line}{muted:#}"));
         display::wrap_units(asked(question), width, 2)
             .into_iter()
             .chain(rows)
+            .chain(about)
             .chain(keys)
             .collect()
     }
@@ -201,8 +255,12 @@ impl Field for Checklist {
         if let Some(action) = checked.action {
             return action.to_owned();
         }
-        let count = checked.boxes.iter().filter(|checked| **checked).count();
-        format!("{count} of {}", checked.boxes.len())
+        let count = checked
+            .marks
+            .iter()
+            .filter(|mark| **mark != Mark::Unchecked)
+            .count();
+        format!("{count} of {}", checked.marks.len())
     }
 }
 
@@ -663,7 +721,7 @@ mod tests {
         assert_eq!(
             list.press(&Key::Enter),
             Pressed::Answered(Checked {
-                boxes: vec![false, true],
+                marks: vec![Mark::Unchecked, Mark::Checked],
                 action: None
             })
         );
@@ -684,7 +742,7 @@ mod tests {
         assert_eq!(
             list.press(&Key::Enter),
             Pressed::Answered(Checked {
-                boxes: vec![true, false],
+                marks: vec![Mark::Checked, Mark::Unchecked],
                 action: Some("Type another folder...")
             })
         );
@@ -710,9 +768,39 @@ mod tests {
     }
 
     #[test]
+    fn space_cycles_a_three_state_box_and_the_line_about_the_row_follows_its_mark() {
+        let mut list = Checklist::of(vec![Row {
+            text: "~/wt  depth 1 -> 2".to_owned(),
+            mark: Mark::Checked,
+            marks: &THREE_STATES,
+            about: vec![
+                (Mark::Checked, "Raised.".to_owned()),
+                (Mark::Kept, "Kept.".to_owned()),
+                (Mark::Unchecked, "Removed.".to_owned()),
+            ],
+        }]);
+        let mut shown = Vec::new();
+        for _ in 0..4 {
+            let lines = list.lines("Which folders?", 80, Decision::PLAIN);
+            shown.push((lines[1].clone(), lines[2].clone()));
+            list.press(&Key::Char(' '));
+        }
+
+        assert_eq!(
+            shown,
+            [
+                ("> [x] ~/wt  depth 1 -> 2".to_owned(), "Raised.".to_owned()),
+                ("> [~] ~/wt  depth 1 -> 2".to_owned(), "Kept.".to_owned()),
+                ("> [ ] ~/wt  depth 1 -> 2".to_owned(), "Removed.".to_owned()),
+                ("> [x] ~/wt  depth 1 -> 2".to_owned(), "Raised.".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn a_checklist_answer_reads_how_many_boxes_are_checked_or_the_action() {
         let checked = |action| Checked {
-            boxes: vec![true, false, true],
+            marks: vec![Mark::Checked, Mark::Unchecked, Mark::Kept],
             action,
         };
 

@@ -263,7 +263,7 @@ inferred and needs a source before it's built.
 | Herdr | Worktrees | `directory` under `[worktrees]` in `~/.config/herdr/config.toml`, or the file `HERDR_CONFIG_PATH` names | `~/.herdr/worktrees` | 2 |
 | RepoBar | Repositories | `localProjects.rootPath` from `repobar settings show --json`, else its user defaults, `com.steipete.repobar` | None | 1 |
 | GitHub Desktop | Repositories | Default only, its setting is in LevelDB | `~/Documents/GitHub` | 1 |
-| JetBrains IDEs | Repositories | Default only, their settings are in XML per product and version | `~/IdeaProjects` and the other `~/<Product>Projects` | 1 |
+| JetBrains IDEs | Repositories | Default only, their settings are in XML per product and version | `~/IdeaProjects`, `~/PycharmProjects`, `~/WebstormProjects`, `~/GolandProjects`, `~/PhpstormProjects`, `~/RubymineProjects`, `~/CLionProjects`, `~/RiderProjects`, `~/RustroverProjects`, `~/RustProjects`, `~/DataspellProjects`, `~/DataGripProjects`, `~/AndroidStudioProjects` | 1 |
 
 ### Targets
 

@@ -23,6 +23,10 @@ pub struct Glyph {
     pub ascii: &'static str,
 }
 
+pub const ARROW: Glyph = Glyph {
+    unicode: "→",
+    ascii: "->",
+};
 pub const DONE_MARK: Glyph = Glyph {
     unicode: "✓",
     ascii: "+",

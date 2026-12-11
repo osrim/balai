@@ -1,0 +1,8 @@
+? Which folders should balai look in for repositories?
+> [x] ~/worktrees             depth 1 -> 2  Conductor, Windsurf  2 repos
+  [x] ~/code                                                     3 repos
+  [ ] ~/conductor/workspaces  add           Conductor            1 repo
+  [ ] ~/work                  add           home scan            4 repos
+  +   Type another folder...
+~/worktrees: Conductor, Windsurf, 2 repos, looks 2 levels down.
+up/down to move, space to check, enter to go on, q to leave, ctrl-c to stop

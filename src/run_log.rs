@@ -118,17 +118,25 @@ fn open_trimmed(path: &Path) -> io::Result<File> {
 
 /// `time` in UTC, as `2026-12-10T12:00:03Z`.
 fn utc_time(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let (days, second_of_day) = (seconds / 86_400, seconds % 86_400);
-    let (year, month, day) = civil_from_days(days);
+    let second_of_day = seconds_since_epoch(time) % 86_400;
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        "{}T{:02}:{:02}:{:02}Z",
+        utc_date(time),
         second_of_day / 3600,
         second_of_day % 3600 / 60,
         second_of_day % 60
     )
+}
+
+/// The date of `time` in UTC, as `2026-12-10`.
+pub fn utc_date(time: SystemTime) -> String {
+    let (year, month, day) = civil_from_days(seconds_since_epoch(time) / 86_400);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn seconds_since_epoch(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// The date `days` after 1970-01-01, by Howard Hinnant's `civil_from_days`.

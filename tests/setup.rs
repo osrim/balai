@@ -21,6 +21,12 @@ fn config_path(fixture: &Fixture) -> PathBuf {
     fixture.root.join("home/.config/balai/config.toml")
 }
 
+fn weekly_check(fixture: &Fixture) -> PathBuf {
+    fixture
+        .root
+        .join("home/Library/Application Support/balai/weekly-check.toml")
+}
+
 fn launch_agent(fixture: &Fixture) -> PathBuf {
     fixture
         .root
@@ -102,7 +108,7 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
         "{screen}"
     );
     assert!(
-        ended.output.contains("~/code  2 repos"),
+        ended.output.contains("~/code  add  home scan  2 repos"),
         "{:?}",
         ended.output
     );
@@ -287,6 +293,7 @@ fn q_or_escape_leaves_with_nothing_saved_and_exit_0() {
         assert_eq!(ended.status.code(), Some(0), "{keys:?}: {screen}");
         assert!(screen.ends_with("Nothing saved."), "{keys:?}: {screen}");
         assert!(!config_path(&fixture).exists(), "{keys:?}");
+        assert!(!weekly_check(&fixture).exists(), "{keys:?}");
         assert!(!launch_agent(&fixture).exists(), "{keys:?}");
         assert_eq!(launchctl_calls(&fixture), "", "{keys:?}");
     }
@@ -409,12 +416,12 @@ fn the_home_scan_never_suggests_a_folder_never_suggest_leaves_out() {
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert!(
-        ended.output.contains("~/code     1 repo"),
+        ended.output.contains("~/code     add  home scan  1 repo"),
         "{:?}",
         ended.output
     );
     assert!(
-        ended.output.contains("~/scratch  1 repo"),
+        ended.output.contains("~/scratch  add  home scan  1 repo"),
         "{:?}",
         ended.output
     );
@@ -810,4 +817,161 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
     );
     assert!(!launch_agent(&fixture).exists());
     assert_eq!(launchctl_calls(&fixture), "");
+}
+
+/// Today's date in UTC, as `weekly-check.toml` writes it.
+fn today() -> String {
+    let output = Command::new("date")
+        .args(["-u", "+%F"])
+        .output()
+        .expect("date runs");
+    String::from_utf8(output.stdout)
+        .expect("a date")
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn a_tools_folder_starts_unchecked_says_the_weekly_check_asks_again_and_saving_writes_the_date() {
+    let fixture = first_run();
+    let home = fixture.root.join("home");
+    init_repo(&home.join("conductor/workspaces/app/feature"));
+    let pty = Pty::with_size(120, 24);
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert!(
+        ended
+            .output
+            .contains("[ ] ~/conductor/workspaces  add  Conductor  1 repo"),
+        "{:?}",
+        ended.output
+    );
+    assert!(
+        ended.output.contains(
+            "~/conductor/workspaces: Conductor, 1 repo, looks 2 levels down. \
+             Unchecked, the weekly check asks again."
+        ),
+        "{:?}",
+        ended.output
+    );
+    assert_eq!(
+        fs::read_to_string(config_path(&fixture)).expect("the config"),
+        "scan_folders = []\n"
+    );
+    assert_eq!(
+        fs::read_to_string(weekly_check(&fixture)).expect("the weekly check's date"),
+        format!("last_check = {}\n", today())
+    );
+}
+
+#[test]
+fn a_checked_tools_folder_is_written_with_its_depth() {
+    let fixture = first_run();
+    init_repo(&fixture.root.join("home/conductor/workspaces/app/feature"));
+    let pty = Pty::with_size(120, 24);
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.press(SPACE);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_eq!(
+        fs::read_to_string(config_path(&fixture)).expect("the config"),
+        "scan_folders = [{ path = \"~/conductor/workspaces\", depth = 2 }]\n"
+    );
+}
+
+/// Runs setup on a config whose `~/conductor/workspaces` scan folder is too shallow, presses
+/// Space `spaces` times on its row, and returns the config setup saved.
+fn too_shallow_with(spaces: usize) -> (Ended, String) {
+    let fixture = Fixture::new();
+    let home = fixture.root.join("home");
+    init_repo(&home.join("conductor/workspaces/app/feature"));
+    init_repo(&home.join("conductor/workspaces/lib"));
+    init_repo(&home.join("code/app"));
+    fixture.write_config(
+        "scan_folders = [\n  \"~/conductor/workspaces\", # Conductor\n  \"~/code\", # mine\n]\n",
+    );
+    let pty = Pty::with_size(120, 24);
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+    session.wait_for_question(FOLDERS_QUESTION);
+    for _ in 0..spaces {
+        session.press(SPACE);
+    }
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+    let config = fs::read_to_string(config_path(&fixture)).expect("the config");
+    (ended, config)
+}
+
+#[test]
+fn a_scan_folder_too_shallow_for_a_tool_starts_on_its_new_depth() {
+    let (ended, config) = too_shallow_with(0);
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert!(
+        ended
+            .output
+            .contains("[x] ~/conductor/workspaces  depth 1 \u{2192} 2  Conductor  1 repo"),
+        "{:?}",
+        ended.output
+    );
+    assert!(
+        ended
+            .output
+            .contains("[x] ~/code                                          1 repo"),
+        "{:?}",
+        ended.output
+    );
+    assert_eq!(
+        config,
+        "scan_folders = [\n  { path = \"~/conductor/workspaces\", depth = 2 }, # Conductor\n  \
+         \"~/code\", # mine\n]\n"
+    );
+}
+
+#[test]
+fn space_keeps_a_too_shallow_scan_folders_depth_then_removes_it() {
+    let (ended, config) = too_shallow_with(1);
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert!(
+        ended.output.contains(
+            "~/conductor/workspaces: Conductor, 1 repo, looks 1 level down. \
+             Kept at depth 1, the weekly check asks again."
+        ),
+        "{:?}",
+        ended.output
+    );
+    assert_eq!(
+        config,
+        "scan_folders = [\n  \"~/conductor/workspaces\", # Conductor\n  \"~/code\", # mine\n]\n"
+    );
+
+    let (ended, config) = too_shallow_with(2);
+
+    assert!(
+        ended
+            .output
+            .contains("~/conductor/workspaces: Conductor, 1 repo. Unchecked, setup removes it."),
+        "{:?}",
+        ended.output
+    );
+    assert_eq!(config, "scan_folders = [\n  \"~/code\", # mine\n]\n");
 }

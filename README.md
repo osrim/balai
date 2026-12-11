@@ -140,7 +140,10 @@ After you update balai, save the zsh or fish script again.
 ## Usage
 
 Before the first run, run `balai setup`. It suggests scan folders from the
-repositories under your home folder, and asks whether to turn on the
+folders where known developer tools keep repositories and worktrees, such as
+Conductor's `~/conductor/workspaces`, and from the repositories under your home
+folder. A suggestion starts unchecked, and a scan folder too shallow for a
+tool's folder starts on the deeper depth. Then setup asks whether to turn on the
 [schedule](#schedule). While the schedule is on, it also asks which targets
 run unattended and whether unattended runs fetch. It writes the
 [config](#config), and the LaunchAgent when the schedule is on.
@@ -231,8 +234,7 @@ while the Mac was shut down doesn't happen, and balai doesn't catch up.
 balai reads `~/.config/balai/config.toml`, or
 `$XDG_CONFIG_HOME/balai/config.toml` when you set `XDG_CONFIG_HOME`.
 `balai setup` writes the file. Run it again to change your answers: it changes
-only the keys it asks about, and keeps your comments, except those inside a
-`scan_folders` list whose folders change. A minimal config:
+only the keys it asks about, and keeps your comments. A minimal config:
 
 ```toml
 scan_folders = ["~/projects"]
