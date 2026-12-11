@@ -777,7 +777,7 @@ its prompt on the normal screen.
   `/opt/homebrew`, or inside a VM. One exception: a path target may remove
   an entry inside `/private/tmp` that the current user owns, but never
   `/private/tmp` itself, nor an entry that is, holds, or sits inside a git
-  checkout.
+  checkout, nor `$TMPDIR`, an entry that holds it, or an entry inside it.
   Worktrees get no such exception.
   balai checks a worktree against this rule twice. When it builds the plan,
   it lists a clean landed worktree outside `$HOME` as skipped, which keeps

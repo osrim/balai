@@ -510,6 +510,7 @@ mod tests {
         let tmp = Tmp {
             root: home.outside.join("tmp"),
             uid: rustix::process::getuid().as_raw(),
+            tmpdir: None,
         };
         fs::create_dir_all(&tmp.root).unwrap();
         let target = PathTarget {

@@ -30,6 +30,7 @@ impl Fixture {
         fs::create_dir_all(root.join("home/worktrees")).expect("worktrees dir");
         fs::create_dir_all(root.join("bin")).expect("bin dir");
         fs::create_dir_all(root.join("tmp")).expect("tmp dir");
+        fs::create_dir_all(root.join("tmpdir")).expect("TMPDIR");
         symlink(installed("git"), root.join("bin/git")).expect("git on the test PATH");
         let fixture = Self { _dir: dir, root };
         fixture.write_script(
@@ -287,6 +288,7 @@ exec \"{real}\" \"$@\"\n",
             .env("GIT_SSH_COMMAND", self.root.join("bin/ssh"))
             .env("GIT_SSH_VARIANT", "simple")
             .env("BALAI_TEST_TMP", self.tmp())
+            .env("TMPDIR", self.root.join("tmpdir"))
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("COLUMNS")
             .env_remove("NO_COLOR")

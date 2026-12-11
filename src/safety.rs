@@ -21,6 +21,8 @@ pub fn tmp_root() -> PathBuf {
 pub struct Tmp {
     pub root: PathBuf,
     pub uid: u32,
+    /// `$TMPDIR` resolved, which stays with the apps that keep live state there.
+    pub tmpdir: Option<PathBuf>,
 }
 
 impl Tmp {
@@ -28,6 +30,7 @@ impl Tmp {
         Self {
             root: tmp_root(),
             uid: rustix::process::getuid().as_raw(),
+            tmpdir: env::var_os("TMPDIR").and_then(|tmpdir| Path::new(&tmpdir).canonicalize().ok()),
         }
     }
 
@@ -71,6 +74,13 @@ pub fn removable_match(path: &Path, home: &Path, tmp: &Tmp) -> Result<Allowed> {
     let entry = removable_entry(path, home, Some(tmp))?;
     if !entry.starts_with(&tmp.root) {
         return Ok(Allowed::InsideHome);
+    }
+    if tmp
+        .tmpdir
+        .as_ref()
+        .is_some_and(|tmpdir| entry.starts_with(tmpdir) || tmpdir.starts_with(&entry))
+    {
+        bail!("refused to remove $TMPDIR or a path in it");
     }
     let inside_a_checkout = entry
         .ancestors()
@@ -251,6 +261,7 @@ mod tests {
         Tmp {
             root,
             uid: rustix::process::getuid().as_raw(),
+            tmpdir: None,
         }
     }
 
@@ -304,6 +315,21 @@ mod tests {
         let error = match_refusal(&checkout.join("results"), &dirs, &tmp);
 
         assert!(error.contains("git checkout"), "{error}");
+    }
+
+    #[test]
+    fn tmpdir_an_entry_that_holds_it_and_an_entry_inside_it_are_refused() {
+        let dirs = dirs();
+        let mut tmp = tmp(&dirs);
+        let tmpdir = tmp.root.join("short/tmpdir");
+        fs::create_dir_all(tmpdir.join("cache")).unwrap();
+        tmp.tmpdir = Some(tmpdir.clone());
+
+        for path in [&tmpdir, &tmp.root.join("short"), &tmpdir.join("cache")] {
+            let error = match_refusal(path, &dirs, &tmp);
+
+            assert!(error.contains("$TMPDIR"), "{error}");
+        }
     }
 
     #[test]
