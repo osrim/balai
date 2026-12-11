@@ -74,7 +74,8 @@ struct Source {
     path: PathBuf,
     depth: NonZeroU32,
     tools: Vec<&'static str>,
-    /// What [`repositories`] finds under the folder at its depth, read once.
+    /// The git common folders of the repositories under the folder, read once: at a tool's depth,
+    /// or as the scan of the home folder found them before its deadline.
     repositories: Vec<PathBuf>,
 }
 
@@ -120,7 +121,13 @@ pub fn read(home: &Path) -> Sources {
         for folder in tool.folders {
             match fs::canonicalize(home.join(folder)) {
                 Ok(path) if path != resolved_home && path.is_dir() => {
-                    sources.add(format!("~/{folder}"), path, depth, Some(tool.name));
+                    sources.add(
+                        format!("~/{folder}"),
+                        path,
+                        depth,
+                        Some(tool.name),
+                        Vec::new(),
+                    );
                 }
                 _ => {}
             }
@@ -130,10 +137,19 @@ pub fn read(home: &Path) -> Sources {
     for found in scan.found {
         let path = fs::canonicalize(&found.folder).unwrap_or(found.folder);
         let written = display::tilde(&path, &resolved_home);
-        sources.add(written, path, NonZeroU32::MIN, None);
+        let repositories = found
+            .repositories
+            .iter()
+            .filter_map(|repository| common_dir(repository))
+            .collect();
+        sources.add(written, path, NonZeroU32::MIN, None, repositories);
     }
     sources.home_scan_stopped_early = scan.stopped_early;
-    for source in &mut sources.folders {
+    for source in sources
+        .folders
+        .iter_mut()
+        .filter(|source| !source.tools.is_empty())
+    {
         source.repositories = repositories(&[ScanFolder {
             path: source.path.clone(),
             depth: source.depth,
@@ -144,13 +160,14 @@ pub fn read(home: &Path) -> Sources {
 
 impl Sources {
     /// Names `path` from `tool`, or from the scan of the home folder for `None`, merged into the
-    /// entry of the same folder.
+    /// entry of the same folder, whose tool depth `read` walks later.
     fn add(
         &mut self,
         written: String,
         path: PathBuf,
         depth: NonZeroU32,
         tool: Option<&'static str>,
+        repositories: Vec<PathBuf>,
     ) {
         match self.folders.iter_mut().find(|source| source.path == path) {
             Some(source) => {
@@ -164,7 +181,7 @@ impl Sources {
                 path,
                 depth,
                 tools: tool.into_iter().collect(),
-                repositories: Vec::new(),
+                repositories,
             }),
         }
     }

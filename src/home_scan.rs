@@ -14,7 +14,8 @@ const LEFT_OUT: [&str; 4] = ["Library", "Pictures", "Music", "Movies"];
 #[derive(Debug, PartialEq)]
 pub struct Found {
     pub folder: PathBuf,
-    pub repositories: usize,
+    /// The ones the scan read before its deadline.
+    pub repositories: Vec<PathBuf>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -33,7 +34,7 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
     let mut folders = VecDeque::from([(home.to_path_buf(), 0)]);
     let mut stopped_early = false;
     while let Some((folder, level)) = folders.pop_front() {
-        let mut repositories = 0;
+        let mut repositories = Vec::new();
         for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
             if Instant::now() >= deadline {
                 stopped_early = true;
@@ -43,13 +44,13 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
                 continue;
             };
             match Kind::of(&subfolder) {
-                Kind::Repository => repositories += 1,
+                Kind::Repository => repositories.push(subfolder),
                 Kind::LinkedWorktree => {}
                 Kind::Folder if level + 1 < LEVELS => folders.push_back((subfolder, level + 1)),
                 Kind::Folder => {}
             }
         }
-        if repositories > 0 {
+        if !repositories.is_empty() {
             found.push(Found {
                 folder,
                 repositories,
@@ -183,15 +184,19 @@ mod tests {
             scan(&self.path(""), Instant::now() + Duration::from_secs(10))
         }
 
-        fn found(&self, folders: &[(&str, usize)]) -> Vec<Found> {
+        fn found(&self, folders: &[(&str, usize)]) -> Vec<(PathBuf, usize)> {
             folders
                 .iter()
-                .map(|(folder, repositories)| Found {
-                    folder: self.path(folder),
-                    repositories: *repositories,
-                })
+                .map(|(folder, repositories)| (self.path(folder), *repositories))
                 .collect()
         }
+    }
+
+    fn counts(found: &[Found]) -> Vec<(PathBuf, usize)> {
+        found
+            .iter()
+            .map(|found| (found.folder.clone(), found.repositories.len()))
+            .collect()
     }
 
     #[test]
@@ -213,7 +218,7 @@ mod tests {
 
         let scan = home.scan();
 
-        assert_eq!(scan.found, home.found(&[("code", 3)]));
+        assert_eq!(counts(&scan.found), home.found(&[("code", 3)]));
         assert!(!scan.stopped_early);
     }
 
@@ -248,7 +253,7 @@ mod tests {
 
         let scan = home.scan();
 
-        assert_eq!(scan.found, home.found(&[("code", 1)]));
+        assert_eq!(counts(&scan.found), home.found(&[("code", 1)]));
     }
 
     #[test]
@@ -260,7 +265,7 @@ mod tests {
 
         let scan = home.scan();
 
-        assert_eq!(scan.found, home.found(&[("", 1), ("a/b", 1)]));
+        assert_eq!(counts(&scan.found), home.found(&[("", 1), ("a/b", 1)]));
     }
 
     #[test]
@@ -280,7 +285,7 @@ mod tests {
 
         let scan = home.scan();
 
-        assert_eq!(scan.found, home.found(&[("code", 1)]));
+        assert_eq!(counts(&scan.found), home.found(&[("code", 1)]));
     }
 
     fn left_out(home: &Home, patterns: &[&str]) -> LeftOut {
