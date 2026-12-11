@@ -1,6 +1,5 @@
 balai <version>
-Cleans up after git and your coding
-agents
+Sweeps up after your coding agents
 ────────────────────────────────────────
 Last clean  never
 Automatic   off
