@@ -146,7 +146,7 @@ impl Target for Worktrees<'_> {
             worktrees: self,
             width: view.width,
             plan_view: view.plan_view,
-            names_branches: view.detail != Detail::Short,
+            detail: view.detail,
         })
     }
 
@@ -301,7 +301,7 @@ struct Outcome<'a> {
     worktrees: &'a Worktrees<'a>,
     width: usize,
     plan_view: bool,
-    names_branches: bool,
+    detail: Detail,
 }
 
 impl Render for Outcome<'_> {
@@ -318,7 +318,7 @@ impl Render for Outcome<'_> {
             repositories: &plan.repositories(),
             home,
             width: self.width,
-            names_branches: self.names_branches,
+            detail: self.detail,
         }
         .render(f, decision)
     }

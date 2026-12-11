@@ -11,6 +11,7 @@ use crate::prompt::{Applying, Prompt};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
+use crate::target::Detail;
 use crate::term::Decision;
 use crate::worktree_removal::{self, Authorization, ChangedSincePlan, Outcome};
 use crate::worktrees;
@@ -270,8 +271,9 @@ pub struct Report<'a> {
     pub repositories: &'a [&'a Path],
     pub home: &'a Path,
     pub width: usize,
-    /// Names each deleted branch, where the short summary only counts them.
-    pub names_branches: bool,
+    /// Short counts the deleted branches, Items names them, and Verbose also lists each
+    /// removed worktree.
+    pub detail: Detail,
 }
 
 impl Render for Report<'_> {
@@ -284,11 +286,16 @@ impl Render for Report<'_> {
             for line in display::wrap_hanging(&result, self.width, 2) {
                 writeln!(f, "{heading}{line}{heading:#}")?;
             }
+            if self.detail == Detail::Verbose {
+                for worktree in &summary.removed_worktrees {
+                    writeln!(f, "  {}", display::folder(worktree, self.home))?;
+                }
+            }
         } else if summary.asked {
             writeln!(f, "\nNothing removed.")?;
         }
         let branches = plural(summary.deleted_branches.len(), "branch", "branches");
-        if !summary.deleted_branches.is_empty() && !self.names_branches {
+        if !summary.deleted_branches.is_empty() && self.detail == Detail::Short {
             writeln!(f, "Deleted {branches}.")?;
         } else if let Some((last, others)) = summary.deleted_branches.split_last() {
             let label = format!("Deleted {branches}:");
@@ -452,7 +459,7 @@ mod tests {
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
-            names_branches: true,
+            detail: Detail::Items,
         };
         Styled::new(&report, decision).to_string()
     }
@@ -527,7 +534,7 @@ mod tests {
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
-            names_branches: false,
+            detail: Detail::Short,
         };
 
         assert_eq!(
@@ -653,7 +660,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             repositories: &[],
             home: Path::new("/Users/dev"),
             width,
-            names_branches: true,
+            detail: Detail::Items,
         };
         let shown = Styled::new(&report, Decision::PLAIN).to_string();
         shown
@@ -800,7 +807,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 48,
-            names_branches: true,
+            detail: Detail::Items,
         };
 
         let shown = Styled::new(&report, STYLED).to_string();

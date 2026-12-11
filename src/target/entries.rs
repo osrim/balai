@@ -43,8 +43,8 @@ impl Noun {
 pub struct Removal {
     asked: bool,
     approved: bool,
-    removed: usize,
-    kept: usize,
+    removed: Vec<PathBuf>,
+    kept: Vec<PathBuf>,
     freed: Size,
     failures: Vec<Failure>,
 }
@@ -65,19 +65,19 @@ pub struct Batch<'a> {
 
 impl Removal {
     /// Asks once to remove the `entries`, which weigh `total`; asks nothing without entries.
-    pub fn ask(
+    pub fn ask<'p>(
         &mut self,
         prompt: &mut dyn Prompt,
         noun: &Noun,
-        entries: usize,
+        entries: impl Iterator<Item = &'p Path>,
         total: Size,
     ) -> Result<()> {
-        if entries == 0 {
+        self.kept = entries.map(Path::to_owned).collect();
+        if self.kept.is_empty() {
             return Ok(());
         }
         self.asked = true;
-        self.kept = entries;
-        let question = format!("Remove {} ({total})?", noun.count(entries));
+        let question = format!("Remove {} ({total})?", noun.count(self.kept.len()));
         self.approved = prompt.confirm(&question)?;
         Ok(())
     }
@@ -85,7 +85,7 @@ impl Removal {
     /// Removes every entry when the question was answered yes.
     pub fn apply(&mut self, applying: &mut dyn Applying, batch: Batch) {
         if self.approved {
-            self.kept = 0;
+            self.kept.clear();
             self.remove_each(applying, batch);
         }
     }
@@ -105,10 +105,10 @@ impl Removal {
             });
             match removed {
                 Ok(true) => {
-                    self.removed += 1;
+                    self.removed.push(path.to_owned());
                     self.freed = self.freed + size;
                 }
-                Ok(false) => self.kept += 1,
+                Ok(false) => self.kept.push(path.to_owned()),
                 Err(error) => self.failures.push(Failure {
                     step: Step::Path(path.to_owned()),
                     error,
@@ -120,12 +120,17 @@ impl Removal {
     }
 
     fn row(&self, noun: &Noun) -> End {
-        let removed = (self.removed > 0)
-            .then(|| format!("Removed {} · {}", noun.count(self.removed), self.freed));
+        let removed = (!self.removed.is_empty()).then(|| {
+            format!(
+                "Removed {} · {}",
+                noun.count(self.removed.len()),
+                self.freed
+            )
+        });
         match (removed, self.failures.len()) {
             (Some(removed), 0) => End::Done(removed),
             (Some(removed), failed) => End::Failed(format!("{removed} · {failed} failed")),
-            (None, 0) => End::Done(format!("Kept {}", noun.count(self.kept))),
+            (None, 0) => End::Done(format!("Kept {}", noun.count(self.kept.len()))),
             (None, failed) => End::Failed(format!("Couldn't remove {}", noun.count(failed))),
         }
     }
@@ -136,7 +141,7 @@ impl Removal {
 
     /// The space the removals freed, `None` when they removed nothing.
     pub fn freed(&self) -> Option<Size> {
-        (self.removed > 0).then_some(self.freed)
+        (!self.removed.is_empty()).then_some(self.freed)
     }
 
     /// The failed steps, the plan's `plan_failures` first, and the `entries` after a no, for
@@ -159,14 +164,14 @@ impl Removal {
         }
     }
 
-    /// What the run removed and kept, after the questions; with `plan_failures`, the plan's
-    /// failed steps lead the Failed section.
+    /// What the run removed and kept, after the questions, each path too when `lists_items`;
+    /// with `plan_failures`, the plan's failed steps lead the Failed section.
     pub fn outcome<'a>(
         &'a self,
         noun: &'a Noun,
         plan_failures: &'a [Failure],
         home: &'a Path,
-        width: usize,
+        (width, lists_items): (usize, bool),
     ) -> Outcome<'a> {
         Outcome {
             removal: self,
@@ -174,6 +179,7 @@ impl Removal {
             plan_failures,
             home,
             width,
+            lists_items,
         }
     }
 }
@@ -210,6 +216,18 @@ pub struct Outcome<'a> {
     plan_failures: &'a [Failure],
     home: &'a Path,
     width: usize,
+    lists_items: bool,
+}
+
+impl Outcome<'_> {
+    fn list(&self, f: &mut fmt::Formatter<'_>, paths: &[PathBuf]) -> fmt::Result {
+        if self.lists_items {
+            for path in paths {
+                writeln!(f, "  {}", display::folder(path, self.home))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Render for Outcome<'_> {
@@ -220,21 +238,23 @@ impl Render for Outcome<'_> {
             return failed.render(f, decision);
         }
         writeln!(f)?;
-        if removal.removed > 0 {
+        if !removal.removed.is_empty() {
             let heading = decision.style(style::HEADING);
             let result = format!(
                 "Removed {}. Freed {}.",
-                self.noun.count(removal.removed),
+                self.noun.count(removal.removed.len()),
                 removal.freed
             );
             for line in display::wrap_hanging(&result, self.width, 2) {
                 writeln!(f, "{heading}{line}{heading:#}")?;
             }
+            self.list(f, &removal.removed)?;
         }
-        if removal.kept > 0 {
-            writeln!(f, "Kept {}.", self.noun.count(removal.kept))?;
+        if !removal.kept.is_empty() {
+            writeln!(f, "Kept {}.", self.noun.count(removal.kept.len()))?;
+            self.list(f, &removal.kept)?;
         }
-        if removal.removed == 0 && removal.kept == 0 {
+        if removal.removed.is_empty() && removal.kept.is_empty() {
             writeln!(f, "Nothing removed.")?;
         }
         failed.render(f, decision)

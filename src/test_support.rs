@@ -23,7 +23,7 @@ use crate::prompt::{
 };
 use crate::removal::{Report, Summary};
 use crate::screen::{Reflow, Render, Styled};
-use crate::target::Target;
+use crate::target::{Detail, Target};
 use crate::term::Decision;
 use crate::worktrees;
 
@@ -47,7 +47,7 @@ pub fn report(summary: &Summary) -> String {
         repositories: &[],
         home: Path::new("/Users/dev"),
         width: 80,
-        names_branches: true,
+        detail: Detail::Items,
     };
     Styled::new(&report, Decision::PLAIN).to_string()
 }

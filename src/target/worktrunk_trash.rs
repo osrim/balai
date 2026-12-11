@@ -161,7 +161,7 @@ impl Target for WorktrunkTrash<'_> {
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let entries = self.entries.len();
+        let entries = self.entries.iter().map(|entry| &*entry.path);
         self.removal.ask(prompt, &self.noun, entries, self.total())
     }
 
@@ -188,10 +188,12 @@ impl Target for WorktrunkTrash<'_> {
         } else {
             &[]
         };
-        Box::new(
-            self.removal
-                .outcome(&self.noun, plan_failures, self.home, view.width),
-        )
+        Box::new(self.removal.outcome(
+            &self.noun,
+            plan_failures,
+            self.home,
+            (view.width, view.detail == Detail::Verbose),
+        ))
     }
 
     fn failures_before_removal(&self) -> Box<dyn Render + '_> {

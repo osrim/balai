@@ -216,7 +216,7 @@ impl Target for Paths<'_> {
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let entries = self.candidates.len();
+        let entries = self.candidates.iter().map(|entry| &*entry.path);
         self.removal.ask(prompt, &self.noun, entries, self.total())
     }
 
@@ -248,10 +248,12 @@ impl Target for Paths<'_> {
         } else {
             &[]
         };
-        Box::new(
-            self.removal
-                .outcome(&self.noun, plan_failures, self.home, view.width),
-        )
+        Box::new(self.removal.outcome(
+            &self.noun,
+            plan_failures,
+            self.home,
+            (view.width, view.detail == Detail::Verbose),
+        ))
     }
 
     fn failures_before_removal(&self) -> Box<dyn Render + '_> {
@@ -1056,6 +1058,32 @@ mod tests {
         );
         assert_eq!(paths.freed(), Some(total));
         assert!(!paths.has_failed_steps());
+    }
+
+    #[test]
+    fn the_verbose_summary_lists_each_path_removed_and_kept() {
+        let home = Home::new();
+        home.file("logs/one.log", 10, OLD);
+        let target = home.target(&["logs/*"]);
+        let verbose = View {
+            detail: Detail::Verbose,
+            ..VIEW
+        };
+        let mut removed = planned(&target, &home);
+        let mut kept = planned(&target, &home);
+
+        apply(&mut removed, vec![Reply::Yes]).1.unwrap();
+        apply(&mut kept, vec![Reply::No]).1.unwrap();
+
+        let total = removed.total();
+        assert_eq!(
+            render(&*removed.outcome(verbose)),
+            format!("\nRemoved 1 Codex temporary checkout. Freed {total}.\n  ~/logs/one.log\n")
+        );
+        assert_eq!(
+            render(&*kept.outcome(verbose)),
+            "\nKept 1 Codex temporary checkout.\n  ~/logs/one.log\n"
+        );
     }
 
     #[test]

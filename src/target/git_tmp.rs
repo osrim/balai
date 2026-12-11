@@ -188,8 +188,8 @@ impl Target for GitTmp<'_> {
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let files = self.files.len();
-        self.removal.ask(prompt, &self.noun, files, self.total())
+        let entries = self.files.iter().map(|entry| &*entry.path);
+        self.removal.ask(prompt, &self.noun, entries, self.total())
     }
 
     fn apply(&mut self, applying: &mut dyn Applying) {
@@ -216,10 +216,12 @@ impl Target for GitTmp<'_> {
         } else {
             &[]
         };
-        Box::new(
-            self.removal
-                .outcome(&self.noun, plan_failures, self.home, view.width),
-        )
+        Box::new(self.removal.outcome(
+            &self.noun,
+            plan_failures,
+            self.home,
+            (view.width, view.detail == Detail::Verbose),
+        ))
     }
 
     fn failures_before_removal(&self) -> Box<dyn Render + '_> {
