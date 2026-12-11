@@ -14,6 +14,7 @@ mod identity;
 mod keys;
 mod landed;
 mod lock;
+mod notice;
 mod plan;
 mod plan_view;
 mod pool;

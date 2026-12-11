@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use fixture::{Fixture, git_dir};
+use fixture::{Fixture, age_worktree, commit, git_dir};
 use pty::{Ended, Pty, QUIT_HINT, assert_snapshot};
 
 /// Bare balai on a UTF-8 colour terminal, started by a shell that printed a line first.
@@ -54,6 +54,24 @@ fn bare_balai_draws_the_home_screen_at_the_top_and_q_leaves_it_above_the_prompt(
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert_snapshot("home-34.txt", &screen(&ended));
     assert!(ended.screen.cursor_visible);
+}
+
+#[test]
+fn a_notice_line_between_the_banner_and_the_entries_says_what_an_unattended_run_left() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let review = fixture.worktree(&repo, "work");
+    commit(&review, "work.txt");
+    age_worktree(&review);
+    let unattended = fixture
+        .command(&["clean", "--unattended"])
+        .output()
+        .expect("balai runs");
+    assert_eq!(unattended.status.code(), Some(0), "{unattended:?}");
+
+    let ended = press_on_home(&fixture, &[("NO_COLOR", "1")], &["q"]);
+
+    assert_snapshot("home-69-notice.txt", &screen(&ended));
 }
 
 const ESCAPE: &str = "\x1b";

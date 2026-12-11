@@ -8,6 +8,7 @@ use console::Key;
 use crate::cli::CleanArgs;
 use crate::config;
 use crate::keys::{self, Event, Keys};
+use crate::notice::{self, Notice};
 use crate::screen::Screen;
 use crate::setup;
 use crate::style::{self, Glyph};
@@ -71,7 +72,8 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     }
     config::read(&config_path, &home)?;
     let decision = screen.decisions().1;
-    let chosen = choose(screen, decision)?;
+    let notice = notice::read(&home);
+    let chosen = choose(screen, decision, notice.as_ref())?;
     let err = screen.err()?;
     let Some(entry) = chosen else {
         writeln!(err)?;
@@ -92,7 +94,11 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     }
 }
 
-fn choose(screen: &mut Screen, decision: Decision) -> Result<Option<&'static Entry>> {
+fn choose(
+    screen: &mut Screen,
+    decision: Decision,
+    notice: Option<&Notice>,
+) -> Result<Option<&'static Entry>> {
     let mut keys = Keys::open()?;
     let mut selected = 0;
     loop {
@@ -100,7 +106,7 @@ fn choose(screen: &mut Screen, decision: Decision) -> Result<Option<&'static Ent
         let err = screen.err()?;
         let drawn = too_small
             .clone()
-            .unwrap_or_else(|| frame(selected, decision));
+            .unwrap_or_else(|| frame(selected, decision, notice));
         write!(err, "{TO_THE_TOP}{ERASE_BELOW}{drawn}")?;
         err.flush()?;
         let Event::Key(key) = keys.next()? else {
@@ -140,8 +146,8 @@ const MOVE_KEYS: Glyph = Glyph {
     ascii: "up/down",
 };
 
-/// The home screen with the entry at `selected` marked, without a trailing newline.
-fn frame(selected: usize, decision: Decision) -> String {
+/// The home screen with the notice and the entry at `selected` marked, without a trailing newline.
+fn frame(selected: usize, decision: Decision, notice: Option<&Notice>) -> String {
     let paint = |role: Style, text: &str| {
         let style = decision.style(role);
         format!("{style}{text}{style:#}")
@@ -163,6 +169,15 @@ fn frame(selected: usize, decision: Decision) -> String {
         })
         .collect();
     lines.push(String::new());
+    if let Some(notice) = notice {
+        let role = if notice.warning {
+            style::WARN
+        } else {
+            Style::new()
+        };
+        lines.push(paint(role, &notice.text));
+        lines.push(String::new());
+    }
     for (index, entry) in ENTRIES.iter().enumerate() {
         let label = format!("{}  {:<9} {}", index + 1, entry.name, entry.description);
         lines.push(if index == selected {

@@ -1,10 +1,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use toml::value::Datetime;
+use toml::value::{Datetime, Offset};
 
 use crate::run_log;
 use crate::size::Size;
@@ -37,6 +37,13 @@ pub struct SetupError {
     pub at: Datetime,
     pub run: Run,
     pub error: String,
+}
+
+/// The last run record: a finished run's, or a setup error's.
+#[derive(Debug, PartialEq)]
+pub enum Last {
+    Finished(Record),
+    Stopped(SetupError),
 }
 
 /// A candidate the run left for a person, with why.
@@ -147,6 +154,43 @@ impl SetupError {
     }
 }
 
+impl Last {
+    /// The last record; `None` when there is none, an error when it can't be read.
+    pub fn read(home: &Path) -> anyhow::Result<Option<Self>> {
+        let text = match fs::read_to_string(path(home)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let last = match toml::from_str(&text) {
+            Ok(record) => Self::Finished(record),
+            Err(_) => Self::Stopped(toml::from_str(&text)?),
+        };
+        Ok(Some(last))
+    }
+
+    /// When the run happened; `None` for a time that isn't a full UTC date and time.
+    pub fn at(&self) -> Option<SystemTime> {
+        let at = match self {
+            Self::Finished(record) => &record.at,
+            Self::Stopped(error) => &error.at,
+        };
+        let (Some(date), Some(time), Some(Offset::Z)) = (at.date, at.time, at.offset) else {
+            return None;
+        };
+        let days = run_log::days_from_civil(date.year.into(), date.month.into(), date.day.into())?;
+        let seconds = u64::from(time.hour) * 3600 + u64::from(time.minute) * 60;
+        Some(UNIX_EPOCH + Duration::from_secs(days * 86_400 + seconds + u64::from(time.second?)))
+    }
+
+    pub fn run(&self) -> Run {
+        match self {
+            Self::Finished(record) => record.run,
+            Self::Stopped(error) => error.run,
+        }
+    }
+}
+
 fn toml_time(at: SystemTime) -> Datetime {
     run_log::utc_time(at)
         .parse()
@@ -172,7 +216,6 @@ pub fn path(home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, UNIX_EPOCH};
 
     fn record() -> Record {
         let size = Size {
@@ -219,6 +262,28 @@ mod tests {
             text.starts_with("at = 2026-12-10T22:28:33Z\nrun = \"interactive\"\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_last_record_reads_back_as_a_finished_run_a_setup_error_or_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(matches!(Last::read(home.path()), Ok(None)));
+
+        record().write(home.path()).unwrap();
+        assert_eq!(
+            Last::read(home.path()).unwrap(),
+            Some(Last::Finished(record()))
+        );
+
+        let at = UNIX_EPOCH + Duration::from_secs(1_796_941_713);
+        let error = SetupError::new(at, Run::Unattended, &anyhow::anyhow!("no config"));
+        error.write(home.path()).unwrap();
+        let last = Last::read(home.path()).unwrap().unwrap();
+        assert_eq!(last.at(), Some(at));
+        assert_eq!(last, Last::Stopped(error));
+
+        fs::write(path(home.path()), "at = 2026-12-10T22:28:33Z\n").unwrap();
+        assert!(Last::read(home.path()).is_err());
     }
 
     #[test]
