@@ -3,7 +3,7 @@ use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::worktrees;
+use crate::{glob, worktrees};
 
 /// How many levels below the home folder the scan looks for repositories.
 const LEVELS: usize = 3;
@@ -63,6 +63,42 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
     Scan {
         found,
         stopped_early,
+    }
+}
+
+/// The `never_suggest` patterns, each also with symlinks resolved in its part before any wildcard,
+/// and the folders their matches resolve to.
+pub struct LeftOut {
+    patterns: Vec<PathBuf>,
+    resolved: Vec<PathBuf>,
+}
+
+impl LeftOut {
+    // shortcut: past `deadline`, a symlink in a folder the expansion didn't read leaves its target in.
+    pub fn new(patterns: &[PathBuf], deadline: Instant) -> Self {
+        let resolved = patterns
+            .iter()
+            .flat_map(|pattern| glob::expand(pattern, Some(deadline)).matches)
+            .filter_map(|matched| fs::canonicalize(matched).ok())
+            .collect();
+        let patterns = patterns
+            .iter()
+            .flat_map(|pattern| [pattern.clone(), glob::resolve_fixed_part(pattern)])
+            .collect();
+        Self { patterns, resolved }
+    }
+
+    /// Whether a pattern matches `folder` or a folder it sits inside, as in a `.gitignore`.
+    pub fn contains(&self, folder: &Path) -> bool {
+        let resolved = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        self.resolved
+            .iter()
+            .any(|matched| resolved.starts_with(matched))
+            || [folder, resolved.as_path()].iter().any(|folder| {
+                self.patterns
+                    .iter()
+                    .any(|pattern| glob::matches_or_contains(pattern, folder))
+            })
     }
 }
 
@@ -245,6 +281,78 @@ mod tests {
         let scan = home.scan();
 
         assert_eq!(scan.found, home.found(&[("code", 1)]));
+    }
+
+    fn left_out(home: &Home, patterns: &[&str]) -> LeftOut {
+        let patterns: Vec<PathBuf> = patterns.iter().map(|pattern| home.path(pattern)).collect();
+        LeftOut::new(&patterns, Instant::now() + Duration::from_secs(10))
+    }
+
+    #[test]
+    fn never_suggest_leaves_out_the_folders_it_matches_and_every_folder_inside_one() {
+        let home = Home::new();
+        for folder in ["archive/old/app", "archived", "code"] {
+            fs::create_dir_all(home.path(folder)).unwrap();
+        }
+
+        let left_out = left_out(&home, &["archive"]);
+
+        assert!(left_out.contains(&home.path("archive")));
+        assert!(left_out.contains(&home.path("archive/old/app")));
+        assert!(!left_out.contains(&home.path("archived")));
+        assert!(!left_out.contains(&home.path("code")));
+    }
+
+    #[test]
+    fn a_star_leaves_out_the_folders_below_but_not_the_folder_itself() {
+        let home = Home::new();
+        for folder in ["scratch/a/deep", "scratch/b"] {
+            fs::create_dir_all(home.path(folder)).unwrap();
+        }
+
+        let left_out = left_out(&home, &["scratch/*"]);
+
+        assert!(!left_out.contains(&home.path("scratch")));
+        assert!(left_out.contains(&home.path("scratch/a")));
+        assert!(left_out.contains(&home.path("scratch/a/deep")));
+        assert!(left_out.contains(&home.path("scratch/b")));
+    }
+
+    #[test]
+    fn symlinks_are_resolved_before_comparing() {
+        let home = Home::new();
+        fs::create_dir_all(home.path("real/archive/app")).unwrap();
+        std::os::unix::fs::symlink(home.path("real"), home.path("link")).unwrap();
+
+        assert!(left_out(&home, &["real/archive"]).contains(&home.path("link/archive/app")));
+        assert!(left_out(&home, &["link/archive"]).contains(&home.path("real/archive/app")));
+    }
+
+    #[test]
+    fn a_symlink_a_wildcard_matches_leaves_out_its_target() {
+        let home = Home::new();
+        fs::create_dir_all(home.path("archive/app")).unwrap();
+        fs::create_dir_all(home.path("scratch")).unwrap();
+        std::os::unix::fs::symlink(home.path("archive"), home.path("scratch/alias")).unwrap();
+
+        let left_out = left_out(&home, &["scratch/*"]);
+
+        assert!(left_out.contains(&home.path("archive")));
+        assert!(left_out.contains(&home.path("archive/app")));
+    }
+
+    #[test]
+    fn never_suggest_matches_without_reading_the_folders_a_pattern_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new();
+        fs::create_dir_all(home.path("locked/app")).unwrap();
+        let locked = home.path("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let contains = left_out(&home, &["locked/*"]).contains(&home.path("locked/app"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(contains);
     }
 
     #[test]

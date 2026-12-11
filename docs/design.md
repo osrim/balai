@@ -86,8 +86,8 @@ screen, the run record, and every other target.
   exits with 130, and `q` or Esc with 0.
 - On a first run, when balai has no config, `balai` with no command opens
   setup in place of the home screen, and exits when setup ends. A config that
-  balai can't read or parse, or that has no `scan_folders` or an invalid scan
-  folder, isn't a first run: balai stops with the setup error. `balai clean`
+  balai can't read or parse, or that has no `scan_folders`, an invalid scan
+  folder or an invalid `never_suggest` entry, isn't a first run: balai stops with the setup error. `balai clean`
   never opens setup. The home screen's Setup entry, `balai setup` and a first
   run open the same setup.
 - Setup asks for the scan folders, then whether to turn the schedule on. Only
@@ -465,10 +465,11 @@ inferred and needs a source before it's built.
   - `1`: a step failed, such as a failed fetch, a fetch or `gh` call that
     didn't answer in time, or a removal that balai refused. balai also exits
     with 1 when it stops before the plan on a setup error: no config, a config
-    it can't read or parse, no `scan_folders`, or an invalid scan folder. With
-    no config, the error's hint says to run `balai setup`. Outside a dry run,
-    a held lock (except in an unattended run) or no terminal that can move
-    the cursor also gives 1, and so does bare `balai` without a terminal.
+    it can't read or parse, no `scan_folders`, an invalid scan folder, or an
+    invalid `never_suggest` entry. With no config, the error's hint says to
+    run `balai setup`. Outside a dry run, a held lock (except in an
+    unattended run) or no terminal that can move the cursor also gives 1, and
+    so does bare `balai` without a terminal.
   - `2`: the arguments are wrong, or a `--repo` value matches no repository.
     balai stops before any fetch.
   - `130`: you pressed Ctrl-C in the plan view, in setup, or at a question of

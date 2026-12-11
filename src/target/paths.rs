@@ -97,7 +97,7 @@ impl<'a> Paths<'a> {
     fn matches(&mut self) -> Vec<PathBuf> {
         let mut matches = Vec::new();
         for pattern in &self.target.patterns {
-            let expansion = glob::expand(pattern);
+            let expansion = glob::expand(pattern, None);
             matches.extend(expansion.matches);
             self.failures.extend(
                 expansion
