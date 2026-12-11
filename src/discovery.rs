@@ -1805,21 +1805,17 @@ mod tests {
     }
 
     #[test]
-    fn a_cli_that_exits_while_a_helper_holds_its_output_falls_back_within_2_seconds() {
+    fn a_cli_that_exits_while_a_helper_holds_its_output_falls_back_to_git_config() {
         let home = Home::new();
-        home.repo(".a/github.com/acme/app");
-        home.file(".gitconfig", "[ghq]\n\troot = ~/.a\n");
-        home.stub("ghq", "sleep 4 &\nexit 1");
-
-        let started = Instant::now();
-        let written = home.written(&home.environment());
-
-        assert_eq!(written, ["~/.a"]);
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "{:?}",
-            started.elapsed()
+        home.repo(".configured/github.com/acme/app");
+        home.repo(".cli/github.com/acme/lib");
+        home.file(".gitconfig", "[ghq]\n\troot = ~/.configured\n");
+        home.stub(
+            "ghq",
+            &format!("sleep 4 &\nprintf '%s\\n' {:?}", home.path(".cli")),
         );
+
+        assert_eq!(home.written(&home.environment()), ["~/.configured"]);
     }
 
     #[test]

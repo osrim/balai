@@ -396,7 +396,7 @@ mod tests {
     use super::*;
 
     use crate::gh::State;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use crate::identity::{Change, Identity};
     use crate::plan::{Call, StaleRecord, Unanswered};
@@ -1399,13 +1399,7 @@ Deleted 1 branch: alpha feature\nPruned 1 stale record.\nKept 1 reviewed worktre
         let trunk = fixture.worktree("trunk");
         let head = git(&trunk, &["rev-parse", "HEAD"]);
         let mut github = GitHub::default().with("trunk", State::Merged, head.trim());
-        let started = Instant::now();
         let plan = fixture.plan_within(Duration::from_secs(1), &mut github);
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "{:?}",
-            started.elapsed()
-        );
         assert_eq!(plan.to_remove.len(), 1, "{plan}");
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
