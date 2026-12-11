@@ -22,7 +22,8 @@ const SHOW_CURSOR: &str = "\x1b[?25h";
 pub const NARROWEST: usize = 40;
 /// The widest a screen lays out at, however wide the terminal.
 pub const WIDEST: usize = 80;
-const UNKNOWN_SIZE: (u16, u16) = (80, 24);
+/// Moves to the top of the screen and erases everything from there.
+pub const ERASE_FROM_THE_TOP: &str = "\x1b[H\x1b[J";
 
 /// The terminal mode a screen replaced, until the screen or a signal puts it back.
 static SAVED: Mutex<Option<Termios>> = Mutex::new(None);
@@ -168,38 +169,50 @@ pub fn enter_alternate_screen() -> io::Result<()> {
     write!(io::stderr(), "{ENTER_ALTERNATE_SCREEN}")
 }
 
-/// The terminal's size as (columns, rows), 80x24 when it can't be read.
-pub fn size() -> (u16, u16) {
-    termios::tcgetwinsize(io::stderr()).map_or(UNKNOWN_SIZE, |size| (size.ws_col, size.ws_row))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub columns: u16,
+    pub rows: u16,
 }
 
-/// The columns a screen lays out at on the terminal: its width, within `NARROWEST` and `WIDEST`.
-pub fn layout_width() -> usize {
-    usize::from(size().0).clamp(NARROWEST, WIDEST)
-}
+impl Size {
+    const UNKNOWN: Self = Self {
+        columns: 80,
+        rows: 24,
+    };
 
-/// The one row a screen shows instead of itself when the terminal is narrower than `NARROWEST`
-/// or has fewer rows than the screen needs at `layout_width()`: the full wording where it fits,
-/// else a shorter form, cut to the width.
-pub fn too_small(rows_needed: usize) -> Option<String> {
-    let (columns, rows) = size();
-    too_small_line(columns, rows, layout_width(), rows_needed)
-}
-
-fn too_small_line(columns: u16, rows: u16, width: usize, rows_needed: usize) -> Option<String> {
-    if usize::from(columns) >= NARROWEST && usize::from(rows) >= rows_needed {
-        return None;
+    /// The terminal's size, 80x24 when it can't be read.
+    pub fn read() -> Self {
+        termios::tcgetwinsize(io::stderr()).map_or(Self::UNKNOWN, |size| Self {
+            columns: size.ws_col,
+            rows: size.ws_row,
+        })
     }
-    let minimum = format!("{width}x{rows_needed}");
-    let now = format!("(now {columns}x{rows}).  Q Quit");
-    let full = format!("Make the window at least {minimum} {now}");
-    let short = format!("Need {minimum} {now}");
-    let columns = usize::from(columns);
-    Some(if full.len() <= columns {
-        full
-    } else {
-        short.chars().take(columns).collect()
-    })
+
+    /// The columns a screen lays out at: the terminal's, within `NARROWEST` and `WIDEST`.
+    pub fn layout_width(self) -> usize {
+        usize::from(self.columns).clamp(NARROWEST, WIDEST)
+    }
+
+    /// The one row a screen shows instead of itself when the terminal is narrower than
+    /// `NARROWEST` or has fewer rows than the screen needs at `layout_width()`: the full wording
+    /// where it fits, else a shorter form, cut to the width.
+    pub fn too_small(self, rows_needed: usize) -> Option<String> {
+        let Self { columns, rows } = self;
+        if usize::from(columns) >= NARROWEST && usize::from(rows) >= rows_needed {
+            return None;
+        }
+        let minimum = format!("{}x{rows_needed}", self.layout_width());
+        let now = format!("(now {columns}x{rows}).  Q Quit");
+        let full = format!("Make the window at least {minimum} {now}");
+        let short = format!("Need {minimum} {now}");
+        let columns = usize::from(columns);
+        Some(if full.len() <= columns {
+            full
+        } else {
+            short.chars().take(columns).collect()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -209,27 +222,26 @@ mod tests {
     #[test]
     fn the_too_small_line_names_the_size_the_screen_needs_in_one_row() {
         let cases = [
-            (
-                80,
-                8,
-                80,
-                "Make the window at least 80x9 (now 80x8).  Q Quit",
-            ),
-            (
-                120,
-                8,
-                80,
-                "Make the window at least 80x9 (now 120x8).  Q Quit",
-            ),
-            (39, 24, 40, "Need 40x9 (now 39x24).  Q Quit"),
-            (20, 20, 40, "Need 40x9 (now 20x20"),
+            (80, 8, "Make the window at least 80x9 (now 80x8).  Q Quit"),
+            (120, 8, "Make the window at least 80x9 (now 120x8).  Q Quit"),
+            (39, 24, "Need 40x9 (now 39x24).  Q Quit"),
+            (20, 20, "Need 40x9 (now 20x20"),
         ];
-        for (columns, rows, width, line) in cases {
-            assert_eq!(
-                too_small_line(columns, rows, width, 9).as_deref(),
-                Some(line)
-            );
+        for (columns, rows, line) in cases {
+            assert_eq!(Size { columns, rows }.too_small(9).as_deref(), Some(line));
         }
-        assert_eq!(too_small_line(40, 9, 40, 9), None);
+        let fits = Size {
+            columns: 40,
+            rows: 9,
+        };
+        assert_eq!(fits.too_small(9), None);
+    }
+
+    #[test]
+    fn the_layout_width_is_the_terminals_columns_within_40_and_80() {
+        let widths = [(20, 40), (40, 40), (57, 57), (80, 80), (200, 80)];
+        for (columns, width) in widths {
+            assert_eq!(Size { columns, rows: 24 }.layout_width(), width);
+        }
     }
 }
