@@ -303,6 +303,39 @@ fn a_folder_the_yes_before_it_covers_stays_in_the_table_and_isnt_asked() {
 }
 
 #[test]
+fn never_ask_again_skips_the_folders_inside_it_after_a_later_yes() {
+    let fixture = two_folders();
+    let home = fixture.root.join("home");
+    fs::create_dir_all(home.join(".t3/userdata")).expect("T3 Code's settings folder");
+    fs::write(
+        home.join(".t3/userdata/settings.json"),
+        r#"{ "worktreesDirectory": "~/wt" }"#,
+    )
+    .expect("T3 Code's settings");
+    init_repo(&home.join("wt/app/main"));
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question("? Add ~/wt?");
+    session.send("x");
+    session.send(ENTER);
+    session.wait_for_question(ADD_CONDUCTOR);
+    session.send("y");
+    session.send(ENTER);
+    session.wait_for_question(ADD_CODE);
+    session.send(ESCAPE);
+    session.wait_for_frame(QUIT_HINT);
+    session.send("q");
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(screen.contains("  ~/wt/app "), "{screen}");
+    assert!(!screen.contains("? Add ~/wt/app?"), "{screen}");
+}
+
+#[test]
 fn ctrl_c_at_a_question_stops_with_130_keeps_the_saved_answers_and_writes_no_date() {
     let fixture = two_folders();
     let pty = Pty::with_size(120, 30);

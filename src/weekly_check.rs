@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
@@ -128,8 +128,8 @@ pub fn run(
     Ok(sources.failed_reads)
 }
 
-/// Asks about each of `suggested` that `sources` still suggests after each Yes, counting the
-/// answers saved.
+/// Asks about each of `suggested` that `sources` still suggests after each saved answer,
+/// counting the answers saved.
 fn ask_each(
     terminal: &mut Terminal,
     sources: &Sources,
@@ -154,16 +154,16 @@ fn ask_each(
                 save(config_path, |document| {
                     never_suggest(document, &next.written)
                 })?;
-                *saved += 1;
-                continue;
+                config.never_suggest.push(expanded(&next, home));
             }
-            Answer::Yes => {}
+            Answer::Yes => {
+                save(config_path, |document| {
+                    setup::accept(document, &config.scan_folders, &next);
+                })?;
+                add(config, &next, home);
+            }
         }
-        save(config_path, |document| {
-            setup::accept(document, &config.scan_folders, &next);
-        })?;
         *saved += 1;
-        add(config, &next, home);
         let still = sources.suggested(&config.scan_folders, &config.never_suggest);
         pending = still
             .into_iter()
@@ -202,8 +202,7 @@ fn never_suggest(document: &mut DocumentMut, written: &str) {
 fn add(config: &mut Config, suggested: &Suggested, home: &Path) {
     match suggested.change {
         Change::Add(depth) => {
-            let path = config::scan_folder(Path::new(&suggested.written), home)
-                .unwrap_or_else(|| suggested.path.clone());
+            let path = expanded(suggested, home);
             config.scan_folders.push(ScanFolder { path, depth });
         }
         Change::Raise { to, .. } => {
@@ -214,6 +213,12 @@ fn add(config: &mut Config, suggested: &Suggested, home: &Path) {
             }
         }
     }
+}
+
+/// The suggested folder as the config reads it back.
+fn expanded(suggested: &Suggested, home: &Path) -> PathBuf {
+    config::scan_folder(Path::new(&suggested.written), home)
+        .unwrap_or_else(|| suggested.path.clone())
 }
 
 /// The heading and one row per suggested scan folder, then an empty line.
