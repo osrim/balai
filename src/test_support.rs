@@ -17,7 +17,7 @@ use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
 use crate::landed::{Lookup, PullRequests};
 use crate::plan::Plan;
-use crate::progress::{self, Phase, Progress, Silent};
+use crate::progress::{self, End, Phase, Progress, Silent};
 use crate::prompt::{
     self, Answer, Applying, Ask, Asked, Choice, Interrupted, Launch, LaunchError, Prompt, Question,
 };
@@ -116,6 +116,10 @@ impl Progress for Recorder {
 
     fn finished(&self, item: usize) {
         self.record(format!("finished {item}"));
+    }
+
+    fn end(&self, end: End) {
+        self.record(format!("{end:?}"));
     }
 }
 
@@ -559,7 +563,12 @@ impl Fixture {
         self.plan_as(DEADLINE, &mut GitHub::default(), progress)
     }
 
-    fn plan_as(&self, deadline: Duration, github: &mut GitHub, progress: &dyn Progress) -> Plan {
+    pub fn plan_as(
+        &self,
+        deadline: Duration,
+        github: &mut GitHub,
+        progress: &dyn Progress,
+    ) -> Plan {
         let scan_folders = [scan_folder(self.home.join("projects"))];
         worktrees::plan(
             worktrees::discover(&scan_folders, &[]).expect("no --repo value to miss"),

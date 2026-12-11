@@ -3,6 +3,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use anstyle::Style;
 use console::{measure_text_width, truncate_str};
 
 use crate::style;
@@ -27,6 +28,8 @@ pub trait Progress: Sync {
     fn phase(&self, phase: Phase);
     fn started(&self, item: usize);
     fn finished(&self, item: usize);
+    /// Ends the current phase with a row that stays in the scrollback.
+    fn end(&self, end: End);
 }
 
 /// Progress that goes nowhere: off a terminal, and in tests.
@@ -36,6 +39,38 @@ impl Progress for Silent {
     fn phase(&self, _: Phase) {}
     fn started(&self, _: usize) {}
     fn finished(&self, _: usize) {}
+    fn end(&self, _: End) {}
+}
+
+/// How a phase ended, with the row's text after its mark.
+#[derive(Debug, PartialEq)]
+pub enum End {
+    Done(String),
+    Skipped(String),
+    Failed(String),
+}
+
+impl End {
+    /// The row in fewer than `width` columns; a done row that took `took`, from 2 seconds on,
+    /// ends with its seconds.
+    fn row(&self, took: Option<Duration>, width: usize, decision: Decision) -> String {
+        let (glyph, role, text) = match self {
+            Self::Done(text) => (style::DONE_MARK, style::DONE, text),
+            Self::Skipped(text) => (style::SKIPPED_CHECK_MARK, Style::new(), text),
+            Self::Failed(text) => (style::FAIL_MARK, style::WARN, text),
+        };
+        let seconds = match (self, took) {
+            (Self::Done(_), Some(took)) if took >= QUIET => format!(" · {}s", took.as_secs()),
+            _ => String::new(),
+        };
+        let mark = decision.glyph(glyph);
+        let text = fit(&format!("{mark} {text}{seconds}"), width.saturating_sub(1));
+        let Some(text) = text.strip_prefix(mark) else {
+            return text;
+        };
+        let role = decision.style(role);
+        format!("{role}{mark}{role:#}{text}")
+    }
 }
 
 pub enum Phase {
@@ -71,7 +106,9 @@ struct State {
     started: Vec<Option<Instant>>,
     finished: Vec<bool>,
     done: usize,
+    began: Instant,
     last_event: Instant,
+    ended: bool,
 }
 
 impl State {
@@ -96,7 +133,9 @@ impl State {
             items,
             count,
             done: 0,
+            began: now,
             last_event: now,
+            ended: false,
         }
     }
 
@@ -226,6 +265,9 @@ struct Drawing {
 
 impl Drawing {
     fn draw(&mut self) {
+        if self.state.ended {
+            return;
+        }
         let frame = self
             .decision
             .unicode
@@ -320,6 +362,16 @@ impl Progress for LiveLine {
 
     fn finished(&self, item: usize) {
         self.shared.lock().state.finish(item, Instant::now());
+    }
+
+    fn end(&self, end: End) {
+        let mut drawing = self.shared.lock();
+        let took = Instant::now().saturating_duration_since(drawing.state.began);
+        let row = end.row(Some(took), (drawing.width)(), drawing.decision);
+        let _ = writeln!(drawing.writer, "{CLEAR}{row}");
+        let _ = drawing.writer.flush();
+        drawing.state.ended = true;
+        drawing.drawn.clear();
     }
 }
 
@@ -765,6 +817,80 @@ mod tests {
         assert_eq!(
             text,
             "\rFinding repositories in ~/projects\x1b[K\r\x1b[K  + removed  app  feature  1.2 kB\n\rFinding repositories in ~/projects\x1b[K"
+        );
+    }
+
+    #[test]
+    fn an_ended_phase_leaves_its_row_and_no_line_until_the_next_phase() {
+        let written = Shared::default();
+        let live = LiveLine::start(Box::new(written.clone()), ASCII, || 80, discovery());
+
+        live.end(End::Done("Found 1 repository in 1 scan folder".to_owned()));
+        thread::sleep(Duration::from_millis(250));
+        let ended = written.text();
+        live.phase(Phase::Counted {
+            activity: CHECKING,
+            items: vec!["api".to_owned()],
+        });
+        thread::sleep(Duration::from_millis(250));
+        drop(live);
+
+        assert_eq!(
+            ended,
+            "\rFinding repositories in ~/projects\x1b[K\r\x1b[K+ Found 1 repository in 1 scan folder\n"
+        );
+        assert!(
+            written
+                .text()
+                .starts_with(&format!("{ended}\rChecking worktrees, 0 of 1: api\x1b[K")),
+            "{:?}",
+            written.text()
+        );
+    }
+
+    #[test]
+    fn a_row_marks_done_skipped_and_failed_with_their_glyphs_and_colours() {
+        let done = End::Done("Checked 180 worktrees".to_owned());
+        let skipped =
+            End::Skipped("Containers · skipped, Docker and Podman aren't running".to_owned());
+        let failed = End::Failed("mise prune · dry run failed".to_owned());
+
+        assert_eq!(
+            done.row(None, 80, STYLED),
+            "\x1b[32m✓\x1b[0m Checked 180 worktrees"
+        );
+        assert_eq!(
+            skipped.row(None, 80, STYLED),
+            "◎ Containers · skipped, Docker and Podman aren't running"
+        );
+        assert_eq!(
+            failed.row(None, 80, STYLED),
+            "\x1b[33m✗\x1b[0m mise prune · dry run failed"
+        );
+        assert_eq!(done.row(None, 80, NO_COLOR), "✓ Checked 180 worktrees");
+        assert_eq!(done.row(None, 80, ASCII), "+ Checked 180 worktrees");
+        assert_eq!(
+            skipped.row(None, 80, ASCII),
+            "- Containers · skipped, Docker and Podman aren't running"
+        );
+        assert_eq!(failed.row(None, 80, ASCII), "x mise prune · dry run failed");
+    }
+
+    #[test]
+    fn a_done_row_shows_its_seconds_after_2_and_a_row_is_cut_to_the_width() {
+        let fetched = End::Done("Fetched 38 repositories".to_owned());
+
+        assert_eq!(
+            fetched.row(Some(Duration::from_millis(1999)), 80, NO_COLOR),
+            "✓ Fetched 38 repositories"
+        );
+        assert_eq!(
+            fetched.row(Some(Duration::from_millis(12_500)), 80, NO_COLOR),
+            "✓ Fetched 38 repositories · 12s"
+        );
+        assert_eq!(
+            fetched.row(Some(Duration::from_secs(12)), 20, NO_COLOR),
+            "✓ Fetched 38 reposi"
         );
     }
 
