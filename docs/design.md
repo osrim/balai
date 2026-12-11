@@ -170,9 +170,9 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
   `[targets.worktrunk-trash]`. Every table takes `unattended`, which defaults
-  to `true` for the built-in targets except `containers`, and to `false` for
-  `containers` and for every target a user adds. An unattended run runs only
-  the targets where it is `true`. The worktrees table also takes `idle_days`
+  to `true` for the built-in targets except `containers` and `tmp`, and to
+  `false` for `containers`, `tmp` and every target a user adds. An unattended
+  run runs only the targets where it is `true`. The worktrees table also takes `idle_days`
   and `unattended_fetch`, which defaults to `false`, and the Worktrunk trash,
   git temporary files and container tables also take `enabled`. A user's table for a built-in target overrides
   only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
