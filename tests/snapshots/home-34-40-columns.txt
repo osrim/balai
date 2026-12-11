@@ -1,5 +1,5 @@
 balai <version>
-Sweeps up after your coding agents
+Picking up after agents since 2026
 ────────────────────────────────────────
 Last clean  never
 Automatic   off

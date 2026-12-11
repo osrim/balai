@@ -621,7 +621,7 @@ home screen, the plan view and the setup screen. See
   the alternate screen, and it stays above the prompt when you quit:
 
   ```
-  balai 0.2.0                                   Sweeps up after your coding agents
+  balai 0.2.0                                   Picking up after agents since 2026
   ────────────────────────────────────────────────────────────────────────────────
   Last clean  today, freed 84.9 MB          Automatic  weekdays at 12:00
 

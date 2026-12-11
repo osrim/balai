@@ -1,4 +1,4 @@
-balai <version>                                   Sweeps up after your coding agents
+balai <version>                                   Picking up after agents since 2026
 ────────────────────────────────────────────────────────────────────────────────
 Last clean  today, no space freed         Automatic  every day at 09:00
 

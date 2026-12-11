@@ -16,7 +16,7 @@ const STYLES: Styles = Styles::plain()
     .valid(style::HEADING)
     .invalid(style::HEADING);
 
-/// Sweeps up after your coding agents.
+/// Picking up after agents since 2026.
 #[derive(Debug, Parser)]
 #[command(
     version,

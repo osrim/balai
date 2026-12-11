@@ -1,4 +1,4 @@
-Sweeps up after your coding agents
+Picking up after agents since 2026
 
 Usage: balai [COMMAND]
 

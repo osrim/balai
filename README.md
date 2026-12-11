@@ -1,6 +1,6 @@
 # balai
 
-Sweeps up after your coding agents.
+Picking up after agents since 2026.
 
 balai cleans up what software development and AI coding agents leave on your
 Mac.
