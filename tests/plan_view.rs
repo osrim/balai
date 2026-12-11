@@ -87,11 +87,16 @@ fn normalized(text: &str) -> String {
     let lines: Vec<String> = without_sizes(text)
         .split('\n')
         .map(|line| {
+            let row = line.trim_start();
+            if let Some((hash, subject)) = row.split_once("  ")
+                && is_hash(hash)
+            {
+                let indent = &line[..line.len() - row.len()];
+                return format!("{indent}<hash>  {subject}");
+            }
             line.split(' ')
                 .map(|word| {
-                    if is_hash(word) && word.chars().any(|c| c.is_ascii_digit()) {
-                        "<hash>".to_owned()
-                    } else if is_date(word) {
+                    if is_date(word) {
                         "(<date>)".to_owned()
                     } else {
                         word.to_owned()
@@ -102,6 +107,14 @@ fn normalized(text: &str) -> String {
         })
         .collect();
     lines.join("\n")
+}
+
+#[test]
+fn the_snapshot_replaces_a_commit_hash_made_entirely_of_letters() {
+    assert_eq!(
+        normalized("                   adfbaef  work.txt"),
+        "                   <hash>  work.txt"
+    );
 }
 
 fn without_sizes(text: &str) -> String {
