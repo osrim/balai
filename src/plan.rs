@@ -1130,34 +1130,7 @@ impl Listing<'_> {
             &heading,
             &details.join(" · "),
         )?;
-        if self.detail == Detail::Short && self.plan_view {
-            return Ok(());
-        }
         if self.detail == Detail::Short {
-            let muted = decision.style(style::MUTED);
-            let identities: Vec<&Identity> = plan
-                .to_remove
-                .iter()
-                .map(|candidate| &candidate.identity)
-                .collect();
-            let mut lines = Vec::new();
-            if !identities.is_empty() {
-                lines.push(format!("in {}", self.spread(&identities)));
-            }
-            if !stale.is_empty() {
-                let names: Vec<String> = stale.iter().map(|repo| self.repository(repo)).collect();
-                let lead = if identities.is_empty() {
-                    "in"
-                } else {
-                    "records of deleted worktrees in"
-                };
-                lines.push(format!("{lead} {}", join_and(&names)));
-            }
-            for line in lines {
-                for line in display::wrap(&line, self.width.saturating_sub(2)) {
-                    writeln!(f, "  {muted}{line}{muted:#}")?;
-                }
-            }
             return Ok(());
         }
         let rows: Vec<Row> = plan
@@ -1203,25 +1176,6 @@ impl Listing<'_> {
             &format!("{} {need} your decision", count(reviews, "worktree")),
             &self.plan.reviews_size().to_string(),
         )
-    }
-
-    /// `balai, infra (2) and webapp`: each repository once, in plan order, with its count.
-    fn spread(&self, identities: &[&Identity]) -> String {
-        let mut counts: Vec<(&Path, usize)> = Vec::new();
-        for identity in identities {
-            match counts.iter_mut().find(|(repo, _)| *repo == identity.repo) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((&identity.repo, 1)),
-            }
-        }
-        let names: Vec<String> = counts
-            .into_iter()
-            .map(|(repo, n)| match n {
-                1 => self.repository(repo),
-                n => format!("{} ({n})", self.repository(repo)),
-            })
-            .collect();
-        join_and(&names)
     }
 
     fn row(
@@ -2410,9 +2364,9 @@ x /Volumes/work: Permission denied (os error 13)\n"
             error: anyhow::anyhow!("broken"),
         });
 
-        let shown = plain(&plan);
+        let shown = verbose(&plan);
 
-        assert!(shown.contains("\n  in ~/projects/app\n"), "{shown}");
+        assert!(shown.contains("\n  ~/projects/app  one"), "{shown}");
         assert!(shown.contains("\n  x ~/work/app: broken\n"), "{shown}");
     }
 
@@ -2696,8 +2650,9 @@ x /Volumes/work: Permission denied (os error 13)\n"
         );
         let compact = plain(&plan);
         assert!(
-            compact.contains(
-                "\n  in balai, infra (2) and webapp\n  records of deleted worktrees in balai and infra\n"
+            compact.ends_with(
+                "\n+ Would remove 4 merged worktrees\n  \
+44.9 MB · and their 4 branches · tidies git's records in 2 repositories\n"
             ),
             "{compact}"
         );
@@ -2723,9 +2678,11 @@ x /Volumes/work: Permission denied (os error 13)\n"
             plan.remove_heading().unwrap(),
             "Clean up git's records of deleted worktrees in 1 repository"
         );
-        assert!(plain(&plan).ends_with(
-            "\n+ Would clean up git's records of deleted worktrees in 1 repository\n  in balai\n"
-        ));
+        assert!(
+            plain(&plan).ends_with(
+                "\n+ Would clean up git's records of deleted worktrees in 1 repository\n"
+            )
+        );
         assert!(
             verbose(&plan).contains("\n+ Would clean up git's records of deleted worktrees in 1 repository\n  Records of deleted worktrees\n")
         );
@@ -2911,12 +2868,10 @@ all used in the last 1 day.\n"
             ..Plan::default()
         };
 
-        let shown = plain(&plan);
+        let shown = verbose(&plan);
 
-        assert!(
-            shown.contains("\n  in ~/projects/app and ~/work/app\n"),
-            "{shown}"
-        );
+        assert!(shown.contains("\n  ~/projects/app  one"), "{shown}");
+        assert!(shown.contains("\n  ~/work/app      two"), "{shown}");
     }
 
     #[test]

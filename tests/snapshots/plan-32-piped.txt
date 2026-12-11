@@ -1,7 +1,6 @@
 Clean  dry run, nothing will be removed
 
 + Would remove 4 merged worktrees  44.9 MB · and their 4 branches
-  in balai, infra (2) and webapp
 
 ? 5 worktrees need your decision  83.8 MB
 
