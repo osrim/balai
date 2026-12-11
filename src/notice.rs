@@ -85,7 +85,7 @@ pub fn notice(facts: &Facts, local: impl Fn(SystemTime) -> Moment) -> Option<Not
     }
     if let Some((schedule, changed)) = facts.scheduled {
         let from = local(match facts.last {
-            Some(last) => last.at()?,
+            Some(last) => last.at()?.max(changed),
             None => changed,
         });
         if missed_two(schedule, from, now) {
@@ -438,6 +438,19 @@ mod tests {
             one_missed.map(|notice| notice.text).as_deref(),
             Some("The unattended run on Wed 9 Dec stopped.")
         );
+    }
+
+    #[test]
+    fn missed_runs_count_from_the_launch_agent_when_it_changed_after_the_record() {
+        let last = finished(Run::Unattended, ago(7 * DAY), LeftBehind::default());
+
+        let notice = notice_of(
+            Some(&last),
+            Some((every(Days::EveryDay, "09:00"), ago(60))),
+            None,
+        );
+
+        assert_eq!(notice.map(|notice| notice.text), None);
     }
 
     #[test]
