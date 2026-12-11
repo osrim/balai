@@ -19,6 +19,7 @@ use crate::glob;
 use crate::plan::{self, FailedSection, Failure, Step};
 use crate::progress::{self, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
+use crate::run_record::LeftBehind;
 use crate::safety::{self, Allowed, Tmp};
 use crate::screen::Render;
 use crate::size::{self, Size};
@@ -260,6 +261,17 @@ impl Target for Paths<'_> {
 
     fn has_failed_steps(&self) -> bool {
         !self.failures.is_empty() || self.removal.has_failed_steps()
+    }
+
+    fn left_behind(&self) -> LeftBehind {
+        self.removal.left_behind(
+            &self.name,
+            &self.failures,
+            self.home,
+            self.candidates
+                .iter()
+                .map(|candidate| (&*candidate.path, candidate.size)),
+        )
     }
 }
 

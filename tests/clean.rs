@@ -205,6 +205,7 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
         ended.output
     );
     assert!(worktrees.landed().exists());
+    assert!(!worktrees.fixture.run_record().exists());
 }
 
 #[test]
@@ -262,6 +263,7 @@ fn ctrl_c_at_the_landed_question_stops_and_removes_nothing() {
         assert_eq!(ended.modes.input_modes, modes.input_modes, "{rows} rows");
         assert_eq!(ended.modes.output_modes, modes.output_modes, "{rows} rows");
         assert!(worktrees.landed().exists());
+        assert!(!worktrees.fixture.run_record().exists(), "{rows} rows");
     }
 }
 
@@ -812,6 +814,120 @@ fn trash_outside_the_home_folder_is_kept_as_a_failed_step_and_exits_1() {
         "{screen}"
     );
     assert!(trash.exists(), "{screen}");
+    let record = worktrees.fixture.read_run_record();
+    let failed_steps = record["failed_steps"].as_array().expect("failed steps");
+    assert_eq!(failed_steps.len(), 1, "{record}");
+    assert!(
+        failed_steps[0]
+            .as_str()
+            .is_some_and(|step| step.contains("refused to remove a path outside your home folder")),
+        "{record}"
+    );
+}
+
+#[test]
+fn a_finished_run_replaces_the_run_record_with_what_it_freed_and_held() {
+    let (worktrees, trash) = landed_and_trash();
+    let path = worktrees.fixture.run_record();
+    fs::create_dir_all(path.parent().expect("a folder above")).expect("record folder");
+    fs::write(&path, "an earlier record\n").expect("earlier record");
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_frame(LANDED_QUESTION);
+    session.send("y\r");
+    session.wait_for_frame(TRASH_QUESTION);
+    session.send("n\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let record = worktrees.fixture.read_run_record();
+    assert_eq!(record["run"].as_str(), Some("interactive"), "{record}");
+    assert!(record["at"].as_datetime().is_some(), "{record}");
+    assert!(
+        record["freed"]["bytes"]
+            .as_integer()
+            .is_some_and(|bytes| bytes > 0),
+        "{record}"
+    );
+    assert_eq!(record["failed_steps"].as_array(), Some(&vec![]), "{record}");
+    assert_eq!(record["reviews"].as_array(), Some(&vec![]), "{record}");
+    let held = record["held"].as_array().expect("held candidates");
+    assert_eq!(held.len(), 1, "{record}");
+    assert_eq!(
+        held[0]["target"].as_str(),
+        Some("Worktrunk trash"),
+        "{record}"
+    );
+    assert_eq!(held[0]["candidate"].as_str(), trash.to_str(), "{record}");
+    assert_eq!(held[0]["reason"].as_str(), Some("answered-no"), "{record}");
+    assert!(
+        held[0]["size"]["bytes"]
+            .as_integer()
+            .is_some_and(|bytes| bytes > 0),
+        "{record}"
+    );
+}
+
+#[test]
+fn a_run_record_that_cant_be_written_ends_the_run_with_an_error_and_exits_1() {
+    let worktrees = Worktrees::new(false, true);
+    let record = worktrees.fixture.run_record();
+    let folder = record.parent().expect("the record's folder");
+    fs::create_dir_all(folder.parent().expect("a folder above")).expect("support folder");
+    fs::write(folder, "a file where the folder goes\n").expect("blocking file");
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_frame(REVIEW_QUESTION);
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        screen.contains("error: can't write the run record"),
+        "{screen}"
+    );
+    assert!(worktrees.review().exists(), "{screen}");
+}
+
+#[test]
+fn a_kept_review_is_held_in_the_run_record_with_its_space() {
+    let worktrees = Worktrees::new(false, true);
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_frame(REVIEW_QUESTION);
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let record = worktrees.fixture.read_run_record();
+    let reviews = record["reviews"].as_array().expect("kept reviews");
+    assert_eq!(reviews.len(), 1, "{record}");
+    assert_eq!(
+        reviews[0]["candidate"].as_str(),
+        worktrees.review().to_str(),
+        "{record}"
+    );
+    assert_eq!(
+        reviews[0]["reason"].as_str(),
+        Some("answered-no"),
+        "{record}"
+    );
+    assert!(
+        reviews[0]["size"]["bytes"]
+            .as_integer()
+            .is_some_and(|bytes| bytes > 0),
+        "{record}"
+    );
+    assert_eq!(record["held"].as_array(), Some(&vec![]), "{record}");
 }
 
 #[test]

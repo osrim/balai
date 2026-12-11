@@ -3168,3 +3168,15 @@ fn skips_a_landed_worktree_outside_every_scan_folder_and_outside_home() {
     assert!(line.contains("outside your home folder"), "{listing}");
     assert_eq!(section(&listing, "Review"), "", "{listing}");
 }
+
+#[test]
+fn a_dry_run_writes_no_run_record() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.idle_worktree(&repo, "landed");
+
+    let listing = fixture.listing();
+
+    assert!(listing.contains("landed"), "{listing}");
+    assert!(!fixture.run_record().exists());
+}

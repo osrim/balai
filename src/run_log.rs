@@ -117,7 +117,7 @@ fn open_trimmed(path: &Path) -> io::Result<File> {
 }
 
 /// `time` in UTC, as `2026-12-10T12:00:03Z`.
-fn utc_time(time: SystemTime) -> String {
+pub fn utc_time(time: SystemTime) -> String {
     let second_of_day = seconds_since_epoch(time) % 86_400;
     format!(
         "{}T{:02}:{:02}:{:02}Z",

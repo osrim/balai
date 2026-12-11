@@ -13,6 +13,7 @@ use crate::display;
 use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
+use crate::run_record::LeftBehind;
 use crate::screen::Render;
 use crate::size::{self, Size};
 use crate::style;
@@ -209,6 +210,21 @@ impl Target for WorktrunkTrash<'_> {
 
     fn has_failed_steps(&self) -> bool {
         !self.failures.is_empty() || self.removal.has_failed_steps()
+    }
+
+    fn left_behind(&self) -> LeftBehind {
+        let mut left = self.removal.left_behind(
+            self.name(),
+            &self.failures,
+            self.home,
+            self.entries.iter().map(|entry| (&*entry.path, entry.size)),
+        );
+        left.skipped_checks = self
+            .skipped_checks
+            .iter()
+            .map(|check| check.cause(self.home))
+            .collect();
+        left
     }
 }
 

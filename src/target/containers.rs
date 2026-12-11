@@ -13,12 +13,14 @@ use crate::display::{self, join_and, plural};
 use crate::plan::{self, FailedSection, Failure, Step};
 use crate::progress::{Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
+use crate::run_record::{Held, LeftBehind};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
 
 const NAME: &str = "containers";
+const NO_RUNTIME: &str = "containers: no Docker daemon or Podman machine is running";
 const AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const CHECKING: &str = "Checking";
 const PRUNING: &str = "Pruning";
@@ -596,6 +598,38 @@ impl Target for Containers<'_> {
         !self.plan_failures.is_empty()
             || matches!(&self.ran, Ran::Pruned { failures, .. } if !failures.is_empty())
     }
+
+    fn left_behind(&self) -> LeftBehind {
+        let pruning = match &self.ran {
+            Ran::Pruned { failures, .. } => failures.as_slice(),
+            Ran::NotAsked | Ran::Declined | Ran::Approved => &[],
+        };
+        let failed_steps = entries::failed(&self.plan_failures, pruning, self.home).steps();
+        let skipped_checks = if self.planned.is_empty() && self.plan_failures.is_empty() {
+            vec![NO_RUNTIME.to_owned()]
+        } else {
+            Vec::new()
+        };
+        let held = match self.ran {
+            Ran::Declined => self
+                .with_work()
+                .flat_map(|planned| {
+                    planned.candidates.iter().map(|candidate| {
+                        let runtime = planned.runtime.name();
+                        let named = format!("{runtime} {} {}", candidate.kind, candidate.name);
+                        Held::answered_no(NAME, named, Size::UNKNOWN)
+                    })
+                })
+                .collect(),
+            Ran::NotAsked | Ran::Approved | Ran::Pruned { .. } => Vec::new(),
+        };
+        LeftBehind {
+            failed_steps,
+            skipped_checks,
+            held,
+            ..LeftBehind::default()
+        }
+    }
 }
 
 /// The plan's sections: what each runtime's prune would remove, the check skipped when no
@@ -632,7 +666,7 @@ impl Render for Listing<'_> {
             writeln!(f)?;
             let heading = decision.style(style::HEADING);
             writeln!(f, "{heading}Skipped checks{heading:#}")?;
-            writeln!(f, "  {NAME}: no Docker daemon or Podman machine is running")?;
+            writeln!(f, "  {NO_RUNTIME}")?;
             plan::write_hint(
                 f,
                 decision,
@@ -1062,6 +1096,10 @@ mod tests {
              [targets.containers]\n"
         );
         assert!(!containers.has_failed_steps());
+        assert_eq!(
+            containers.left_behind().skipped_checks,
+            ["containers: no Docker daemon or Podman machine is running"]
+        );
     }
 
     #[test]
@@ -1110,6 +1148,11 @@ mod tests {
             "{outcome}"
         );
         assert!(containers.has_failed_steps());
+        let failed_steps = containers.left_behind().failed_steps;
+        assert!(
+            matches!(&failed_steps[..], [step] if step.starts_with("Docker: ")),
+            "{failed_steps:?}"
+        );
     }
 
     #[test]
@@ -1126,6 +1169,22 @@ mod tests {
             "\nDidn't prune Docker.\n"
         );
         assert_eq!(containers.freed(), None);
+        let held: Vec<String> = containers
+            .left_behind()
+            .held
+            .into_iter()
+            .map(|held| held.candidate)
+            .collect();
+        assert_eq!(
+            held,
+            [
+                "Docker container old-web-1",
+                "Docker container never-started",
+                "Docker image redis:7.0, redis:7",
+                "Docker image ddd012345678",
+                "Docker network old_default",
+            ]
+        );
     }
 
     #[test]
