@@ -82,7 +82,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
             Starts::Clean => match crate::clean(&CLEAN, env, screen)? {
                 Cleaned::Quit(_) => {}
                 Cleaned::Summarized { code, details } => match wait(screen, decision, details)? {
-                    Key::Enter => {}
+                    Key::Enter => scroll_into_scrollback(screen)?,
                     Key::CtrlC => return Ok(STOPPED_BY_CTRL_C),
                     _ => return Ok(code),
                 },
@@ -95,6 +95,14 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
             }
         }
     }
+}
+
+/// Scrolls every visible row into the scrollback, so drawing home from the top keeps the run's
+/// output.
+fn scroll_into_scrollback(screen: &mut Screen) -> Result<()> {
+    let rows = usize::from(keys::size().1);
+    write!(screen.err()?, "{}", "\n".repeat(rows))?;
+    Ok(())
 }
 
 const CLEAN: CleanArgs = CleanArgs {

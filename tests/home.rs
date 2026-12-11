@@ -235,13 +235,20 @@ fn clean_started_from_home_runs_as_typed_from_the_top_then_waits_on_enter_home()
 fn enter_on_the_wait_shows_home_with_the_new_run_status() {
     let fixture = Fixture::new();
     let mut session = clean_from_home(&fixture, &["1"]);
+    let waiting = session.screen().lines();
 
     session.press_until(ENTER, HOME_HINT);
     session.send("q");
     let ended = session.finish();
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
-    assert_snapshot("home-34-after-clean.txt", &screen(&ended));
+    let lines = ended.screen.lines();
+    assert_eq!(lines[..waiting.len()], waiting, "{}", screen(&ended));
+    assert_snapshot(
+        "home-34-after-clean.txt",
+        &(lines[waiting.len() + 1..].join("\n") + "\n")
+            .replace(env!("CARGO_PKG_VERSION"), "<version>"),
+    );
 }
 
 #[test]
