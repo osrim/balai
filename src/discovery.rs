@@ -299,16 +299,21 @@ impl Reader<'_> {
             }
         };
         let json = json.as_ref();
-        if let Some(folder) =
-            self.read_folder(tool, &settings, json, "worktreesDirectory", Some(default))
-        {
+        if let Some(folder) = self.read_folder(
+            tool,
+            &settings,
+            json,
+            "worktreesDirectory",
+            Some(default),
+            Placement::AbsoluteOrPerRepository,
+        ) {
             self.add(tool, &folder, WORKTREES_DEPTH);
         }
         let key = "previousWorktreesDirectories";
         match json.map_or(Ok(None), |json| json.strings(key)) {
             Ok(values) => {
                 for value in values.unwrap_or_default() {
-                    match folder_value(&value, self.home) {
+                    match folder_value(&value, self.home, Placement::AbsoluteOrPerRepository) {
                         Ok(Some(folder)) => self.add(tool, &folder, WORKTREES_DEPTH),
                         Ok(None) => {}
                         Err(NotAbsolute) => {
@@ -326,8 +331,14 @@ impl Reader<'_> {
                 None,
             ),
         }
-        let Some(base) = self.read_folder(tool, &settings, json, "addProjectBaseDirectory", None)
-        else {
+        let Some(base) = self.read_folder(
+            tool,
+            &settings,
+            json,
+            "addProjectBaseDirectory",
+            None,
+            Placement::Absolute,
+        ) else {
             return;
         };
         let depth = match json.map_or(Ok(None), |json| json.bool("ghqCloneLayout")) {
@@ -358,13 +369,14 @@ impl Reader<'_> {
             json.as_ref(),
             "git.defaultCloneDirectory",
             None,
+            Placement::Absolute,
         ) {
             self.add(tool, &folder, 1);
         }
     }
 
     /// The folder the setting `key` names, `default` when it's missing or unreadable, or none
-    /// for a folder relative to each repository.
+    /// for a folder relative to each repository where `placement` allows one.
     fn read_folder(
         &mut self,
         tool: &'static str,
@@ -372,10 +384,11 @@ impl Reader<'_> {
         json: Option<&Json>,
         key: &str,
         default: Option<PathBuf>,
+        placement: Placement,
     ) -> Option<PathBuf> {
         let problem = match json.map_or(Ok(None), |json| json.string(key)) {
             Ok(None) => return default,
-            Ok(Some(value)) => match folder_value(&value, self.home) {
+            Ok(Some(value)) => match folder_value(&value, self.home, placement) {
                 Ok(folder) => return folder,
                 Err(NotAbsolute) => format!("{key} doesn't start with / or ~/"),
             },
@@ -389,16 +402,27 @@ impl Reader<'_> {
 
 struct NotAbsolute;
 
-/// The folder a setting's value names, or none for a folder relative to each repository, such
-/// as `.worktrees`.
-fn folder_value(value: &str, home: &Path) -> Result<Option<PathBuf>, NotAbsolute> {
+/// Where a setting may place its folder.
+#[derive(Clone, Copy, PartialEq)]
+enum Placement {
+    Absolute,
+    /// Also relative to each repository, such as `.worktrees`.
+    AbsoluteOrPerRepository,
+}
+
+/// The folder a setting's value names, or none for a folder relative to each repository.
+fn folder_value(
+    value: &str,
+    home: &Path,
+    placement: Placement,
+) -> Result<Option<PathBuf>, NotAbsolute> {
     if value == "~" {
         Ok(Some(home.to_path_buf()))
     } else if let Some(inside) = value.strip_prefix("~/") {
         Ok(Some(home.join(inside)))
     } else if value.starts_with('/') {
         Ok(Some(PathBuf::from(value)))
-    } else if value.starts_with('.') {
+    } else if placement == Placement::AbsoluteOrPerRepository && value.starts_with('.') {
         Ok(None)
     } else {
         Err(NotAbsolute)
@@ -1026,14 +1050,33 @@ mod tests {
     }
 
     #[test]
-    fn a_value_relative_to_each_repository_suggests_nothing_and_says_nothing() {
-        each_tool(
-            |key| Some(format!("{{\"{key}\": \".worktrees\"}}")),
-            |tool, _, suggested, failed| {
-                assert_eq!(written(&suggested), Vec::<String>::new(), "{tool}");
-                assert!(failed.is_empty(), "{tool}: {failed:?}");
-            },
-        );
+    fn a_worktrees_folder_relative_to_each_repository_suggests_nothing_and_says_nothing() {
+        let home = Home::new();
+        home.repo(".t3/worktrees/app/feature");
+        home.file(T3_SETTINGS, "{\"worktreesDirectory\": \".worktrees\"}");
+
+        let (suggested, failed) = home.read(&Environment::default());
+
+        assert_eq!(written(&suggested), Vec::<String>::new());
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    fn a_dot_prefixed_global_folder_is_a_failed_read() {
+        let mut settings: Vec<(&str, &str)> = SETTINGS[1..].iter().map(|s| (s.1, s.2)).collect();
+        settings.push((T3_SETTINGS, "addProjectBaseDirectory"));
+        for (file, key) in settings {
+            let home = Home::new();
+            home.file(file, &format!("{{\"{key}\": \"./projects\"}}"));
+
+            let (_, failed) = home.read(&Environment::default());
+
+            let problem = format!("  ~/{file}: {key} doesn't start with / or ~/");
+            assert!(
+                failed.iter().any(|lines| lines[1] == problem),
+                "{key}: {failed:?}"
+            );
+        }
     }
 
     #[test]
