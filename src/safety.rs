@@ -1,5 +1,6 @@
 use std::env;
-use std::fs;
+use std::fs::{self, FileType};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -68,10 +69,32 @@ pub fn removable_match(path: &Path, home: &Path, tmp: &Tmp) -> Result<Allowed> {
         inside_home(resolved, home)?;
     }
     let entry = removable_entry(path, home, Some(tmp))?;
-    if entry.starts_with(&tmp.root) {
-        return Ok(Allowed::InsideTmp { entry });
+    if !entry.starts_with(&tmp.root) {
+        return Ok(Allowed::InsideHome);
     }
-    Ok(Allowed::InsideHome)
+    let holds_a_checkout = any_inside(&entry, &|found, _| found.ends_with(".git"))
+        .with_context(|| format!("can't read {}", entry.display()))?;
+    if holds_a_checkout {
+        bail!("refused to remove a git checkout {OUTSIDE_HOME}");
+    }
+    Ok(Allowed::InsideTmp { entry })
+}
+
+/// Whether `found` holds for `path` or, when it is a folder, for anything inside it, read
+/// without following a symlink.
+pub fn any_inside(path: &Path, found: &dyn Fn(&Path, FileType) -> bool) -> io::Result<bool> {
+    let file_type = fs::symlink_metadata(path)?.file_type();
+    if found(path, file_type) {
+        return Ok(true);
+    }
+    if file_type.is_dir() {
+        for entry in fs::read_dir(path)? {
+            if any_inside(&entry?.path(), found)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub fn removable(path: &Path, home: &Path) -> Result<PathBuf> {
@@ -249,6 +272,19 @@ mod tests {
         let allowed = removable_match(&entry, &dirs.home, &tmp);
 
         assert_eq!(allowed.unwrap(), Allowed::InsideTmp { entry });
+    }
+
+    #[test]
+    fn an_entry_in_tmp_that_holds_a_git_checkout_is_refused() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+        let entry = tmp.root.join("agent");
+        fs::create_dir_all(entry.join("worktree")).unwrap();
+        fs::write(entry.join("worktree/.git"), "gitdir: /elsewhere\n").unwrap();
+
+        let error = match_refusal(&entry, &dirs, &tmp);
+
+        assert!(error.contains("git checkout"), "{error}");
     }
 
     #[test]

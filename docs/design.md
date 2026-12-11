@@ -775,7 +775,8 @@ its prompt on the normal screen.
   files wherever they can write, such as `brew autoremove` in
   `/opt/homebrew`, or inside a VM. One exception: a path target may remove
   an entry inside `/private/tmp` that the current user owns, but never
-  `/private/tmp` itself. Worktrees get no such exception.
+  `/private/tmp` itself, nor an entry that is or holds a git checkout.
+  Worktrees get no such exception.
   balai checks a worktree against this rule twice. When it builds the plan,
   it lists a clean landed worktree outside `$HOME` as skipped, which keeps
   exit code 0. Right before each removal, including a review's Delete, it
