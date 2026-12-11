@@ -1559,7 +1559,6 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
         let (summary, _) = run_script(&fixture, &plan, &mut script);
         let report = removal::Report {
             summary: &summary,
-            plan: None,
             repositories: &[],
             home: &fixture.home,
             width: 200,

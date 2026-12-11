@@ -9,8 +9,9 @@ use anyhow::{Context, Result};
 
 use super::entries::{self, Batch, Noun, Removal};
 use super::{Detail, Heading, Section, Target, View};
+use crate::config;
 use crate::display;
-use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
+use crate::plan::{self, Failed, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
@@ -99,7 +100,7 @@ impl<'a> WorktrunkTrash<'a> {
 
 impl Target for WorktrunkTrash<'_> {
     fn name(&self) -> &str {
-        "Worktrunk trash"
+        config::WORKTRUNK_TRASH
     }
 
     fn in_repositories(&self) -> bool {
@@ -174,10 +175,6 @@ impl Target for WorktrunkTrash<'_> {
         vec![format!("remove {}", self.noun.count(self.entries.len()))]
     }
 
-    fn questions(&self) -> usize {
-        usize::from(!self.entries.is_empty())
-    }
-
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         let entries = self.entries.iter().map(|entry| &*entry.path);
         self.removal.ask(prompt, &self.noun, entries, self.total())
@@ -200,26 +197,16 @@ impl Target for WorktrunkTrash<'_> {
         self.removal.apply(applying, batch);
     }
 
-    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
-        let plan_failures = if view.plan_view {
-            &self.failures[..]
-        } else {
-            &[]
-        };
+    fn result(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(self.removal.outcome(
             &self.noun,
-            plan_failures,
             self.home,
             (view.width, view.detail == Detail::Verbose),
         ))
     }
 
-    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
-        Box::new(FailedSection(entries::failed(
-            &self.failures,
-            &[],
-            self.home,
-        )))
+    fn failed(&self) -> Failed<'_> {
+        self.removal.failed(&self.failures, self.home)
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -230,15 +217,10 @@ impl Target for WorktrunkTrash<'_> {
         self.removal.freed()
     }
 
-    fn has_failed_steps(&self) -> bool {
-        !self.failures.is_empty() || self.removal.has_failed_steps()
-    }
-
     fn left_behind(&self) -> LeftBehind {
         let mut left = self.removal.left_behind(
             self.name(),
-            &self.failures,
-            self.home,
+            self.failed().steps(),
             self.entries.iter().map(|entry| (&*entry.path, entry.size)),
         );
         left.skipped_checks = self

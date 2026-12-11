@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use toml::value::{Datetime, Offset};
 
+use crate::config;
 use crate::run_log;
 use crate::size::Size;
 
@@ -80,7 +81,7 @@ pub struct LeftBehind {
 impl Held {
     pub fn answered_no(target: &str, candidate: impl Into<String>, size: Size) -> Self {
         Self {
-            target: target.to_owned(),
+            target: stored_target(target).to_owned(),
             candidate: candidate.into(),
             size,
             reason: Reason::AnsweredNo,
@@ -93,6 +94,15 @@ impl Held {
             // shortcut: a path that isn't valid UTF-8 is kept lossily, so a reader can't find it.
             ..Self::answered_no(target, path.to_string_lossy(), size)
         }
+    }
+}
+
+// The record's schema names these two targets in words, and every other target by its key.
+fn stored_target(key: &str) -> &str {
+    match key {
+        config::GIT_TMP => "git temporary files",
+        config::WORKTRUNK_TRASH => "Worktrunk trash",
+        key => key,
     }
 }
 
@@ -248,6 +258,23 @@ mod tests {
             Size::UNKNOWN,
             vec![worktrees, trash],
         )
+    }
+
+    #[test]
+    fn a_held_candidate_keeps_the_words_the_record_stores_for_its_target() {
+        let stored = |target| {
+            Held::path(
+                target,
+                Path::new("/t/old"),
+                Size::UNKNOWN,
+                Reason::AnsweredNo,
+            )
+            .target
+        };
+
+        assert_eq!(stored("git-tmp"), "git temporary files");
+        assert_eq!(stored("worktrunk-trash"), "Worktrunk trash");
+        assert_eq!(stored("codex-tmp"), "codex-tmp");
     }
 
     #[test]

@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
 use crate::display::{self, count, plural};
-use crate::plan::{Candidate, Failed, FailedSection, Failure, Plan, Review, Step};
+use crate::plan::{Candidate, Failure, Plan, Review, Step};
 use crate::progress::{End, Phase};
 use crate::prompt::{Applying, Prompt};
 use crate::screen::Render;
@@ -364,8 +363,6 @@ impl fmt::Display for Summary {
 /// The summary as balai prints it on stdout after the questions.
 pub struct Report<'a> {
     pub summary: &'a Summary,
-    /// The plan whose failed steps the Failed section lists first, when the plan view hid them.
-    pub plan: Option<&'a Plan>,
     pub repositories: &'a [&'a Path],
     pub home: &'a Path,
     pub width: usize,
@@ -429,17 +426,7 @@ impl Render for Report<'_> {
                 writeln!(f, "  {}", display::folder(worktree, self.home))?;
             }
         }
-        let empty = BTreeMap::new();
-        let plan = self.plan;
-        FailedSection(Failed {
-            unanswered: plan.map_or(&[], |plan| &plan.unanswered),
-            default_branches: plan.map_or(&empty, |plan| &plan.default_branches),
-            failures: plan.map_or(&[], |plan| &plan.failures),
-            then: &summary.failures,
-            repositories: self.repositories,
-            home: self.home,
-        })
-        .render(f, decision)
+        Ok(())
     }
 }
 
@@ -535,8 +522,9 @@ mod tests {
     use std::time::Duration;
 
     use crate::identity::{Change, Identity};
-    use crate::plan::{Call, Review, StaleRecord, Unanswered};
+    use crate::plan::{Call, FailedSection, Review, StaleRecord, Unanswered};
     use crate::screen::Styled;
+    use crate::target::entries;
     use crate::test_support::{
         Fixture, GitHub, NON_UTF8_REF, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN,
         assert_snapshot, commit, git, git_command, init_submodules, report, sgr_codes, strip, text,
@@ -565,13 +553,17 @@ mod tests {
     fn render(summary: &Summary, decision: Decision) -> String {
         let report = Report {
             summary,
-            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
             detail: Detail::Items,
         };
-        Styled::new(&report, decision).to_string()
+        let failed = FailedSection(entries::failed(&[], summary.failures(), report.home));
+        format!(
+            "{}{}",
+            Styled::new(&report, decision),
+            Styled::new(&failed, decision)
+        )
     }
 
     /// Asserts the ASCII screen, and the Unicode one where its glyphs differ, match their
@@ -640,7 +632,6 @@ mod tests {
         let summary = screen_18();
         let report = Report {
             summary: &summary,
-            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
@@ -766,7 +757,6 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     fn kept_line(summary: &Summary, width: usize) -> String {
         let report = Report {
             summary,
-            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width,
@@ -913,7 +903,6 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         };
         let report = Report {
             summary: &summary,
-            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 48,

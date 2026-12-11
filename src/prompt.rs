@@ -441,12 +441,14 @@ impl std::error::Error for Back {}
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::path::Path;
     use std::rc::Rc;
 
+    use crate::plan::Failed;
     use crate::progress::Progress;
     use crate::run_record::LeftBehind;
     use crate::size::Size;
-    use crate::target::{Section, View};
+    use crate::target::{Section, View, entries};
     use crate::test_support::{Reply as Replied, answer_then_apply_all};
 
     const REMOVE: &str = "Remove 1 Codex temporary checkout (1.2 kB)?";
@@ -489,10 +491,6 @@ mod tests {
             None
         }
 
-        fn questions(&self) -> usize {
-            2
-        }
-
         fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
             self.answers.clear();
             self.passes += 1;
@@ -524,20 +522,16 @@ mod tests {
             *self.applied.borrow_mut() = self.answers.clone();
         }
 
-        fn outcome(&self, _: View) -> Box<dyn Render + '_> {
+        fn result(&self, _: View) -> Box<dyn Render + '_> {
             Box::new(String::new())
         }
 
-        fn failures_before_removal(&self) -> Box<dyn Render + '_> {
-            Box::new(String::new())
+        fn failed(&self) -> Failed<'_> {
+            entries::failed(&[], &[], Path::new("/Users/dev"))
         }
 
         fn freed(&self) -> Option<Size> {
             None
-        }
-
-        fn has_failed_steps(&self) -> bool {
-            false
         }
 
         fn left_behind(&self) -> LeftBehind {

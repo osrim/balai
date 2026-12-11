@@ -11,7 +11,7 @@ use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
 use crate::merged::PullRequests;
-use crate::plan::{Candidate, Failed, FailedSection, Failure, Listing, Plan};
+use crate::plan::{Candidate, Failed, Listing, Plan};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
@@ -114,15 +114,6 @@ impl Target for Worktrees<'_> {
         self.plan.dry_run_work(!self.unattended)
     }
 
-    fn questions(&self) -> usize {
-        let reviews = if self.unattended {
-            0
-        } else {
-            self.plan.reviews.len()
-        };
-        usize::from(self.plan.remove_heading().is_some()) + reviews
-    }
-
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
         self.summary = Summary::for_plan(&self.plan);
         let asked = if self.unattended {
@@ -142,13 +133,24 @@ impl Target for Worktrees<'_> {
         remove(&self.plan, self.home, answers, applying, &mut self.summary);
     }
 
-    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
+    fn result(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(Outcome {
             worktrees: self,
             width: view.width,
-            plan_view: view.plan_view,
             detail: view.detail,
         })
+    }
+
+    fn failed(&self) -> Failed<'_> {
+        let plan = &self.plan;
+        Failed {
+            unanswered: &plan.unanswered,
+            default_branches: &plan.default_branches,
+            failures: &plan.failures,
+            then: self.summary.failures(),
+            repositories: plan.repositories(),
+            home: self.home,
+        }
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -160,33 +162,12 @@ impl Target for Worktrees<'_> {
             .reduce(Add::add)
     }
 
-    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
-        Box::new(PlanFailures {
-            plan: &self.plan,
-            asked: self.summary.failures(),
-            home: self.home,
-        })
-    }
-
     fn freed(&self) -> Option<Size> {
         (self.summary.removed() > 0).then_some(self.summary.freed())
     }
 
-    fn has_failed_steps(&self) -> bool {
-        self.plan.has_failed_steps() || !self.summary.failures().is_empty()
-    }
-
     fn left_behind(&self) -> LeftBehind {
         let (plan, summary, home) = (&self.plan, &self.summary, self.home);
-        let repositories = plan.repositories();
-        let failed = Failed {
-            unanswered: &plan.unanswered,
-            default_branches: &plan.default_branches,
-            failures: &plan.failures,
-            then: summary.failures(),
-            repositories: &repositories,
-            home,
-        };
         let left_in_place =
             |candidates: &mut dyn Iterator<Item = &Candidate>, reason| -> Vec<Held> {
                 candidates
@@ -208,7 +189,7 @@ impl Target for Worktrees<'_> {
             Reason::AnsweredNo
         };
         LeftBehind {
-            failed_steps: failed.steps(),
+            failed_steps: self.failed().steps(),
             skipped_checks: plan
                 .skipped_checks
                 .iter()
@@ -265,32 +246,9 @@ pub fn remove(
     }
 }
 
-struct PlanFailures<'a> {
-    plan: &'a Plan,
-    /// The reads that failed while asking, such as a review's card.
-    asked: &'a [Failure],
-    home: &'a Path,
-}
-
-impl Render for PlanFailures<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let plan = self.plan;
-        FailedSection(Failed {
-            unanswered: &plan.unanswered,
-            default_branches: &plan.default_branches,
-            failures: &plan.failures,
-            then: self.asked,
-            repositories: &plan.repositories(),
-            home: self.home,
-        })
-        .render(f, decision)
-    }
-}
-
 struct Outcome<'a> {
     worktrees: &'a Worktrees<'a>,
     width: usize,
-    plan_view: bool,
     detail: Detail,
 }
 
@@ -304,7 +262,6 @@ impl Render for Outcome<'_> {
         } = self.worktrees;
         removal::Report {
             summary,
-            plan: self.plan_view.then_some(plan),
             repositories: &plan.repositories(),
             home,
             width: self.width,

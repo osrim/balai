@@ -13,7 +13,7 @@ use super::{Action, Detail, Heading, Section, Target, Verb, View};
 use crate::config::CommandTarget;
 use crate::detached;
 use crate::display;
-use crate::plan::{self, FailedSection, Failure, Step};
+use crate::plan::{self, Failure, Step};
 use crate::progress::{End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::{Held, LeftBehind};
@@ -206,10 +206,6 @@ impl Target for Cleanup<'_> {
         }
     }
 
-    fn questions(&self) -> usize {
-        usize::from(matches!(self.plan, Planned::Run(_)))
-    }
-
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         if !matches!(self.plan, Planned::Run(_)) {
             return Ok(());
@@ -250,25 +246,20 @@ impl Target for Cleanup<'_> {
         applying.progress().end(row);
     }
 
-    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
+    fn result(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(Outcome {
-            plan_failures: if view.plan_view {
-                &self.plan_failures
-            } else {
-                &[]
-            },
             cleanup: self,
             width: view.width,
             lists_output: view.detail != Detail::Short,
         })
     }
 
-    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
-        Box::new(FailedSection(entries::failed(
-            &self.plan_failures,
-            &[],
-            self.home,
-        )))
+    fn failed(&self) -> plan::Failed<'_> {
+        let ran_failures = match &self.ran {
+            Ran::Failed(failures) => failures.as_slice(),
+            Ran::NotAsked | Ran::Declined | Ran::Approved | Ran::Succeeded(_) => &[],
+        };
+        entries::failed(&self.plan_failures, ran_failures, self.home)
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -279,16 +270,8 @@ impl Target for Cleanup<'_> {
         matches!(self.ran, Ran::Succeeded(_)).then_some(Size::UNKNOWN)
     }
 
-    fn has_failed_steps(&self) -> bool {
-        !self.plan_failures.is_empty() || matches!(self.ran, Ran::Failed(_))
-    }
-
     fn left_behind(&self) -> LeftBehind {
-        let ran_failures = match &self.ran {
-            Ran::Failed(failures) => failures.as_slice(),
-            Ran::NotAsked | Ran::Declined | Ran::Approved | Ran::Succeeded(_) => &[],
-        };
-        let failed_steps = entries::failed(&self.plan_failures, ran_failures, self.home).steps();
+        let failed_steps = self.failed().steps();
         let skipped_checks = match self.plan {
             Planned::NotInstalled => vec![self.not_installed()],
             Planned::Nothing | Planned::Run(_) => Vec::new(),
@@ -381,8 +364,7 @@ pub fn execute(arguments: &[String], folder: Option<&Path>, deadline: Duration) 
 
 impl Cleanup<'_> {
     fn write_not_installed(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let heading = decision.style(style::HEADING);
-        writeln!(f, "{heading}Couldn't check{heading:#}")?;
+        plan::write_couldnt_check(f, decision)?;
         let program = display::escaped(&self.target.requires);
         writeln!(f, "  {}", self.not_installed())?;
         plan::write_hint(
@@ -399,7 +381,6 @@ impl Cleanup<'_> {
 
 /// What running the command gave, after the questions; empty when it asked nothing.
 struct Outcome<'a> {
-    plan_failures: &'a [Failure],
     cleanup: &'a Cleanup<'a>,
     width: usize,
     /// Shows the command's output under its result.
@@ -430,16 +411,7 @@ impl Render for Outcome<'_> {
             }
             Ran::Failed(_) => {}
         }
-        let removal = match &self.cleanup.ran {
-            Ran::Failed(failures) => &failures[..],
-            _ => &[],
-        };
-        FailedSection(entries::failed(
-            self.plan_failures,
-            removal,
-            self.cleanup.home,
-        ))
-        .render(f, decision)
+        Ok(())
     }
 }
 
