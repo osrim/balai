@@ -853,22 +853,23 @@ fn as_table(scan_folder: &Value) -> InlineTable {
 /// Appends `added` to `written` on the last entry's line or a line of its own, as the entries
 /// before it sit, keeping the comment after the last entry with that entry.
 pub fn append(written: &mut Array, added: Value) {
+    if written.is_empty() {
+        written.push(added);
+        return;
+    }
+    let trailing = raw(written.trailing());
+    let (line_end, rest) = at_line_end(&trailing);
+    let same_line = if line_end.contains('#') { "\n  " } else { " " };
     let indent = written
         .iter()
         .last()
         .and_then(|last| last.decor().prefix())
         .and_then(|prefix| prefix.as_str())
         .and_then(|prefix| prefix.rfind('\n').map(|at| &prefix[at..]))
-        .unwrap_or(" ")
+        .unwrap_or(same_line)
         .to_owned();
-    if written.is_empty() {
-        written.push(added);
-    } else {
-        let trailing = raw(written.trailing());
-        let (line_end, rest) = at_line_end(&trailing);
-        written.push_formatted(added.decorated(format!("{line_end}{indent}"), ""));
-        written.set_trailing(rest);
-    }
+    written.push_formatted(added.decorated(format!("{line_end}{indent}"), ""));
+    written.set_trailing(rest);
 }
 
 /// Splits the space before an array entry into the end of the line above, which holds the

@@ -302,6 +302,25 @@ mod tests {
     }
 
     #[test]
+    fn never_suggest_appends_on_a_new_line_after_a_comment_on_the_opening_brackets_line() {
+        let mut document: DocumentMut = "never_suggest = [\"~/scratch\", # throwaway clones\n]\n"
+            .parse()
+            .expect("a config");
+
+        never_suggest(&mut document, "~/worktrees");
+
+        let entries: Vec<_> = document["never_suggest"]
+            .as_array()
+            .expect("an array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(entries, ["~/scratch", "~/worktrees"]);
+        let reread: DocumentMut = document.to_string().parse().expect("a config");
+        assert_eq!(reread["never_suggest"].as_array().map(Array::len), Some(2));
+    }
+
+    #[test]
     fn rows_wider_than_the_terminal_wrap_with_a_hanging_indent() {
         let cells = [
             [
