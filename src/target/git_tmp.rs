@@ -1,0 +1,663 @@
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+
+use super::entries::{self, Batch, Noun, Removal};
+use super::paths::unchanged_since;
+use super::{Target, View};
+use crate::display::{self, plural};
+use crate::plan::{self, Failure, Plan, SkippedCheck, Step};
+use crate::progress::{self, Phase, Progress};
+use crate::prompt::{Launch, Prompt};
+use crate::safety;
+use crate::screen::Render;
+use crate::size::{self, Size};
+use crate::style;
+use crate::term::Decision;
+use crate::worktrees::Found;
+
+/// git's own grace period before `git prune` removes a temporary file.
+const MINIMUM_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const REMOVING: &str = "Removing git temporary files";
+
+/// The temporary files a fetch that stopped halfway left in each repository's objects, once
+/// they are 14 days old.
+pub struct GitTmp<'a> {
+    repositories: Vec<Found>,
+    home: &'a Path,
+    /// The config file, which the hint of a skipped scan folder names.
+    config: &'a Path,
+    /// A file is old when nothing in it changed since this time, fixed before the plan.
+    cutoff: SystemTime,
+    files: Vec<TmpFile>,
+    /// The checks finding the repositories skipped.
+    skipped_checks: Vec<SkippedCheck>,
+    /// The failures to find the repositories, object folders balai couldn't read, and old
+    /// files the `$HOME` guard refuses.
+    failures: Vec<Failure>,
+    noun: Noun,
+    removal: Removal,
+}
+
+#[derive(Debug)]
+struct TmpFile {
+    /// The main worktree of the repository whose objects hold the file.
+    repo: PathBuf,
+    path: PathBuf,
+    size: Size,
+}
+
+impl<'a> GitTmp<'a> {
+    /// `unreported_discovery` is what finding the repositories added to the plan, when no other
+    /// target reports it.
+    pub fn new(
+        repositories: Vec<Found>,
+        unreported_discovery: Plan,
+        home: &'a Path,
+        config: &'a Path,
+    ) -> Self {
+        Self {
+            repositories,
+            home,
+            config,
+            cutoff: SystemTime::now()
+                .checked_sub(MINIMUM_AGE)
+                .unwrap_or(UNIX_EPOCH),
+            files: Vec::new(),
+            skipped_checks: unreported_discovery.skipped_checks,
+            failures: unreported_discovery.failures,
+            noun: Noun {
+                one: "git temporary file".to_owned(),
+                many: "git temporary files".to_owned(),
+            },
+            removal: Removal::default(),
+        }
+    }
+
+    fn total(&self) -> Size {
+        self.files.iter().map(|file| file.size).sum()
+    }
+
+    /// How the live line names each file: its repository and its name.
+    fn items(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|file| {
+                let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+                format!(
+                    "{} {}",
+                    display::folder_name(&file.repo),
+                    display::escaped(&name.to_string_lossy())
+                )
+            })
+            .collect()
+    }
+
+    /// Each repository with files, in plan order, with their count and size.
+    fn per_repository(&self) -> Vec<(&Path, usize, Size)> {
+        let mut rows: Vec<(&Path, usize, Size)> = Vec::new();
+        for file in &self.files {
+            match rows.last_mut() {
+                Some((repo, count, size)) if *repo == file.repo => {
+                    *count += 1;
+                    *size = *size + file.size;
+                }
+                _ => rows.push((&file.repo, 1, file.size)),
+            }
+        }
+        rows
+    }
+}
+
+impl Target for GitTmp<'_> {
+    fn name(&self) -> &str {
+        "git temporary files"
+    }
+
+    fn in_repositories(&self) -> bool {
+        true
+    }
+
+    fn plan(&mut self, progress: &dyn Progress) {
+        for repo in &self.repositories {
+            let objects = repo.common_dir.join("objects");
+            let mut paths = Vec::new();
+            for (folder, prefix) in temporary_folders(&objects) {
+                match temporary_files(&folder, prefix) {
+                    Ok(found) => paths.extend(found),
+                    Err(error) => self.failures.push(Failure {
+                        step: Step::Path(folder),
+                        error,
+                    }),
+                }
+            }
+            paths.sort();
+            for path in paths {
+                if !unchanged_since(&path, self.cutoff) {
+                    continue;
+                }
+                match safety::removable_entry(&path, self.home) {
+                    Ok(_) => self.files.push(TmpFile {
+                        repo: repo.main.clone(),
+                        path,
+                        size: Size::ZERO,
+                    }),
+                    Err(error) => self.failures.push(Failure {
+                        step: Step::Path(path),
+                        error,
+                    }),
+                }
+            }
+        }
+        if self.files.is_empty() {
+            return;
+        }
+        progress.phase(Phase::Counted {
+            activity: progress::MEASURING,
+            items: self.items(),
+        });
+        let paths: Vec<&Path> = self.files.iter().map(|file| &*file.path).collect();
+        let sizes = size::measure_each(&paths, |item| progress.finished(item));
+        for (file, size) in self.files.iter_mut().zip(sizes) {
+            file.size = size;
+        }
+    }
+
+    fn listing(&self, view: View) -> Box<dyn Render + '_> {
+        Box::new(Listing {
+            tmp: self,
+            width: view.width,
+        })
+    }
+
+    fn dry_run_work(&self) -> Vec<String> {
+        if self.files.is_empty() {
+            return Vec::new();
+        }
+        vec![format!("remove {}", self.noun.count(self.files.len()))]
+    }
+
+    fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+        let cutoff = self.cutoff;
+        let batch = Batch {
+            noun: &self.noun,
+            entries: self
+                .files
+                .iter()
+                .map(|file| (&*file.path, file.size))
+                .collect(),
+            activity: REMOVING,
+            items: self.items(),
+            home: self.home,
+            recheck: &|path| Ok(unchanged_since(path, cutoff)),
+        };
+        self.removal.ask(prompt, batch)
+    }
+
+    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
+        Box::new(self.removal.outcome(&self.noun, self.home, view.width))
+    }
+
+    fn planned_size(&self) -> Option<Size> {
+        (!self.files.is_empty()).then(|| self.total())
+    }
+
+    fn freed(&self) -> Option<Size> {
+        self.removal.freed()
+    }
+
+    fn has_failed_steps(&self) -> bool {
+        !self.failures.is_empty() || self.removal.has_failed_steps()
+    }
+}
+
+/// The folders where `git prune` looks for temporary files, with the prefix of their names:
+/// `objects/tmp_*`, `objects/pack/tmp_*` and `objects/<xx>/tmp_obj_*`.
+fn temporary_folders(objects: &Path) -> Vec<(PathBuf, &'static str)> {
+    let mut folders = vec![(objects.to_owned(), "tmp_"), (objects.join("pack"), "tmp_")];
+    if let Ok(listed) = fs::read_dir(objects) {
+        let mut loose: Vec<PathBuf> = listed
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| is_loose_object_folder(&entry.file_name().to_string_lossy()))
+            .map(|entry| entry.path())
+            .collect();
+        loose.sort();
+        folders.extend(loose.into_iter().map(|folder| (folder, "tmp_obj_")));
+    }
+    folders
+}
+
+fn is_loose_object_folder(name: &str) -> bool {
+    name.len() == 2 && name.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The entries of `folder` whose names start with `prefix`; none when there is no folder.
+fn temporary_files(folder: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
+    let read = || -> std::io::Result<Vec<PathBuf>> {
+        let listed = match fs::read_dir(folder) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            listed => listed?,
+        };
+        let mut found = Vec::new();
+        for entry in listed {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(prefix) {
+                found.push(entry.path());
+            }
+        }
+        Ok(found)
+    };
+    read().context("can't read the folder")
+}
+
+/// The plan's section for git's temporary files, one row per repository, and the failures.
+struct Listing<'a> {
+    tmp: &'a GitTmp<'a>,
+    width: usize,
+}
+
+impl Render for Listing<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let tmp = self.tmp;
+        if !tmp.files.is_empty() {
+            writeln!(f)?;
+            plan::write_heading(
+                f,
+                decision,
+                self.width,
+                (style::DONE_MARK, style::DONE),
+                &format!("Remove {}", tmp.noun.count(tmp.files.len())),
+                &tmp.total().to_string(),
+            )?;
+            let rows = tmp.per_repository();
+            let repositories: Vec<&Path> = rows.iter().map(|(repo, _, _)| *repo).collect();
+            let cells: Vec<(String, String, String)> = rows
+                .iter()
+                .map(|(repo, count, size)| {
+                    (
+                        display::repository(repo, &repositories, tmp.home),
+                        plural(*count, "file", "files"),
+                        size.to_string(),
+                    )
+                })
+                .collect();
+            let widest = |cell: fn(&(String, String, String)) -> &String| {
+                cells
+                    .iter()
+                    .map(|row| cell(row).chars().count())
+                    .max()
+                    .unwrap_or(0)
+            };
+            let repository_width = widest(|row| &row.0);
+            let count_width = widest(|row| &row.1);
+            let size_width = widest(|row| &row.2);
+            let repo_style = decision.style(style::REPO);
+            for (repository, count, size) in &cells {
+                writeln!(
+                    f,
+                    "  {repo_style}{repository:<repository_width$}{repo_style:#}  \
+{count:<count_width$}  {size:>size_width$}"
+                )?;
+            }
+        }
+        if !tmp.skipped_checks.is_empty() {
+            writeln!(f)?;
+            plan::write_skipped_checks(f, decision, &tmp.skipped_checks, tmp.home, tmp.config)?;
+        }
+        if !tmp.failures.is_empty() {
+            writeln!(f)?;
+            entries::failed(&tmp.failures, tmp.home).render(f, decision)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::progress::Silent;
+    use crate::prompt::Interrupted;
+    use crate::screen::Styled;
+    use crate::test_support::{Launched, Reply, Script};
+
+    const VIEW: View = View {
+        width: 80,
+        dry_run: false,
+        verbose: false,
+    };
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    const OLD: Duration = Duration::from_secs(15 * 24 * 60 * 60);
+    const NEW: Duration = Duration::from_secs(13 * 24 * 60 * 60);
+
+    struct Home {
+        _dir: tempfile::TempDir,
+        home: PathBuf,
+        outside: PathBuf,
+    }
+
+    impl Home {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let home = root.join("home");
+            let outside = root.join("outside");
+            fs::create_dir_all(&home).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            Self {
+                _dir: dir,
+                home,
+                outside,
+            }
+        }
+
+        /// A repository under `parent` with a checkout's `.git` folder.
+        fn repository(&self, parent: &Path, name: &str) -> Found {
+            let main = parent.join(name);
+            let common_dir = main.join(".git");
+            fs::create_dir_all(common_dir.join("objects/pack")).unwrap();
+            Found { main, common_dir }
+        }
+
+        fn tmp(&self, repositories: &[&Found]) -> GitTmp<'_> {
+            GitTmp::new(
+                repositories.iter().map(|repo| (*repo).clone()).collect(),
+                Plan::default(),
+                &self.home,
+                Path::new("config.toml"),
+            )
+        }
+    }
+
+    /// A file of `bytes` at `relative` in the repository's common git folder, last changed `age`
+    /// ago.
+    fn file(repo: &Found, relative: &str, bytes: usize, age: Duration) -> PathBuf {
+        let path = repo.common_dir.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, vec![b'x'; bytes]).unwrap();
+        age_to(&path, age);
+        path
+    }
+
+    fn age_to(path: &Path, age: Duration) {
+        File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
+    fn planned(tmp: &GitTmp) -> Vec<String> {
+        tmp.files
+            .iter()
+            .map(|file| {
+                file.path
+                    .strip_prefix(file.repo.join(".git"))
+                    .unwrap()
+                    .display()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn render(value: &dyn Render) -> String {
+        Styled::new(value, Decision::PLAIN).to_string()
+    }
+
+    fn apply(tmp: &mut GitTmp, replies: Vec<Reply>) -> (Script, Result<()>) {
+        let mut script = Script::new(replies);
+        let applied = tmp.apply(&mut script, &mut Launched::default());
+        (script, applied)
+    }
+
+    #[test]
+    fn plans_the_temporary_files_git_prune_removes_once_14_days_old() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        file(&repo, "objects/tmp_objdir-incoming-a1", 10, OLD);
+        file(&repo, "objects/pack/tmp_pack_b2", 10_000, OLD);
+        file(&repo, "objects/pack/tmp_idx_c3", 10, OLD);
+        file(&repo, "objects/3f/tmp_obj_d4", 10, OLD);
+        file(&repo, "objects/pack/tmp_pack_fresh", 10, NEW);
+        let mut tmp = home.tmp(&[&repo]);
+
+        tmp.plan(&Silent);
+
+        assert_eq!(
+            planned(&tmp),
+            [
+                "objects/3f/tmp_obj_d4",
+                "objects/pack/tmp_idx_c3",
+                "objects/pack/tmp_pack_b2",
+                "objects/tmp_objdir-incoming-a1",
+            ]
+        );
+        assert!(tmp.total().bytes >= 10_030, "{:?}", tmp.files);
+        assert_eq!(tmp.dry_run_work(), ["remove 4 git temporary files"]);
+    }
+
+    #[test]
+    fn leaves_every_other_file_in_the_objects_alone() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        file(&repo, "objects/pack/pack-e5.pack", 10, OLD);
+        file(&repo, "objects/3f/0123456789abcdef", 10, OLD);
+        file(&repo, "objects/3f/tmp_pack_e6", 10, OLD);
+        file(&repo, "objects/info/tmp_f7", 10, OLD);
+        file(&repo, "objects/zz/tmp_obj_a8", 10, OLD);
+        file(&repo, "tmp_b9", 10, OLD);
+        let mut tmp = home.tmp(&[&repo]);
+
+        tmp.plan(&Silent);
+
+        assert!(tmp.files.is_empty(), "{:?}", tmp.files);
+    }
+
+    #[test]
+    fn a_temporary_folder_waits_until_nothing_in_it_changed_for_14_days() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        file(
+            &repo,
+            "objects/tmp_objdir-incoming-a1/pack/tmp_pack_x",
+            10,
+            NEW,
+        );
+        age_to(&repo.common_dir.join("objects/tmp_objdir-incoming-a1"), OLD);
+        let mut tmp = home.tmp(&[&repo]);
+
+        tmp.plan(&Silent);
+
+        assert!(tmp.files.is_empty(), "{:?}", tmp.files);
+    }
+
+    #[test]
+    fn a_repository_without_temporary_files_adds_nothing_and_asks_nothing() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        let mut tmp = home.tmp(&[&repo]);
+
+        tmp.plan(&Silent);
+        let (script, applied) = apply(&mut tmp, Vec::new());
+
+        applied.unwrap();
+        assert!(script.questions.is_empty());
+        assert_eq!(render(&*tmp.listing(VIEW)), "");
+        assert!(tmp.dry_run_work().is_empty());
+        assert_eq!(render(&*tmp.outcome(VIEW)), "");
+        assert!(!tmp.has_failed_steps());
+    }
+
+    #[test]
+    fn the_plan_lists_one_line_per_repository_with_its_files_and_size() {
+        let home = Home::new();
+        let mut tmp = home.tmp(&[]);
+        tmp.files = [
+            ("app", "objects/pack/tmp_pack_a", 400_000_000),
+            ("app", "objects/pack/tmp_pack_b", 400_000_000),
+            ("infra", "objects/pack/tmp_pack_c", 1_000),
+        ]
+        .into_iter()
+        .map(|(repo, relative, bytes)| {
+            let repo = home.home.join("code").join(repo);
+            TmpFile {
+                path: repo.join(".git").join(relative),
+                repo,
+                size: Size {
+                    bytes,
+                    is_lower_bound: false,
+                },
+            }
+        })
+        .collect();
+
+        assert_eq!(
+            render(&*tmp.listing(VIEW)),
+            "\n+ Remove 3 git temporary files  800.0 MB\n  \
+             app    2 files  800.0 MB\n  \
+             infra  1 file     1.0 kB\n"
+        );
+        assert_eq!(tmp.planned_size(), Some(tmp.total()));
+    }
+
+    #[test]
+    fn asks_once_and_removes_every_file_on_yes() {
+        let home = Home::new();
+        let app = home.repository(&home.home.join("code"), "app");
+        let infra = home.repository(&home.home.join("code"), "infra");
+        let one = file(&app, "objects/pack/tmp_pack_a", 10_000, OLD);
+        let two = file(&infra, "objects/3f/tmp_obj_b", 10_000, OLD);
+        let mut tmp = home.tmp(&[&app, &infra]);
+        tmp.plan(&Silent);
+        let total = tmp.total();
+
+        let (script, applied) = apply(&mut tmp, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert_eq!(
+            script.questions,
+            [format!("Remove 2 git temporary files ({total})?")]
+        );
+        assert!(!one.exists() && !two.exists());
+        assert_eq!(
+            render(&*tmp.outcome(VIEW)),
+            format!("\nRemoved 2 git temporary files. Freed {total}.\n")
+        );
+        assert_eq!(tmp.freed(), Some(total));
+        assert!(!tmp.has_failed_steps());
+    }
+
+    #[test]
+    fn no_keeps_every_file() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        let kept = file(&repo, "objects/pack/tmp_pack_a", 10, OLD);
+        let mut tmp = home.tmp(&[&repo]);
+        tmp.plan(&Silent);
+
+        let (_, applied) = apply(&mut tmp, vec![Reply::No]);
+
+        applied.unwrap();
+        assert!(kept.exists());
+        assert_eq!(
+            render(&*tmp.outcome(VIEW)),
+            "\nKept 1 git temporary file.\n"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_at_the_question_stops_and_removes_nothing() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        let kept = file(&repo, "objects/pack/tmp_pack_a", 10, OLD);
+        let mut tmp = home.tmp(&[&repo]);
+        tmp.plan(&Silent);
+
+        let (_, applied) = apply(&mut tmp, vec![Reply::Interrupt]);
+
+        assert!(applied.unwrap_err().is::<Interrupted>());
+        assert!(kept.exists());
+    }
+
+    #[test]
+    fn a_file_that_changed_since_the_plan_is_kept() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        let resumed = file(&repo, "objects/pack/tmp_pack_a", 10, OLD);
+        let mut tmp = home.tmp(&[&repo]);
+        tmp.plan(&Silent);
+        age_to(&resumed, DAY);
+
+        let (_, applied) = apply(&mut tmp, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert!(resumed.exists());
+        assert_eq!(
+            render(&*tmp.outcome(VIEW)),
+            "\nKept 1 git temporary file.\n"
+        );
+        assert!(!tmp.has_failed_steps());
+    }
+
+    #[test]
+    fn an_old_file_outside_home_is_a_failed_step_in_the_plan() {
+        let home = Home::new();
+        let outside = home.repository(&home.outside, "infra");
+        let kept = file(&outside, "objects/pack/tmp_pack_a", 10, OLD);
+        let mut tmp = home.tmp(&[&outside]);
+
+        tmp.plan(&Silent);
+
+        assert!(tmp.files.is_empty(), "{:?}", tmp.files);
+        assert!(tmp.has_failed_steps());
+        assert_eq!(
+            render(&*tmp.listing(VIEW)),
+            format!(
+                "\nFailed\n  x {}: refused to remove a path outside your home folder\n",
+                kept.display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_file_whose_folder_moved_outside_home_since_the_plan_is_a_failed_step() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        let planned = file(&repo, "objects/pack/tmp_pack_a", 10, OLD);
+        let mut tmp = home.tmp(&[&repo]);
+        tmp.plan(&Silent);
+        let moved = home.outside.join("pack");
+        fs::rename(planned.parent().unwrap(), &moved).unwrap();
+        symlink(&moved, planned.parent().unwrap()).unwrap();
+
+        let (_, applied) = apply(&mut tmp, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert!(moved.join("tmp_pack_a").exists());
+        assert!(tmp.has_failed_steps());
+    }
+
+    #[test]
+    fn an_objects_folder_balai_cannot_read_is_a_failed_step() {
+        let home = Home::new();
+        let repo = home.repository(&home.home.join("code"), "app");
+        fs::remove_dir_all(repo.common_dir.join("objects/pack")).unwrap();
+        fs::write(repo.common_dir.join("objects/pack"), "not a folder").unwrap();
+        let mut tmp = home.tmp(&[&repo]);
+
+        tmp.plan(&Silent);
+
+        assert!(tmp.has_failed_steps());
+        let listing = render(&*tmp.listing(VIEW));
+        assert!(
+            listing
+                .starts_with("\nFailed\n  x ~/code/app/.git/objects/pack: can't read the folder"),
+            "{listing}"
+        );
+    }
+}

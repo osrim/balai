@@ -464,6 +464,18 @@ pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Writes git's temporary file at `relative` in `repo`'s `.git`, last changed `age` ago.
+pub fn git_tmp_file(repo: &Path, relative: &str, age: Duration) -> PathBuf {
+    let path = repo.join(".git").join(relative);
+    fs::create_dir_all(path.parent().expect("a parent")).expect("objects folder");
+    fs::write(&path, "partial\n").expect("temporary file");
+    File::open(&path)
+        .expect("open to age")
+        .set_modified(SystemTime::now() - age)
+        .expect("set modified");
+    path
+}
+
 /// Stages a Worktrunk trash entry `name` in `repo`, last changed `age` ago.
 pub fn trash_entry(repo: &Path, name: &str, age: Duration) -> PathBuf {
     let path = repo.join(".git/wt/trash").join(name);

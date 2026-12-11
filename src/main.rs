@@ -37,6 +37,7 @@ mod test_support;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
+use std::mem;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -55,6 +56,7 @@ use scope::NoMatch;
 use screen::{Render, Screen};
 use target::command::{Cleanup, Deadlines};
 use target::containers::{Containers, Runtime};
+use target::git_tmp::GitTmp;
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
 use target::{FreedTotal, LeftOut, PlanTotal, Target, View};
@@ -279,7 +281,7 @@ impl<'a> Planner<'a> {
         let discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
         let repositories = discovery.repositories.clone();
         let mut planned: Vec<Box<dyn Target + 'a>> = Vec::new();
-        let unreported_discovery = if self.runs(targets.worktrees.unattended) {
+        let mut unreported_discovery = if self.runs(targets.worktrees.unattended) {
             planned.push(Box::new(target::worktrees::Worktrees::new(
                 self.config,
                 self.config_path,
@@ -294,6 +296,15 @@ impl<'a> Planner<'a> {
         let worktrunk_trash = &targets.worktrunk_trash;
         if worktrunk_trash.enabled && self.runs(worktrunk_trash.unattended) {
             planned.push(Box::new(WorktrunkTrash::new(
+                repositories.clone(),
+                mem::take(&mut unreported_discovery),
+                self.home,
+                self.config_path,
+            )));
+        }
+        let git_tmp = &targets.git_tmp;
+        if git_tmp.enabled && self.runs(git_tmp.unattended) {
+            planned.push(Box::new(GitTmp::new(
                 repositories,
                 unreported_discovery,
                 self.home,
