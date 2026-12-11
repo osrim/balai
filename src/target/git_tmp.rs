@@ -181,10 +181,14 @@ impl Target for GitTmp<'_> {
         vec![format!("remove {}", self.noun.count(self.files.len()))]
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+    fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+        let files = self.files.len();
+        self.removal.ask(prompt, &self.noun, files, self.total())
+    }
+
+    fn apply(&mut self, prompt: &mut dyn Prompt) {
         let cutoff = self.cutoff;
         let batch = Batch {
-            noun: &self.noun,
             entries: self
                 .files
                 .iter()
@@ -196,7 +200,7 @@ impl Target for GitTmp<'_> {
             tmp: None,
             recheck: &|path| Ok(unchanged_since(path, cutoff)),
         };
-        self.removal.ask(prompt, batch)
+        self.removal.apply(prompt, batch);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
@@ -326,7 +330,7 @@ mod tests {
     use crate::progress::Silent;
     use crate::prompt::Interrupted;
     use crate::screen::Styled;
-    use crate::test_support::{Launched, Reply, Script};
+    use crate::test_support::{Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
@@ -411,9 +415,7 @@ mod tests {
     }
 
     fn apply(tmp: &mut GitTmp, replies: Vec<Reply>) -> (Script, Result<()>) {
-        let mut script = Script::new(replies);
-        let applied = tmp.apply(&mut script, &mut Launched::default());
-        (script, applied)
+        answer_then_apply(tmp, replies)
     }
 
     #[test]
