@@ -10,7 +10,7 @@ use super::entries::{self, Batch, Noun, Removal};
 use super::paths::unchanged_since;
 use super::{Target, View};
 use crate::display::{self, plural};
-use crate::plan::{self, Failure, Step};
+use crate::plan::{self, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, Phase, Progress};
 use crate::prompt::{Launch, Prompt};
 use crate::safety;
@@ -29,10 +29,15 @@ const REMOVING: &str = "Removing git temporary files";
 pub struct GitTmp<'a> {
     repositories: Vec<Found>,
     home: &'a Path,
+    /// The config file, which the hint of a skipped scan folder names.
+    config: &'a Path,
     /// A file is old when nothing in it changed since this time, fixed before the plan.
     cutoff: SystemTime,
     files: Vec<TmpFile>,
-    /// Object folders balai couldn't read, and old files the `$HOME` guard refuses.
+    /// The checks finding the repositories skipped.
+    skipped_checks: Vec<SkippedCheck>,
+    /// The failures to find the repositories, object folders balai couldn't read, and old
+    /// files the `$HOME` guard refuses.
     failures: Vec<Failure>,
     noun: Noun,
     removal: Removal,
@@ -47,15 +52,24 @@ struct TmpFile {
 }
 
 impl<'a> GitTmp<'a> {
-    pub fn new(repositories: Vec<Found>, home: &'a Path) -> Self {
+    /// `unreported_discovery` is what finding the repositories added to the plan, when no other
+    /// target reports it.
+    pub fn new(
+        repositories: Vec<Found>,
+        unreported_discovery: Plan,
+        home: &'a Path,
+        config: &'a Path,
+    ) -> Self {
         Self {
             repositories,
             home,
+            config,
             cutoff: SystemTime::now()
                 .checked_sub(MINIMUM_AGE)
                 .unwrap_or(UNIX_EPOCH),
             files: Vec::new(),
-            failures: Vec::new(),
+            skipped_checks: unreported_discovery.skipped_checks,
+            failures: unreported_discovery.failures,
             noun: Noun {
                 one: "git temporary file".to_owned(),
                 many: "git temporary files".to_owned(),
@@ -290,6 +304,10 @@ impl Render for Listing<'_> {
                 )?;
             }
         }
+        if !tmp.skipped_checks.is_empty() {
+            writeln!(f)?;
+            plan::write_skipped_checks(f, decision, &tmp.skipped_checks, tmp.home, tmp.config)?;
+        }
         if !tmp.failures.is_empty() {
             writeln!(f)?;
             entries::failed(&tmp.failures, tmp.home).render(f, decision)?;
@@ -350,7 +368,9 @@ mod tests {
         fn tmp(&self, repositories: &[&Found]) -> GitTmp<'_> {
             GitTmp::new(
                 repositories.iter().map(|repo| (*repo).clone()).collect(),
+                Plan::default(),
                 &self.home,
+                Path::new("config.toml"),
             )
         }
     }
