@@ -7,7 +7,7 @@ use console::Key;
 
 use crate::cli::CleanArgs;
 use crate::config;
-use crate::keys::{Event, Keys};
+use crate::keys::{self, Event, Keys};
 use crate::screen::Screen;
 use crate::setup;
 use crate::style::{self, Glyph};
@@ -63,6 +63,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         env,
         &HOME,
     )?;
+    crate::detached::end_calls_on_interrupt().context("can't watch for SIGTERM and SIGHUP")?;
     let home = env::home_dir().context("can't find your home folder")?;
     let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     if !config_path.exists() {
@@ -95,16 +96,22 @@ fn choose(screen: &mut Screen, decision: Decision) -> Result<Option<&'static Ent
     let mut keys = Keys::open()?;
     let mut selected = 0;
     loop {
+        let too_small = keys::too_small();
         let err = screen.err()?;
-        write!(
-            err,
-            "{TO_THE_TOP}{ERASE_BELOW}{}",
-            frame(selected, decision)
-        )?;
+        let drawn = too_small
+            .clone()
+            .unwrap_or_else(|| frame(selected, decision));
+        write!(err, "{TO_THE_TOP}{ERASE_BELOW}{drawn}")?;
         err.flush()?;
         let Event::Key(key) = keys.next()? else {
             continue;
         };
+        if too_small.is_some() {
+            if matches!(key, Key::Char('q') | Key::CtrlC) {
+                return Ok(None);
+            }
+            continue;
+        }
         match key {
             Key::ArrowUp => selected = selected.saturating_sub(1),
             Key::ArrowDown => selected = (selected + 1).min(ENTRIES.len() - 1),

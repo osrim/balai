@@ -1,6 +1,7 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::{Mutex, PoisonError};
 
 use console::{Key, Term};
 use rustix::event::{
@@ -14,6 +15,11 @@ use signal_hook::consts::SIGWINCH;
 
 const HIDE_CURSOR: &str = "\x1b[?25l";
 const SHOW_CURSOR: &str = "\x1b[?25h";
+const MINIMUM_COLUMNS: u16 = 80;
+const MINIMUM_ROWS: u16 = 24;
+
+/// The terminal mode a screen replaced, until the screen or a signal puts it back.
+static SAVED: Mutex<Option<Termios>> = Mutex::new(None);
 
 pub enum Event {
     Key(Key),
@@ -23,7 +29,6 @@ pub enum Event {
 /// The terminal in raw mode with the cursor hidden, for as long as a screen is open, so Ctrl-C
 /// arrives as a key. Dropping it shows the cursor and restores the mode.
 pub struct Keys {
-    saved: Termios,
     resized: UnixStream,
     on_resize: SigId,
 }
@@ -37,11 +42,8 @@ impl Keys {
         let (resized, wake) = UnixStream::pair()?;
         resized.set_nonblocking(true)?;
         let on_resize = signal_hook::low_level::pipe::register(SIGWINCH, wake)?;
-        let keys = Self {
-            saved,
-            resized,
-            on_resize,
-        };
+        let keys = Self { resized, on_resize };
+        *saved_mode() = Some(saved);
         termios::tcsetattr(io::stdin(), OptionalActions::Drain, &raw)?;
         write!(io::stderr(), "{HIDE_CURSOR}")?;
         Ok(keys)
@@ -61,7 +63,10 @@ impl Keys {
             // SAFETY: stdin and the resize pipe stay open while `self` lives.
             match unsafe { select(bound, Some(&mut ready), None, None, None) } {
                 Ok(_) => {}
-                Err(Errno::INTR) => continue,
+                Err(Errno::INTR) => {
+                    crate::detached::halt_if_interrupted();
+                    continue;
+                }
                 Err(error) => return Err(error.into()),
             }
             let ready: Vec<_> = FdSetIter::new(&ready).collect();
@@ -119,7 +124,32 @@ fn byte_ready(stdin: &io::Stdin) -> io::Result<bool> {
 impl Drop for Keys {
     fn drop(&mut self) {
         signal_hook::low_level::unregister(self.on_resize);
-        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &self.saved);
-        let _ = write!(io::stderr(), "{SHOW_CURSOR}");
+        restore_terminal();
     }
+}
+
+fn saved_mode() -> std::sync::MutexGuard<'static, Option<Termios>> {
+    SAVED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Shows the cursor and restores the mode a screen replaced, once; does nothing without one.
+/// A second caller waits until the first has restored it.
+pub fn restore_terminal() {
+    let mut saved = saved_mode();
+    let Some(mode) = saved.take() else {
+        return;
+    };
+    let _ = write!(io::stderr(), "{SHOW_CURSOR}");
+    let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &mode);
+}
+
+/// The one line a screen shows instead of itself on a terminal smaller than 80x24.
+pub fn too_small() -> Option<String> {
+    let size = termios::tcgetwinsize(io::stderr()).ok()?;
+    let (columns, rows) = (size.ws_col, size.ws_row);
+    (columns < MINIMUM_COLUMNS || rows < MINIMUM_ROWS).then(|| {
+        format!(
+            "Make the window at least {MINIMUM_COLUMNS}x{MINIMUM_ROWS} (now {columns}x{rows}).  Q Quit"
+        )
+    })
 }

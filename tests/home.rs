@@ -276,6 +276,130 @@ fn clean_typed_directly_starts_at_the_cursor_and_clears_nothing() {
     assert!(!ended.output.contains("\x1b[H"), "{:?}", ended.output);
 }
 
+const TOO_SMALL: &str = "Make the window at least 80x24 (now 70x20).  Q Quit";
+
+/// Opens the home screen without colour, shrinks the terminal to 70x20, and waits for the line
+/// that asks for a bigger window.
+fn shrunk_home(fixture: &Fixture, vars: &[(&str, &str)]) -> pty::Session {
+    let pty = Pty::open();
+    let mut command = home_on(fixture, &pty);
+    command.env("NO_COLOR", "1").envs(vars.iter().copied());
+    let mut session = pty.spawn(command);
+    session.wait_for_question(HINT);
+    session.set_size(70, 20);
+    session.wait_for_question(TOO_SMALL);
+    session
+}
+
+#[test]
+fn below_80x24_one_line_asks_for_a_bigger_window_and_growing_brings_the_home_screen_back() {
+    let fixture = Fixture::new();
+    let mut session = shrunk_home(&fixture, &[]);
+
+    session.set_size(80, 24);
+    session.wait_for_question_again(HINT, 2);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34.txt", &screen(&ended));
+}
+
+#[test]
+fn the_too_small_line_is_ascii_without_colour_at_the_top_left() {
+    for vars in [&[][..], &[("LANG", "C")]] {
+        let fixture = Fixture::new();
+        let pty = Pty::open();
+        let mut command = home_on(&fixture, &pty);
+        command.envs(vars.iter().copied());
+        let mut session = pty.spawn(command);
+        session.wait_for_question(HINT);
+        let before = session.written();
+        session.set_size(70, 20);
+        session.wait_for_question(TOO_SMALL);
+        let drawn = session.output_since(before);
+        session.send("q");
+        let ended = session.finish();
+
+        assert_eq!(drawn, format!("\x1b[H\x1b[J{TOO_SMALL}"), "{vars:?}");
+        assert_eq!(ended.screen.lines(), [TOO_SMALL], "{vars:?}");
+    }
+}
+
+#[test]
+fn on_the_too_small_line_only_q_and_ctrl_c_work_and_quit_with_0() {
+    let fixture = Fixture::new();
+    for quit in ["q", CTRL_C] {
+        let mut session = shrunk_home(&fixture, &[]);
+        for key in [ENTER, ESCAPE, "1", "2", DOWN] {
+            session.press(key);
+        }
+        session.send(quit);
+        let ended = session.finish();
+
+        assert_eq!(ended.status.code(), Some(0), "{quit:?}: {}", screen(&ended));
+        assert_eq!(ended.screen.lines(), [TOO_SMALL], "{quit:?}");
+    }
+}
+
+#[test]
+fn ctrl_z_and_ctrl_backslash_do_nothing_on_the_home_screen() {
+    let ended = press_on_home(
+        &Fixture::new(),
+        &[("NO_COLOR", "1")],
+        &["\x1a", "\x1c", "q"],
+    );
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34.txt", &screen(&ended));
+}
+
+#[test]
+fn sigterm_and_sighup_restore_the_terminal_and_end_balai_by_the_signal_printing_nothing() {
+    use rustix::process::Signal;
+    use rustix::termios::LocalModes;
+    use std::os::unix::process::ExitStatusExt;
+
+    let fixture = Fixture::new();
+    for signal in [Signal::TERM, Signal::HUP] {
+        let pty = Pty::open();
+        let saved = pty.modes();
+        let mut command = home_on(&fixture, &pty);
+        command.env("NO_COLOR", "1");
+        let session = pty.spawn(command);
+        session.wait_for_question(HINT);
+        let drawn = session.written();
+        session.signal(signal);
+        let ended = session.finish();
+
+        assert_eq!(
+            ended.status.signal(),
+            Some(signal.as_raw()),
+            "{signal:?}: {}",
+            screen(&ended)
+        );
+        assert!(ended.screen.cursor_visible, "{signal:?}");
+        assert_eq!(ended.modes.local_modes, saved.local_modes, "{signal:?}");
+        assert!(
+            ended
+                .modes
+                .local_modes
+                .contains(LocalModes::ICANON | LocalModes::ISIG)
+        );
+        assert_eq!(ended.output[drawn..], *"\x1b[?25h", "{signal:?}");
+        assert_snapshot("home-34.txt", &screen(&ended));
+    }
+}
+
+#[test]
+fn every_line_fits_80_columns_with_ascii_glyphs_and_no_colour() {
+    let ended = press_on_home(&Fixture::new(), &[("NO_COLOR", "1"), ("LANG", "C")], &["q"]);
+
+    for line in ended.screen.lines() {
+        assert!(line.is_ascii() && line.chars().count() <= 80, "{line:?}");
+    }
+}
+
 const FOLDERS_QUESTION: &str = "? Which folders should balai look in for repositories?";
 
 /// Starts `command` on `pty`, sends `keys` once each is waited for, then leaves setup with

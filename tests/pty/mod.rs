@@ -123,7 +123,7 @@ pub struct Session {
     spawned: Instant,
     first_output: Arc<OnceLock<Instant>>,
     reader: JoinHandle<()>,
-    resizes: Vec<(usize, u16)>,
+    resizes: Vec<(usize, u16, u16)>,
     columns: u16,
     rows: u16,
 }
@@ -170,9 +170,19 @@ impl Session {
         self.wait_for_a_key();
     }
 
+    /// Resizes the pty through `TIOCSWINSZ`, which sends SIGWINCH to the command.
+    pub fn set_size(&mut self, columns: u16, rows: u16) {
+        self.resizes.push((self.written(), columns, rows));
+        set_size(&self.controller, columns, rows);
+    }
+
     pub fn set_columns(&mut self, columns: u16) {
-        self.resizes.push((self.written(), columns));
-        set_size(&self.controller, columns, self.rows);
+        self.set_size(columns, self.rows);
+    }
+
+    pub fn signal(&self, signal: rustix::process::Signal) {
+        let pid = rustix::process::Pid::from_child(&self.child);
+        rustix::process::kill_process(pid, signal).expect("signal the command");
     }
 
     pub fn finish(mut self) -> Ended {
@@ -194,9 +204,9 @@ impl Session {
             .expect("UTF-8 output");
         let mut screen = Screen::new(self.columns, self.rows);
         let mut fed = 0;
-        for (at, columns) in self.resizes {
+        for (at, columns, rows) in self.resizes {
             screen.feed(&output[fed..at]);
-            screen.set_columns(columns);
+            screen.set_size(columns, rows);
             fed = at;
         }
         screen.feed(&output[fed..]);
@@ -235,8 +245,13 @@ impl Session {
         ioctl_fionread(&self.terminal).expect("count unread input")
     }
 
-    fn written(&self) -> usize {
+    pub fn written(&self) -> usize {
         self.output.lock().expect("pty output").len()
+    }
+
+    /// What the command wrote after `written` bytes.
+    pub fn output_since(&self, written: usize) -> String {
+        String::from_utf8_lossy(&self.output.lock().expect("pty output")[written..]).into_owned()
     }
 
     fn output(&self) -> String {

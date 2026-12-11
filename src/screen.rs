@@ -77,8 +77,11 @@ impl Screen {
         if !(stderr.is_terminal() && env.can_move_cursor()) {
             return;
         }
-        let columns = termios::tcgetwinsize(&stderr).ok().map(|size| size.ws_col);
-        let width = env.width(columns);
+        let env = env.clone();
+        let width = move || {
+            let columns = termios::tcgetwinsize(io::stderr()).ok();
+            env.width(columns.map(|size| size.ws_col))
+        };
         self.show_live_line(LiveLine::start(
             Box::new(stderr),
             self.err.decision,
@@ -258,7 +261,12 @@ mod tests {
         let phase = Phase::Discovery {
             scan_folders: vec!["~/projects".to_owned()],
         };
-        LiveLine::start(Box::new(buffered("live", log)), Decision::PLAIN, 80, phase)
+        LiveLine::start(
+            Box::new(buffered("live", log)),
+            Decision::PLAIN,
+            || 80,
+            phase,
+        )
     }
 
     fn without_escapes(log: &Log) -> Vec<String> {

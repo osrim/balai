@@ -29,11 +29,32 @@ impl Screen {
         }
     }
 
-    pub fn set_columns(&mut self, columns: u16) {
+    /// Like Terminal.app: shrinking drops blank rows below the cursor first, then scrolls the
+    /// top rows off; growing adds blank rows at the bottom.
+    pub fn set_size(&mut self, columns: u16, rows: u16) {
         self.columns = usize::from(columns);
         for line in &mut self.grid {
             line.resize(self.columns, ' ');
         }
+        self.rows = usize::from(rows);
+        while self.grid.len() > self.rows && self.grid.len() > self.row + 1 {
+            if self
+                .grid
+                .last()
+                .is_some_and(|line| line.iter().all(|&char| char == ' '))
+            {
+                self.grid.pop();
+            } else {
+                break;
+            }
+        }
+        while self.grid.len() > self.rows {
+            let top = self.grid.remove(0);
+            self.scrolled_off.push(text(&top));
+            self.row = self.row.saturating_sub(1);
+        }
+        self.grid.resize(self.rows, vec![' '; self.columns]);
+        self.row = self.row.min(self.rows - 1);
         self.column = self.column.min(self.columns - 1);
         self.wrap_pending = false;
     }
@@ -141,6 +162,31 @@ impl Screen {
 
 fn text(line: &[char]) -> String {
     line.iter().collect::<String>().trim_end().to_owned()
+}
+
+#[test]
+fn shrinking_drops_blank_rows_below_the_cursor_first_then_scrolls_the_top_off() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed("one\r\ntwo");
+
+    screen.set_size(10, 2);
+    screen.feed("!");
+    assert_eq!(screen.lines(), ["one", "two!"]);
+
+    screen.set_size(10, 1);
+    screen.feed("\x1b[HT");
+    assert_eq!(screen.lines(), ["one", "Two!"]);
+}
+
+#[test]
+fn growing_adds_blank_rows_at_the_bottom() {
+    let mut screen = Screen::new(10, 1);
+    screen.feed("one");
+
+    screen.set_size(12, 3);
+    screen.feed("\x1b[3;1Hthree");
+
+    assert_eq!(screen.lines(), ["one", "", "three"]);
 }
 
 #[test]
