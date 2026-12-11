@@ -204,6 +204,7 @@ fn arrows_move_the_selection_and_j_and_k_do_not() {
         &[DOWN, UP, ENTER][..],
         &["j", ENTER],
         &[DOWN, DOWN, UP, UP, ENTER],
+        &[DOWN, DOWN, ENTER],
     ] {
         let mut session = clean_from_home(&fixture, keys);
         session.send("q");
@@ -669,6 +670,18 @@ fn setup_started_from_home_returns_home_after_saving() {
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert_snapshot("home-34.txt", &screen(&ended));
+}
+
+#[test]
+fn up_on_the_first_entry_selects_the_last() {
+    let fixture = Fixture::new();
+    let mut session = setup_from_home(&fixture, &[UP, ENTER]);
+
+    session.press_until("q", HOME_HINT);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
 }
 
 #[test]

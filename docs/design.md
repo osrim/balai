@@ -642,9 +642,10 @@ home screen, the plan view and the setup screen. See
   cyan with `➤`, and the others are indented by two spaces. The hint line is
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes
   `up/down`. Without colour, the `>` alone marks the selection.
-- ↑↓ move the selection, Enter starts the selected entry, and `1` and `2`
-  start an entry directly. `q`, Esc and Ctrl-C quit and print nothing, Ctrl-C
-  with 130. `j` and `k` do nothing.
+- ↑↓ move the selection and wrap around at either end, Enter starts the
+  selected entry, and `1` and `2` start an entry directly. `q`,
+  Esc and Ctrl-C quit and print nothing, Ctrl-C with 130. `j` and `k` do
+  nothing.
 - The home screen has no Dry run entry: Clean removes nothing until every
   question in the plan view is answered, and `q` leaves it with nothing
   removed. `balai clean --dry-run` stays for scripts and the schedule.

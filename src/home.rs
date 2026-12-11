@@ -175,8 +175,8 @@ fn choose(
             }
         }
         match key {
-            Key::ArrowUp => selected = selected.saturating_sub(1),
-            Key::ArrowDown => selected = (selected + 1).min(ENTRIES.len() - 1),
+            Key::ArrowUp => selected = (selected + ENTRIES.len() - 1) % ENTRIES.len(),
+            Key::ArrowDown => selected = (selected + 1) % ENTRIES.len(),
             Key::Enter => return Ok(Chosen::Entry(&ENTRIES[selected])),
             Key::Char('q') | Key::Escape => return Ok(Chosen::Quit),
             Key::CtrlC => return Ok(Chosen::Stopped),
