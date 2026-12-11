@@ -60,7 +60,7 @@ pub struct Candidate {
 #[derive(Debug)]
 pub struct Review {
     pub candidate: Candidate,
-    pub reasons: Vec<&'static str>,
+    pub reasons: Vec<ReviewReason>,
     pub pull_request: Option<PullRequest>,
     pub unchecked_origin: Option<UncheckedOrigin>,
     pub default_branch: Option<String>,
@@ -213,54 +213,60 @@ impl Step {
     }
 }
 
-const CHANGES: &str = "has changes";
-const NOT_MERGED: &str = "not in the default branch";
-const OUTSIDE_SCAN_FOLDERS: &str = "outside every scan folder";
-
 impl Review {
     pub fn is_merged(&self) -> bool {
-        self.reasons == [CHANGES]
+        self.reasons == [ReviewReason::Changes]
     }
 
     /// The reasons as the plan and the review card word them.
     pub fn reason(&self) -> String {
         let merged = self.is_merged();
+        let number = self.pull_request.as_ref().and_then(PullRequest::number);
+        let pull_request = |state: &str| match number {
+            Some(number) => format!("pull request #{number} {state}"),
+            None => format!("pull request {state}"),
+        };
         let worded: Vec<String> = self
             .reasons
             .iter()
             .map(|&reason| match reason {
-                CHANGES if merged => "merged, uncommitted changes".to_owned(),
-                CHANGES => "uncommitted changes".to_owned(),
-                NOT_MERGED => "not merged".to_owned(),
-                OUTSIDE_SCAN_FOLDERS => "outside your folders".to_owned(),
-                _ => match (
-                    reason.strip_prefix("pull request "),
-                    self.pull_request.as_ref().and_then(PullRequest::number),
-                ) {
-                    (Some(state), Some(number)) => format!("pull request #{number} {state}"),
-                    _ => reason.to_owned(),
-                },
+                ReviewReason::Changes if merged => "merged, uncommitted changes".to_owned(),
+                ReviewReason::Changes => "uncommitted changes".to_owned(),
+                ReviewReason::Submodules => "has submodules".to_owned(),
+                ReviewReason::PullRequestOpen => pull_request("open"),
+                ReviewReason::PullRequestClosed => pull_request("closed without merging"),
+                ReviewReason::NotMerged
+                | ReviewReason::FetchFailed
+                | ReviewReason::NoCommits
+                | ReviewReason::OutsideScanFolders
+                | ReviewReason::DefaultBranchNotFound => reason.label().to_owned(),
             })
             .collect();
         worded.join(", ")
     }
 
-    fn concerns(&self) -> Vec<Concern> {
-        let mut concerns: Vec<Concern> =
-            self.reasons.iter().filter_map(|r| Concern::of(r)).collect();
+    fn concerns(&self) -> Vec<ReviewReason> {
+        let mut concerns: Vec<ReviewReason> = self
+            .reasons
+            .iter()
+            .copied()
+            .filter(|reason| reason.mark().is_some())
+            .collect();
         concerns.sort();
         concerns
     }
 
     /// The row's tag names what deleting would put most at risk.
     fn tag(&self) -> Tag {
-        match self.concerns().first() {
-            Some(concern) => concern.tag(),
-            None => Tag {
-                mark: style::EMPTY_MARK,
-                role: Style::new(),
-                label: "review".to_owned(),
-            },
+        let marked = self.concerns().into_iter().find_map(|concern| {
+            let (mark, role) = concern.mark()?;
+            Some((mark, role, concern.label()))
+        });
+        let (mark, role, label) = marked.unwrap_or((style::EMPTY_MARK, Style::new(), "review"));
+        Tag {
+            mark,
+            role,
+            label: label.to_owned(),
         }
     }
 
@@ -286,10 +292,10 @@ impl Review {
         }
         for concern in concerns {
             match number {
-                Some(number) if concern == Concern::PullRequestOpen => {
+                Some(number) if concern == ReviewReason::PullRequestOpen => {
                     parts.push(format!("PR #{number} open"));
                 }
-                Some(number) if concern == Concern::PullRequestClosed => {
+                Some(number) if concern == ReviewReason::PullRequestClosed => {
                     parts.push(format!("PR #{number} closed"));
                 }
                 _ => parts.push(concern.label().to_owned()),
@@ -298,8 +304,8 @@ impl Review {
         parts.extend(
             self.reasons
                 .iter()
-                .filter(|reason| Concern::of(reason).is_none())
-                .map(|reason| (*reason).to_owned()),
+                .filter(|reason| reason.mark().is_none())
+                .map(|reason| reason.label().to_owned()),
         );
         if let Some(origin) = &self.unchecked_origin {
             let host = origin.host.as_deref().map(display::escaped);
@@ -312,9 +318,9 @@ impl Review {
     }
 }
 
-/// What deleting a reviewed worktree would lose, most at risk first.
+/// Why a worktree is a review. The order ranks what deleting would lose, most at risk first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Concern {
+pub enum ReviewReason {
     Changes,
     Submodules,
     NotMerged,
@@ -323,23 +329,10 @@ enum Concern {
     NoCommits,
     PullRequestClosed,
     OutsideScanFolders,
+    DefaultBranchNotFound,
 }
 
-impl Concern {
-    fn of(reason: &str) -> Option<Self> {
-        Some(match reason {
-            CHANGES => Self::Changes,
-            "has submodules" => Self::Submodules,
-            NOT_MERGED => Self::NotMerged,
-            "fetch failed" => Self::FetchFailed,
-            "pull request open" => Self::PullRequestOpen,
-            "no commits" => Self::NoCommits,
-            "pull request closed without merging" => Self::PullRequestClosed,
-            OUTSIDE_SCAN_FOLDERS => Self::OutsideScanFolders,
-            _ => return None,
-        })
-    }
-
+impl ReviewReason {
     fn label(self) -> &'static str {
         match self {
             Self::Changes => "uncommitted",
@@ -350,6 +343,7 @@ impl Concern {
             Self::NoCommits => "no commits",
             Self::PullRequestClosed => "PR closed",
             Self::OutsideScanFolders => "outside your folders",
+            Self::DefaultBranchNotFound => "default branch not found",
         }
     }
 
@@ -357,19 +351,15 @@ impl Concern {
         matches!(self, Self::PullRequestOpen | Self::PullRequestClosed)
     }
 
-    fn tag(self) -> Tag {
-        let (mark, role) = match self {
-            Self::Changes | Self::Submodules => (style::CHANGES_MARK, style::WARN),
-            Self::NotMerged => (style::EMPTY_MARK, Style::new()),
-            Self::FetchFailed => (style::FAIL_MARK, style::FAIL),
-            Self::PullRequestOpen => (style::OPEN_MARK, style::OPEN),
-            Self::NoCommits | Self::OutsideScanFolders => (style::EMPTY_MARK, style::MUTED),
-            Self::PullRequestClosed => (style::CLOSED_MARK, style::CLOSED),
-        };
-        Tag {
-            mark,
-            role,
-            label: self.label().to_owned(),
+    fn mark(self) -> Option<(Glyph, Style)> {
+        match self {
+            Self::Changes | Self::Submodules => Some((style::CHANGES_MARK, style::WARN)),
+            Self::NotMerged => Some((style::EMPTY_MARK, Style::new())),
+            Self::FetchFailed => Some((style::FAIL_MARK, style::FAIL)),
+            Self::PullRequestOpen => Some((style::OPEN_MARK, style::OPEN)),
+            Self::NoCommits | Self::OutsideScanFolders => Some((style::EMPTY_MARK, style::MUTED)),
+            Self::PullRequestClosed => Some((style::CLOSED_MARK, style::CLOSED)),
+            Self::DefaultBranchNotFound => None,
         }
     }
 }
@@ -438,7 +428,7 @@ impl Plan {
     pub fn sort_reviews(&mut self) {
         self.reviews.sort_by_key(|review| {
             let risk = review.concerns().first().copied();
-            let outside_only = risk == Some(Concern::OutsideScanFolders);
+            let outside_only = risk == Some(ReviewReason::OutsideScanFolders);
             (outside_only, risk.is_none(), risk)
         });
     }
@@ -1436,7 +1426,7 @@ mod tests {
         branch: Option<&str>,
         path: &str,
         bytes: u64,
-        reasons: &[&'static str],
+        reasons: &[ReviewReason],
         pull_request: Option<(State, u32)>,
     ) -> Review {
         Review {
@@ -1495,7 +1485,7 @@ mod tests {
                     Some("feat/start-balai-cli"),
                     "/Users/dev/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35",
                     1_900_000,
-                    &["has changes"],
+                    &[ReviewReason::Changes],
                     None,
                 ),
                 review(
@@ -1503,7 +1493,7 @@ mod tests {
                     Some("fix/size-lower-bound"),
                     "/Users/dev/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54",
                     2_000_000,
-                    &["pull request open"],
+                    &[ReviewReason::PullRequestOpen],
                     Some((State::Open, 67)),
                 ),
                 review(
@@ -1511,7 +1501,7 @@ mod tests {
                     Some("spike/eks-karpenter"),
                     "/Users/dev/worktrees/infra/t3-0f4e5d6c-2a1b9e8d7c6f5a43",
                     475_100,
-                    &["pull request closed without merging"],
+                    &[ReviewReason::PullRequestClosed],
                     Some((State::Closed, 74)),
                 ),
                 review(
@@ -1519,7 +1509,7 @@ mod tests {
                     None,
                     "/Users/dev/.codex/worktrees/8c1e/webapp",
                     40_000_000,
-                    &["not in the default branch"],
+                    &[ReviewReason::NotMerged],
                     None,
                 ),
                 review(
@@ -1527,7 +1517,7 @@ mod tests {
                     Some("oscar/checkout-v2"),
                     "/Users/dev/conductor/workspaces/webapp/lisbon",
                     39_400_000,
-                    &["pull request open", "has changes"],
+                    &[ReviewReason::PullRequestOpen, ReviewReason::Changes],
                     Some((State::Open, 64)),
                 ),
             ],
@@ -1560,7 +1550,7 @@ mod tests {
                     Some("feat/alerts-v2"),
                     "/Users/dev/worktrees/infra/t3-5a6b7c8d-1e2f3a4b5c6d7e8f",
                     401_400,
-                    &["fetch failed"],
+                    &[ReviewReason::FetchFailed],
                     None,
                 ),
                 review(
@@ -1568,7 +1558,7 @@ mod tests {
                     Some("spike/eks-karpenter"),
                     "/Users/dev/worktrees/infra/t3-0f4e5d6c-2a1b9e8d7c6f5a43",
                     475_100,
-                    &["fetch failed", "pull request closed without merging"],
+                    &[ReviewReason::FetchFailed, ReviewReason::PullRequestClosed],
                     Some((State::Closed, 74)),
                 ),
             ],
@@ -1908,7 +1898,7 @@ hint: rename the branch with git branch -m, then run balai again\n"
                 Some(branch),
                 path,
                 1_200_000,
-                &["not in the default branch"],
+                &[ReviewReason::NotMerged],
                 None,
             )
         };
@@ -1943,7 +1933,7 @@ hint: rename the branch with git branch -m, then run balai again\n"
                     Some("oscar/checkout-v2"),
                     "/Users/dev/conductor/workspaces/webapp/lisbon",
                     39_400_000,
-                    &["pull request open"],
+                    &[ReviewReason::PullRequestOpen],
                     Some((State::Open, 64)),
                 ),
             ],
@@ -1971,14 +1961,14 @@ hint: rename the branch with git branch -m, then run balai again\n"
         };
         let mut plan = Plan {
             reviews: vec![
-                reviewed("outside", &["outside every scan folder"], None),
-                reviewed("gone", &["default branch not found"], None),
+                reviewed("outside", &[ReviewReason::OutsideScanFolders], None),
+                reviewed("gone", &[ReviewReason::DefaultBranchNotFound], None),
                 reviewed(
                     "closed",
-                    &["pull request closed without merging"],
+                    &[ReviewReason::PullRequestClosed],
                     Some((State::Closed, 74)),
                 ),
-                reviewed("empty", &["no commits"], None),
+                reviewed("empty", &[ReviewReason::NoCommits], None),
             ],
             ..Plan::default()
         };
@@ -2439,7 +2429,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             Some("b"),
             "/w",
             1,
-            &["has changes"],
+            &[ReviewReason::Changes],
             Some((State::Merged, 7)),
         );
 
@@ -2458,7 +2448,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
                     Some("feat/refunds"),
                     "/Users/dev/worktrees/payments/refunds",
                     1_000,
-                    &["not in the default branch"],
+                    &[ReviewReason::NotMerged],
                     None,
                 )
             }],
@@ -2575,7 +2565,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
                 Some("shared"),
                 "/Users/dev/worktrees/app/two",
                 840,
-                &["has changes"],
+                &[ReviewReason::Changes],
                 None,
             )],
             ..Plan::default()
@@ -2679,46 +2669,49 @@ x /Volumes/work: Permission denied (os error 13)\n"
 
     #[test]
     fn names_a_review_by_whether_it_is_merged_its_changes_and_its_pull_request_number() {
-        let worded = |reasons: &[&'static str], pull_request| {
+        let worded = |reasons: &[ReviewReason], pull_request| {
             review("app", Some("b"), "/w", 1, reasons, pull_request).reason()
         };
 
         assert_eq!(
-            worded(&["has changes"], None),
+            worded(&[ReviewReason::Changes], None),
             "merged, uncommitted changes"
         );
         assert_eq!(
-            worded(&["has changes"], Some((State::Merged, 9))),
+            worded(&[ReviewReason::Changes], Some((State::Merged, 9))),
             "merged, uncommitted changes"
         );
         assert_eq!(
-            worded(&["not in the default branch", "has changes"], None),
+            worded(&[ReviewReason::NotMerged, ReviewReason::Changes], None),
             "not merged, uncommitted changes"
         );
         assert_eq!(
             worded(
-                &["pull request open", "has changes"],
+                &[ReviewReason::PullRequestOpen, ReviewReason::Changes],
                 Some((State::Open, 64))
             ),
             "pull request #64 open, uncommitted changes"
         );
         assert_eq!(
             worded(
-                &["pull request closed without merging"],
+                &[ReviewReason::PullRequestClosed],
                 Some((State::Closed, 74))
             ),
             "pull request #74 closed without merging"
         );
-        assert_eq!(worded(&["pull request open"], None), "pull request open");
         assert_eq!(
-            worded(&["pull request closed without merging"], None),
+            worded(&[ReviewReason::PullRequestOpen], None),
+            "pull request open"
+        );
+        assert_eq!(
+            worded(&[ReviewReason::PullRequestClosed], None),
             "pull request closed without merging"
         );
     }
 
     #[test]
     fn a_review_whose_default_branch_was_not_found_says_so_in_its_detail_under_the_review_tag() {
-        let shown = |reasons: &[&'static str], pull_request| {
+        let shown = |reasons: &[ReviewReason], pull_request| {
             let review = review("app", Some("b"), "/w", 1, reasons, pull_request);
             (review.tag().label, review.detail(), review.reason())
         };
@@ -2727,7 +2720,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
         };
 
         assert_eq!(
-            shown(&["default branch not found"], None),
+            shown(&[ReviewReason::DefaultBranchNotFound], None),
             told(
                 "review",
                 "default branch not found",
@@ -2736,7 +2729,10 @@ x /Volumes/work: Permission denied (os error 13)\n"
         );
         assert_eq!(
             shown(
-                &["default branch not found", "pull request open"],
+                &[
+                    ReviewReason::DefaultBranchNotFound,
+                    ReviewReason::PullRequestOpen
+                ],
                 Some((State::Open, 64))
             ),
             told(
@@ -2746,7 +2742,10 @@ x /Volumes/work: Permission denied (os error 13)\n"
             )
         );
         assert_eq!(
-            shown(&["default branch not found", "has changes"], None),
+            shown(
+                &[ReviewReason::DefaultBranchNotFound, ReviewReason::Changes],
+                None
+            ),
             told(
                 "uncommitted",
                 "default branch not found",
