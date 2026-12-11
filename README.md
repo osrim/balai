@@ -177,13 +177,16 @@ the commands.
    balai clean
    ```
 
-   balai prints the plan, then asks every question before it removes
-   anything: once for the landed worktrees, then about each remaining idle
-   worktree, then once for the
+   balai shows the plan in a full-screen view and asks every question there
+   before it removes anything: once for the landed worktrees, then about each
+   remaining idle worktree, then once for the
    [Worktrunk](https://github.com/max-sixty/worktrunk) trash older than 24
-   hours, and once for git's temporary files older than 14 days. Cleanup
-   starts after the last answer, so Ctrl-C at a question leaves everything in
-   place, even after an earlier yes or Delete.
+   hours, and once for git's temporary files older than 14 days. Each answer
+   folds its section of the plan to one line. Backspace goes back a question,
+   and the left and right arrows scroll the plan. Cleanup starts after the
+   last answer, so `q` or Ctrl-C leaves the view and removes nothing, even
+   after an earlier yes or Delete. The removal lines and the summary stay in
+   your scrollback.
 
    `balai clean` needs a terminal, because it asks before it removes. Without
    one, only the dry run works.
