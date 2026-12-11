@@ -1542,3 +1542,41 @@ fn deleting_a_landed_worktree_outside_every_scan_folder_shows_its_reason_and_rem
     );
     assert!(!outside.exists(), "{screen}");
 }
+
+#[test]
+fn deleting_a_changed_worktree_outside_home_is_refused_and_kept() {
+    let fixture = Fixture::new();
+    let code = fixture.code_scan_folder();
+    let main = fixture.projects().join("app");
+    init_repo(&main);
+    run(git(&main, &["worktree", "add", "-q", "-b", "busy"]).arg(code.join("busy")));
+    let outside = idle_worktree_at(&main, &fixture.root.join("elsewhere/other"), "other");
+    fs::write(outside.join("draft.txt"), "draft").expect("draft");
+    age_worktree(&outside);
+    let worktrees = Worktrees {
+        fixture,
+        landed: None,
+        review: None,
+    };
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.press("d");
+    session.send("\r");
+    session.wait_for_question("? Delete it? (y/N)");
+    session.press("y");
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        ended
+            .output
+            .contains("refused to remove a path outside your home folder"),
+        "{screen}"
+    );
+    assert!(outside.join("draft.txt").exists(), "{screen}");
+}
