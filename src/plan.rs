@@ -2709,6 +2709,50 @@ x /Volumes/work: Permission denied (os error 13)\n"
             ),
             "pull request #74 closed without merging"
         );
+        assert_eq!(worded(&["pull request open"], None), "pull request open");
+        assert_eq!(
+            worded(&["pull request closed without merging"], None),
+            "pull request closed without merging"
+        );
+    }
+
+    #[test]
+    fn a_review_whose_default_branch_was_not_found_says_so_in_its_detail_under_the_review_tag() {
+        let shown = |reasons: &[&'static str], pull_request| {
+            let review = review("app", Some("b"), "/w", 1, reasons, pull_request);
+            (review.tag().label, review.detail(), review.reason())
+        };
+        let told = |tag: &str, detail: &str, reason: &str| {
+            (tag.to_owned(), detail.to_owned(), reason.to_owned())
+        };
+
+        assert_eq!(
+            shown(&["default branch not found"], None),
+            told(
+                "review",
+                "default branch not found",
+                "default branch not found"
+            )
+        );
+        assert_eq!(
+            shown(
+                &["default branch not found", "pull request open"],
+                Some((State::Open, 64))
+            ),
+            told(
+                "PR open",
+                "#64 · default branch not found",
+                "default branch not found, pull request #64 open"
+            )
+        );
+        assert_eq!(
+            shown(&["default branch not found", "has changes"], None),
+            told(
+                "uncommitted",
+                "default branch not found",
+                "default branch not found, uncommitted changes"
+            )
+        );
     }
 
     #[test]
