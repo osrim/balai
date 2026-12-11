@@ -283,7 +283,7 @@ fn a_heading_with_its_details_on_the_next_line_folds_with_its_size() {
     ending_with(session, "q");
 }
 
-const TOO_SMALL: &str = "Make the window at least 80x24 (now 70x20).  Q Quit";
+const TOO_SMALL: &str = "Make the window at least 80x9 (now 80x6).  Q Quit";
 
 #[test]
 fn a_resize_repaints_the_view_and_does_not_stop_the_run() {
@@ -307,14 +307,14 @@ fn a_resize_repaints_the_view_and_does_not_stop_the_run() {
 }
 
 #[test]
-fn below_80x24_the_too_small_line_shows_and_growing_brings_the_view_back_where_it_was() {
+fn too_short_for_the_view_the_too_small_line_shows_and_growing_brings_the_view_back_where_it_was() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
     session.press(ENTER);
     let before = frame(&session);
 
-    session.set_size(70, 20);
+    session.set_size(80, 6);
     session.wait_for_frame(TOO_SMALL);
     assert_eq!(session.screen().lines(), [TOO_SMALL]);
     for key in [ENTER, ESCAPE, "d", BACKSPACE, DOWN, RIGHT, LEFT] {
@@ -330,6 +330,76 @@ fn below_80x24_the_too_small_line_shows_and_growing_brings_the_view_back_where_i
 }
 
 #[test]
+fn at_40_columns_the_view_wraps_the_plan_header_and_hint_to_the_width() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+
+    session.set_columns(40);
+    session.wait_for_frame(QUIT_HINT);
+
+    assert_snapshot("plan-view-01-landed-40-columns.txt", &frame(&session));
+    ending_with(session, "q");
+}
+
+#[test]
+fn narrowing_the_view_wraps_the_review_card_again_and_widening_brings_it_back() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.press("y");
+    session.press(ENTER);
+    let before = frame(&session);
+
+    session.set_columns(50);
+    session.wait_for_frame(QUIT_HINT);
+    let narrow = frame(&session);
+    session.set_columns(80);
+    session.wait_for_frame(QUIT_HINT);
+
+    assert_eq!(frame(&session), before);
+    assert!(narrow.starts_with("Worktree 1 of 1  app work"), "{narrow}");
+    assert!(narrow.contains("Why it's here"), "{narrow}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn a_shorter_terminal_never_hides_the_question_its_choices_answer() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.set_columns(40);
+    session.wait_for_frame(QUIT_HINT);
+
+    for rows in [11, 10] {
+        session.set_size(40, rows);
+        session.wait_for_frame(QUIT_HINT);
+        let shown = frame(&session);
+
+        if shown.contains("y  Yes") {
+            assert!(
+                shown.contains("? Remove 1 merged worktree (<size>) and\n  delete its branch?\n"),
+                "{shown}"
+            );
+        }
+    }
+    assert!(
+        frame(&session).starts_with("Need 40x11 (now 40x10)"),
+        "{}",
+        frame(&session)
+    );
+    ending_with(session, "q");
+}
+
+#[test]
+fn narrower_than_40_columns_the_short_line_names_the_rows_the_view_needs_at_40() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+
+    session.set_columns(36);
+    session.wait_for_frame("Need 40x11 (now 36x24).  Q Quit");
+
+    ending_with(session, "q");
+}
+
+#[test]
 fn on_the_too_small_line_q_and_ctrl_c_keep_their_plan_view_meaning() {
     for (quit, code, said) in [
         ("q", 0, "\nNothing removed.\n"),
@@ -339,7 +409,7 @@ fn on_the_too_small_line_q_and_ctrl_c_keep_their_plan_view_meaning() {
         let mut session = plan.open(&[]);
         session.press("y");
         session.press(ENTER);
-        session.set_size(70, 20);
+        session.set_size(80, 6);
         session.wait_for_frame(TOO_SMALL);
 
         let ended = ending_with(session, quit);

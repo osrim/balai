@@ -1,0 +1,15 @@
+balai <version>
+Cleans up after git and your coding
+agents
+────────────────────────────────────────
+Last clean  never
+Automatic   off
+
+➤ 1  Clean     Remove merged worktrees
+               and leftovers
+  2  Dry run   See what Clean would
+               remove
+  3  Setup     Choose where to look and
+               when to clean
+
+↑↓  |  Enter  |  1-3  |  Q Quit

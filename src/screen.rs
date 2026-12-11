@@ -12,6 +12,23 @@ pub trait Render {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result;
 }
 
+impl<T: Render + ?Sized> Render for &T {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        (**self).render(f, decision)
+    }
+}
+
+/// Output that wraps to a width, so a view can draw it again when the terminal's width changes.
+pub trait Reflow {
+    fn at(&self, width: usize) -> Box<dyn Render + '_>;
+}
+
+impl Reflow for String {
+    fn at(&self, _: usize) -> Box<dyn Render + '_> {
+        Box::new(self)
+    }
+}
+
 impl Render for String {
     fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
         f.write_str(self)

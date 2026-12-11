@@ -215,7 +215,6 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         }
     } else {
         let view = View {
-            width: plan_view::WIDTH,
             plan_view: true,
             ..view
         };
@@ -524,7 +523,8 @@ impl Run<'_> {
             target::run_total(self.targets.iter().map(|target| target.planned_size())),
             with_questions,
         );
-        let mut plan_view = {
+        let plans_at = |width| {
+            let view = View { width, ..view };
             let mut plans: Vec<Box<dyn Render + '_>> = self
                 .targets
                 .iter()
@@ -532,10 +532,12 @@ impl Run<'_> {
                 .collect();
             plans.push(Box::new(LeftOut {
                 names: &self.left_out,
-                width: view.width,
+                width,
             }));
-            plan_view::PlanView::open(screen.decisions().1, title, questions, &plans)?
+            plans
         };
+        let mut plan_view =
+            plan_view::PlanView::open(screen.decisions().1, title, questions, plans_at)?;
         let asked = prompt::ask_every(&mut self.targets, &mut plan_view, &mut prompt::System);
         drop(plan_view);
         asked

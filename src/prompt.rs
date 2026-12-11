@@ -7,7 +7,7 @@ use anyhow::Result;
 use crate::progress::{Phase, Progress};
 use crate::question::Lettered;
 use crate::review::DELETE_QUESTION;
-use crate::screen::Render;
+use crate::screen::{Reflow, Render};
 use crate::target::Target;
 
 /// What the targets ask through, one question at a time.
@@ -15,9 +15,9 @@ pub trait Prompt {
     /// The terminal columns the questions and the review card wrap at.
     fn width(&self) -> usize;
     /// Starts a review: `card` shows under `heading` until the review is answered.
-    fn review(&mut self, heading: &str, card: &dyn Render);
+    fn review(&mut self, heading: &str, card: &dyn Reflow);
     /// Shows `value` with the next question, such as what deleting removes.
-    fn note(&mut self, value: &dyn Render);
+    fn note(&mut self, value: &dyn Reflow);
     fn confirm(&mut self, question: &str) -> Result<bool>;
     /// Asks `DELETE_QUESTION` about what `deleting` identifies, so a yes given for other
     /// losses is never taken again.
@@ -89,8 +89,8 @@ pub trait Ask {
     fn restart(&mut self);
     /// The next target's questions start.
     fn start_target(&mut self);
-    fn review(&mut self, heading: &str, card: &dyn Render);
-    fn note(&mut self, value: &dyn Render);
+    fn review(&mut self, heading: &str, card: &dyn Reflow);
+    fn note(&mut self, value: &dyn Reflow);
     /// Takes an answer given before going back, without asking.
     fn replay(&mut self, question: Question, answer: Answer);
     /// Asks `question` with `selected` highlighted, or the safe answer when `None`; Backspace
@@ -246,12 +246,12 @@ impl Prompt for Conversation<'_> {
         self.ask.width()
     }
 
-    fn review(&mut self, heading: &str, card: &dyn Render) {
+    fn review(&mut self, heading: &str, card: &dyn Reflow) {
         self.reviewing = Some(heading.to_owned());
         self.ask.review(heading, card);
     }
 
-    fn note(&mut self, value: &dyn Render) {
+    fn note(&mut self, value: &dyn Reflow) {
         self.ask.note(value);
     }
 
@@ -279,9 +279,9 @@ impl Prompt for Unattended {
         80
     }
 
-    fn review(&mut self, _: &str, _: &dyn Render) {}
+    fn review(&mut self, _: &str, _: &dyn Reflow) {}
 
-    fn note(&mut self, _: &dyn Render) {}
+    fn note(&mut self, _: &dyn Reflow) {}
 
     fn confirm(&mut self, _: &str) -> Result<bool> {
         Ok(true)
@@ -300,9 +300,9 @@ impl Prompt for Declining {
         80
     }
 
-    fn review(&mut self, _: &str, _: &dyn Render) {}
+    fn review(&mut self, _: &str, _: &dyn Reflow) {}
 
-    fn note(&mut self, _: &dyn Render) {}
+    fn note(&mut self, _: &dyn Reflow) {}
 
     fn confirm(&mut self, _: &str) -> Result<bool> {
         Ok(false)
