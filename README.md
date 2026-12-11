@@ -200,14 +200,19 @@ Once every 7 days, `balai clean` runs the weekly check before it plans. It
 reads the known tools' settings and scans your home folder, as setup does,
 then lists the folders balai misses and asks about each: `Add ~/wt?`, or
 `Set depth 2 for ~/worktrees?` for a scan folder too shallow for a tool's
-folder. No is highlighted, and Esc answers No. Yes writes the scan folder to
-the config at once, keeping its comments, and this run plans it. After a Yes,
-balai doesn't ask about a folder the new scan folder already covers. With
-nothing to suggest, the run asks nothing. Ctrl-C at a question stops the run
-with exit code 130 and keeps the answers already saved, and the next run
-checks again. balai keeps the date of the last check in
+folder. The choices are Yes, No and Never ask again. No is highlighted, and
+Esc answers No. Yes writes the scan folder to the config at once, keeping its
+comments, and this run plans it. No asks again at the next weekly check. Never
+ask again adds the folder to `never_suggest`, where you can remove it. After a
+Yes, balai doesn't ask about a folder the new scan folder already covers. With
+nothing to suggest, the run asks nothing. A tool config balai can't read shows
+under Couldn't check in the plan, with the default folder balai used instead,
+and doesn't change the exit code. Ctrl-C at a question stops the run with exit
+code 130 and keeps the answers already saved, and the next run checks again.
+balai keeps the date of the last check in
 `~/Library/Application Support/balai/weekly-check.toml`, and setup writes it
-too when it saves. A dry run, a `--repo` run and an automatic run never check.
+too when it saves. A dry run, a `--repo` run and an automatic run never check,
+and the `[discovery]` table in the config turns off either source.
 
 To look at some repositories only, name each one with `--repo`, by its folder
 name or its path:
@@ -278,6 +283,10 @@ The full config, with the default values:
 scan_folders = ["~/projects"]
 never_suggest = []
 
+[discovery]
+tools = true
+home = true
+
 [targets.worktrees]
 idle_days = 3
 unattended = true
@@ -337,6 +346,10 @@ unattended = true
   `.gitignore`, a folder is left out when it matches an entry or sits inside a folder that
   matches one: `~/scratch/*` leaves out every folder below `~/scratch`, but
   not `~/scratch` itself. balai resolves symlinks before it compares.
+- `discovery.tools` and `discovery.home` (default `true`): the weekly check's
+  sources. Set `tools = false` so it doesn't read the known tools' configs,
+  and `home = false` so it doesn't scan your home folder. With both `false`,
+  the weekly check never runs. Neither changes what `balai setup` suggests.
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees whose
   files and git state haven't changed for this many days.
 - `targets.worktrees.unattended_fetch` (default `false`): set it to `true` so
