@@ -268,13 +268,12 @@ fn working_folders(uid: u32) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// Whether `path` is of the type the target removes, read without following a symlink; a socket
-/// never is.
+/// Whether `path` is of the type the target removes, read without following a symlink; a socket,
+/// or a folder that holds one, never is.
 fn of_type(target: &PathTarget, path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| {
-        let file_type = metadata.file_type();
-        !file_type.is_socket() && (!target.files_only || file_type.is_file())
-    })
+    let typed = !target.files_only
+        || fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file());
+    typed && !safety::any_inside(path, &|_, file_type| file_type.is_socket()).unwrap_or(true)
 }
 
 /// Whether nothing at `path`, or anywhere inside it when it is a folder, changed since `cutoff`;
@@ -600,6 +599,22 @@ mod tests {
             ..target
         };
         let _listener = UnixListener::bind(tmp.root.join("agent.sock")).unwrap();
+
+        let paths = planned_in_tmp(&target, &home, &tmp, Vec::new());
+
+        assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+    }
+
+    #[test]
+    fn a_folder_that_holds_a_socket_is_never_matched() {
+        let home = Home::new();
+        let (target, tmp) = tmp_target(&home, &["*"]);
+        let target = PathTarget {
+            older_than: Duration::ZERO,
+            ..target
+        };
+        fs::create_dir(tmp.root.join("tmux-501")).unwrap();
+        let _listener = UnixListener::bind(tmp.root.join("tmux-501/default")).unwrap();
 
         let paths = planned_in_tmp(&target, &home, &tmp, Vec::new());
 

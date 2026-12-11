@@ -272,7 +272,7 @@ inferred and needs a source before it's built.
   inside another old match once, as part of it. `type = "file"` limits the
   target to regular files: the plan leaves out a match of another type, such
   as a folder or a symlink. Without `type`, a match of any type goes, except a
-  socket, which no path target matches.
+  socket or a folder that holds one, which no path target matches.
 - Two path targets are built in and on by default: `codex-tmp` removes
   Codex's temporary checkouts, `~/.codex/.tmp/git-*`, and `t3-logs` removes
   the log files in T3 Code's logs folder, `~/.t3/userdata/logs/*`, and in its
@@ -288,7 +288,8 @@ inferred and needs a source before it's built.
   unattended by default. It removes what agents and test runners leave in
   `/private/tmp` after 1 day: its entries, `/private/tmp/*`, and each Claude
   Code session folder, `/private/tmp/claude-*/*/*`, since the `claude-<uid>`
-  folder stays fresh while any session runs. It never matches a socket, and it
+  folder stays fresh while any session runs. It never matches a socket or a
+  folder that holds one, and it
   skips an entry that a running process of the current user has as its
   working folder, or that holds such a folder, from the folders one
   `lsof -a -d cwd -u <uid>` call lists. When that call fails, balai skips
