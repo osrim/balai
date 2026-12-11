@@ -612,6 +612,8 @@ home screen, the plan view and the setup screen. See
 - The plan keeps its Couldn't check section, so the plan view still lists
   skipped checks.
 - Each row is cut to fit the terminal width it reads when it draws.
+- `balai clean --unattended`, with or without `--dry-run`, leaves no rows: its
+  live line rewrites itself until the plan.
 
 #### Home screen
 

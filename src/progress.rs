@@ -261,6 +261,7 @@ struct Drawing {
     frame: usize,
     drawn: String,
     stopped: bool,
+    leaves_rows: bool,
 }
 
 impl Drawing {
@@ -302,6 +303,7 @@ impl LiveLine {
                 frame: 0,
                 drawn: String::new(),
                 stopped: false,
+                leaves_rows: true,
             }),
             stop: Condvar::new(),
         });
@@ -318,6 +320,13 @@ impl LiveLine {
 }
 
 impl LiveLine {
+    /// Keeps the line rewriting itself, as an unattended run's progress does: an ended phase
+    /// leaves no row, and the next phase draws over it.
+    pub fn leaving_no_rows(self) -> Self {
+        self.shared.lock().leaves_rows = false;
+        self
+    }
+
     /// Clears the line, lets `write` put a permanent line where it was, then draws it again.
     pub fn above<T>(&self, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         let mut drawing = self.shared.lock();
@@ -366,6 +375,9 @@ impl Progress for LiveLine {
 
     fn end(&self, end: End) {
         let mut drawing = self.shared.lock();
+        if !drawing.leaves_rows {
+            return;
+        }
         let took = Instant::now().saturating_duration_since(drawing.state.began);
         let row = end.row(Some(took), (drawing.width)(), drawing.decision);
         let _ = writeln!(drawing.writer, "{CLEAR}{row}");

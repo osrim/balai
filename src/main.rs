@@ -125,6 +125,9 @@ impl Cleaned {
 
 fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<Cleaned> {
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
+    if args.unattended {
+        screen.leave_no_rows();
+    }
     let home = env::home_dir().context("can't find your home folder")?;
     let lock = if args.dry_run {
         None

@@ -325,3 +325,35 @@ fn a_dry_run_leaves_a_finished_a_skipped_and_a_failed_row_above_the_plan() {
         assert_snapshot(snapshot, &rows(&ended));
     }
 }
+
+#[test]
+fn an_unattended_run_on_a_terminal_leaves_no_rows_above_the_plan() {
+    for unattended in [
+        &["clean", "--unattended", "--dry-run"][..],
+        &["clean", "--unattended"],
+    ] {
+        let fixture = rows_fixture();
+        let pty = Pty::open();
+        let mut command = fixture.command(unattended);
+        command
+            .env("TERM", "xterm-256color")
+            .env("LANG", "en_US.UTF-8")
+            .stdin(pty.stdio())
+            .stdout(pty.stdio())
+            .stderr(pty.stdio());
+
+        let ended = pty.spawn(command).finish();
+
+        let lines = ended.screen.lines();
+        let above_the_plan: Vec<&String> = lines
+            .iter()
+            .take_while(|line| !line.starts_with("Clean"))
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert!(
+            above_the_plan.is_empty(),
+            "{unattended:?}:\n{}",
+            lines.join("\n")
+        );
+    }
+}
