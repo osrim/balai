@@ -19,6 +19,12 @@ pub trait Prompt {
     /// Shows `value` with the next question, such as what deleting removes.
     fn note(&mut self, value: &dyn Render);
     fn confirm(&mut self, question: &str) -> Result<bool>;
+    /// Asks `DELETE_QUESTION` about what `deleting` identifies, so a yes given for other
+    /// losses is never taken again.
+    fn confirm_delete(&mut self, deleting: u64) -> Result<bool> {
+        let _ = deleting;
+        self.confirm(DELETE_QUESTION)
+    }
     fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice>;
 }
 
@@ -140,7 +146,8 @@ struct Conversation<'a> {
 
 struct Given {
     answer: Answer,
-    confirms_delete: bool,
+    /// What a yes to `DELETE_QUESTION` deletes, as `Prompt::confirm_delete` identifies it.
+    deleting: Option<u64>,
 }
 
 /// Backspace at a question with an answer before it.
@@ -152,12 +159,23 @@ struct Back;
 pub struct Quit;
 
 impl Conversation<'_> {
-    fn next(&mut self, question: Question) -> Result<Answer> {
-        let confirms_delete = matches!(question, Question::Confirm(DELETE_QUESTION));
+    fn confirm_answer(&mut self, question: &str, deleting: Option<u64>) -> Result<bool> {
+        match self.next(Question::Confirm(question), deleting)? {
+            Answer::Confirmed(yes) => Ok(yes),
+            Answer::Chosen(choice) => panic!("{choice:?} answers {question:?}"),
+        }
+    }
+
+    fn next(&mut self, question: Question, deleting: Option<u64>) -> Result<Answer> {
+        let confirms_delete = deleting.is_some();
         if let Some(given) = self.given.get(self.at) {
-            self.at += 1;
-            self.ask.replay(question, given.answer);
-            return Ok(given.answer);
+            if given.deleting == deleting {
+                self.at += 1;
+                self.ask.replay(question, given.answer);
+                return Ok(given.answer);
+            }
+            self.given.truncate(self.at);
+            self.selected = None;
         }
         loop {
             let reply = self.ask.ask(question, self.selected.take())?;
@@ -170,7 +188,7 @@ impl Conversation<'_> {
                     } else {
                         self.given
                             .iter()
-                            .rposition(|given| !given.confirms_delete)
+                            .rposition(|given| given.deleting.is_none())
                             .unwrap_or_default()
                     };
                     self.selected = Some(self.given[back_to].answer);
@@ -189,10 +207,7 @@ impl Conversation<'_> {
                     self.at -= 1;
                 }
                 answer => {
-                    self.given.push(Given {
-                        answer,
-                        confirms_delete,
-                    });
+                    self.given.push(Given { answer, deleting });
                     self.at += 1;
                 }
             }
@@ -215,14 +230,15 @@ impl Prompt for Conversation<'_> {
     }
 
     fn confirm(&mut self, question: &str) -> Result<bool> {
-        match self.next(Question::Confirm(question))? {
-            Answer::Confirmed(yes) => Ok(yes),
-            Answer::Chosen(choice) => panic!("{choice:?} answers {question:?}"),
-        }
+        self.confirm_answer(question, None)
+    }
+
+    fn confirm_delete(&mut self, deleting: u64) -> Result<bool> {
+        self.confirm_answer(DELETE_QUESTION, Some(deleting))
     }
 
     fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice> {
-        match self.next(Question::Choose(question, choices))? {
+        match self.next(Question::Choose(question, choices), None)? {
             Answer::Chosen(choice) => Ok(choice),
             Answer::Confirmed(yes) => panic!("{yes} answers {question:?}"),
         }
@@ -387,6 +403,9 @@ mod tests {
     struct Asking {
         answers: Vec<String>,
         applied: Rc<RefCell<Vec<String>>>,
+        /// What deleting discards differs on each pass, as when a file appears.
+        losses_change: bool,
+        passes: u64,
     }
 
     impl Target for Asking {
@@ -418,12 +437,14 @@ mod tests {
 
         fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
             self.answers.clear();
+            self.passes += 1;
             let remove = prompt.confirm(REMOVE)?;
             self.answers.push(format!("remove {remove}"));
             loop {
                 match prompt.choose(REVIEW, &REVIEW_CHOICES)? {
                     Choice::Delete => {
-                        if prompt.confirm(DELETE_QUESTION)? {
+                        let deleting = if self.losses_change { self.passes } else { 0 };
+                        if prompt.confirm_delete(deleting)? {
                             self.answers.push("delete".to_owned());
                             return Ok(());
                         }
@@ -465,8 +486,8 @@ mod tests {
     fn after(replies: Vec<Replied>) -> (Vec<String>, Vec<Shown>, Asked) {
         let applied = Rc::default();
         let mut targets: Vec<Box<dyn Target>> = vec![Box::new(Asking {
-            answers: Vec::new(),
             applied: Rc::clone(&applied),
+            ..Asking::default()
         })];
         let (script, asked) = answer_then_apply_all(&mut targets, replies);
         assert!(script.is_done(), "replies left");
@@ -561,6 +582,39 @@ mod tests {
         assert_eq!(asked.unwrap(), Asked::Answered);
         assert_eq!(script.questions[4], REVIEW);
         assert_eq!(script.selected[4], Some(Answer::Chosen(Choice::Delete)));
+        assert!(script.is_done());
+    }
+
+    #[test]
+    fn going_back_asks_delete_it_again_when_what_deleting_discards_changed() {
+        let mut targets: Vec<Box<dyn Target>> = vec![
+            Box::new(Asking {
+                losses_change: true,
+                ..Asking::default()
+            }),
+            Box::new(Asking::default()),
+        ];
+        let replies = vec![
+            Replied::Yes,
+            Replied::Pick(Choice::Delete),
+            Replied::Yes,
+            Replied::No,
+            Replied::Back,
+            Replied::Yes,
+            Replied::No,
+            Replied::Pick(Choice::Keep),
+        ];
+
+        let (script, asked) = answer_then_apply_all(&mut targets, replies);
+
+        assert_eq!(asked.unwrap(), Asked::Answered);
+        assert_eq!(
+            script.questions[5..],
+            [DELETE_QUESTION, REMOVE, REVIEW],
+            "{:?}",
+            script.questions
+        );
+        assert_eq!(script.selected[5], None);
         assert!(script.is_done());
     }
 

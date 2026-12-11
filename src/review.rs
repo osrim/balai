@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 
@@ -295,7 +296,9 @@ fn delete(
         branch: identity.lossy_branch().as_deref(),
         width: prompt.width(),
     });
-    if !prompt.confirm(DELETE_QUESTION)? {
+    let mut deleting = DefaultHasher::new();
+    (&identity.path, &losses).hash(&mut deleting);
+    if !prompt.confirm_delete(deleting.finish())? {
         return Ok(None);
     }
     Ok(Some(Answer::Delete(losses)))
