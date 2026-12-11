@@ -296,7 +296,8 @@ inferred and needs a source before it's built.
   the target and reports a skipped check. macOS
   deletes these files after 3 days or on restart; the target shortens the
   wait. `$TMPDIR` stays with macOS, because running apps keep live state
-  there.
+  there. An unattended run reads the `$TMPDIR` launchd gives it, not one
+  that only a shell sets.
 - A command target's `command` and optional `dry_run` are argument lists that
   balai runs without a shell. They run from the home folder, whatever folder
   balai started in, so an unattended run plans the same as an interactive one.

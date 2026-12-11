@@ -349,7 +349,8 @@ The `tmp` target cleans `/private/tmp` and each Claude Code session folder in
 it. It skips an entry that a running process of yours has as its working
 folder, or that holds such a folder, from one `lsof` call. When `lsof` fails,
 balai skips the target and lists it under Skipped checks. It leaves
-`$TMPDIR` to macOS.
+`$TMPDIR` to macOS. An unattended run reads the `$TMPDIR` launchd gives it,
+not one that only your shell sets.
 
 A command target runs a tool's own cleanup command when the tool is
 installed:
