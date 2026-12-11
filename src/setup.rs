@@ -464,6 +464,7 @@ fn scan_folder_rows(
     let sources = discovery::read(
         home,
         &discovery::Environment::from_process(),
+        config::Discovery::default(),
         &progress::Silent,
     );
     if sources.home_scan_stopped_early {

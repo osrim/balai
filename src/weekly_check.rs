@@ -11,6 +11,7 @@ use toml_edit::{Array, DocumentMut, Item, Value, value};
 
 use crate::config::{self, Config, ScanFolder};
 use crate::discovery::{self, Change, Sources, Suggested};
+use crate::progress::Phase;
 use crate::question::{Lettered, List};
 use crate::term::Decision;
 use crate::{Terminal, display, run_log, setup, style};
@@ -83,12 +84,18 @@ pub fn run(
     config_path: &Path,
     home: &Path,
 ) -> Result<()> {
-    terminal
-        .screen
-        .start_progress(terminal.env, discovery::reading_tools());
+    let first_phase = if config.discovery.tools {
+        discovery::reading_tools()
+    } else {
+        Phase::HomeScan {
+            folder: display::folder(home, home),
+        }
+    };
+    terminal.screen.start_progress(terminal.env, first_phase);
     let sources = discovery::read(
         home,
         &discovery::Environment::from_process(),
+        config.discovery,
         terminal.screen.progress(),
     );
     let suggested = sources.suggested(&config.scan_folders, &config.never_suggest);
@@ -142,7 +149,9 @@ fn ask_each(
         match terminal.ask(&question, list)? {
             Answer::No => continue,
             Answer::NeverAskAgain => {
-                save(config_path, |document| never_suggest(document, &next.written))?;
+                save(config_path, |document| {
+                    never_suggest(document, &next.written)
+                })?;
                 *saved += 1;
                 continue;
             }

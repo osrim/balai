@@ -147,7 +147,8 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             env,
             &CLEAN,
         )?;
-        if args.repos.is_empty() && weekly_check::is_due(&home, SystemTime::now()) {
+        let discovers = config.discovery.tools || config.discovery.home;
+        if args.repos.is_empty() && discovers && weekly_check::is_due(&home, SystemTime::now()) {
             let mut terminal = Terminal { screen, env };
             match weekly_check::run(&mut terminal, &mut config, &config_path, &home) {
                 Err(error) if error.is::<Interrupted>() => return Ok(STOPPED_BY_CTRL_C),

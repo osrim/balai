@@ -378,3 +378,51 @@ fn never_ask_again_appends_the_folder_to_never_suggest_and_the_next_due_check_do
     assert!(again.contains("Weekly check  1 new folder\n"), "{again}");
     assert!(!again.contains(ADD_CONDUCTOR), "{again}");
 }
+
+#[test]
+fn discovery_tools_false_skips_the_tools_configs_and_home_false_skips_the_home_scan() {
+    let cases = [
+        ("tools = false", ADD_CODE, ADD_CONDUCTOR),
+        ("home = false", ADD_CONDUCTOR, ADD_CODE),
+    ];
+    for (switch, asked, not_asked) in cases {
+        let fixture = two_folders();
+        fixture.write_config(&format!(
+            "scan_folders = [{:?}]\n\n[discovery]\n{switch}\n",
+            fixture.projects()
+        ));
+        let pty = Pty::with_size(120, 30);
+        let command = clean_on(&fixture, &pty, &[]);
+        let mut session = pty.spawn(command);
+
+        session.wait_for_question(asked);
+        session.send(ESCAPE);
+        let ended = session.finish();
+
+        let screen = screen(&ended);
+        assert_eq!(ended.status.code(), Some(0), "{switch}: {screen}");
+        assert!(
+            screen.contains("Weekly check  1 new folder\n"),
+            "{switch}: {screen}"
+        );
+        assert!(!screen.contains(not_asked), "{switch}: {screen}");
+    }
+}
+
+#[test]
+fn with_both_discovery_switches_false_the_check_never_runs() {
+    let fixture = two_folders();
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[discovery]\ntools = false\nhome = false\n",
+        fixture.projects()
+    ));
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+
+    let (status, output) = pty.run(command);
+
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(!output.contains(HEADING), "{output}");
+    assert!(output.contains("Clean"), "{output}");
+    assert_eq!(weekly_check(&fixture), None);
+}

@@ -21,7 +21,27 @@ pub struct Config {
     pub scan_folders: Vec<ScanFolder>,
     /// Patterns of the folders setup never suggests, absolute, with `~` expanded.
     pub never_suggest: Vec<PathBuf>,
+    pub discovery: Discovery,
     pub targets: Targets,
+}
+
+/// The `[discovery]` table: which sources the weekly check reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Discovery {
+    /// Read the known tools' configs.
+    pub tools: bool,
+    /// Scan the home folder.
+    pub home: bool,
+}
+
+impl Default for Discovery {
+    fn default() -> Self {
+        Self {
+            tools: true,
+            home: true,
+        }
+    }
 }
 
 /// A folder balai looks in for repositories, up to `depth` levels below it.
@@ -39,6 +59,8 @@ struct File {
     scan_folders: Option<Vec<toml::Value>>,
     #[serde(default)]
     never_suggest: Vec<PathBuf>,
+    #[serde(default)]
+    discovery: Discovery,
     #[serde(default)]
     targets: TargetTables,
 }
@@ -307,6 +329,7 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     Ok(Config {
         scan_folders,
         never_suggest,
+        discovery: file.discovery,
         targets,
     })
 }
@@ -375,6 +398,7 @@ pub fn defaults(home: &Path) -> Config {
     Config {
         scan_folders: Vec::new(),
         never_suggest: Vec::new(),
+        discovery: Discovery::default(),
         targets: targets(TargetTables::default(), home).expect("the built-in targets are valid"),
     }
 }
@@ -807,6 +831,72 @@ mod tests {
                 PathBuf::from("/Users/someone/scratch/*"),
                 PathBuf::from("/srv/archive"),
             ]
+        );
+    }
+
+    #[test]
+    fn discovery_reads_tools_and_home_and_defaults_both_to_true() {
+        let cases = [
+            (
+                "",
+                Discovery {
+                    tools: true,
+                    home: true,
+                },
+            ),
+            (
+                "[discovery]\n",
+                Discovery {
+                    tools: true,
+                    home: true,
+                },
+            ),
+            (
+                "[discovery]\ntools = false\n",
+                Discovery {
+                    tools: false,
+                    home: true,
+                },
+            ),
+            (
+                "[discovery]\nhome = false\n",
+                Discovery {
+                    tools: true,
+                    home: false,
+                },
+            ),
+            (
+                "[discovery]\ntools = false\nhome = false\n",
+                Discovery {
+                    tools: false,
+                    home: false,
+                },
+            ),
+        ];
+        for (table, discovery) in cases {
+            let (_dir, path) = write_config(&format!("scan_folders = []\n{table}"));
+
+            assert_eq!(
+                read(&path, Path::new(HOME)).unwrap().discovery,
+                discovery,
+                "{table}"
+            );
+        }
+    }
+
+    #[test]
+    fn discovery_with_an_unknown_key_is_a_mistake_that_names_the_key() {
+        let (home, path) = config_in_home(Some("scan_folders = []\n[discovery]\nrepos = false\n"));
+
+        let report = plain_report(&read(&path, home.path()).unwrap_err());
+
+        assert!(
+            report.starts_with("error: the config at ~/.config/balai/config.toml has a mistake\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("unknown field `repos`, expected `tools` or `home`"),
+            "{report}"
         );
     }
 
