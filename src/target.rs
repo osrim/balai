@@ -45,9 +45,11 @@ pub trait Target {
     /// The size of every candidate the plan lists, a lower bound when one has no size; `None`
     /// when it lists none.
     fn planned_size(&self) -> Option<Size>;
-    /// Asks the target's questions and removes what the answers allow; fails with
+    /// Asks the target's questions and keeps the answers, removing nothing; fails with
     /// `Interrupted` when Ctrl-C stops a question.
-    fn apply(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()>;
+    fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()>;
+    /// Removes what the answers allow, once every target is asked.
+    fn apply(&mut self, prompt: &mut dyn Prompt);
     /// What the run removed and kept, and the steps that failed, for stdout after the questions.
     fn outcome(&self, view: View) -> Box<dyn Render + '_>;
     /// The space the run freed, a lower bound when what it ran reports no size; `None` when it
@@ -172,9 +174,11 @@ mod tests {
             None
         }
 
-        fn apply(&mut self, _: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+        fn ask(&mut self, _: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
             Ok(())
         }
+
+        fn apply(&mut self, _: &mut dyn Prompt) {}
 
         fn outcome(&self, _: View) -> Box<dyn Render + '_> {
             Box::new(String::new())

@@ -61,6 +61,8 @@ enum Ran {
     Declined {
         interrupted: bool,
     },
+    /// Answered yes, to run once every target is asked.
+    Approved,
     Succeeded(String),
     Failed(Vec<Failure>),
 }
@@ -150,23 +152,27 @@ impl Target for Cleanup<'_> {
         }
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+    fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
         if !matches!(self.plan, Planned::Run(_)) {
             return Ok(());
         }
         prompt.show(&"\n".to_owned());
         match prompt.confirm(&format!("Run {}?", shown(&self.target.command))) {
-            Ok(true) => {}
-            Ok(false) => {
-                self.ran = Ran::Declined { interrupted: false };
-                return Ok(());
-            }
+            Ok(true) => self.ran = Ran::Approved,
+            Ok(false) => self.ran = Ran::Declined { interrupted: false },
             Err(error) => {
                 self.ran = Ran::Declined {
                     interrupted: error.is::<Interrupted>(),
                 };
                 return Err(error);
             }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, prompt: &mut dyn Prompt) {
+        if !matches!(self.ran, Ran::Approved) {
+            return;
         }
         prompt.start_progress(Phase::Counted {
             activity: RUNNING,
@@ -183,7 +189,6 @@ impl Target for Cleanup<'_> {
             Err(error) => Ran::Failed(vec![self.failure(error)]),
         };
         prompt.progress().finished(0);
-        Ok(())
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
@@ -337,10 +342,10 @@ impl Render for Outcome<'_> {
         let name = &self.cleanup.name;
         match &self.cleanup.ran {
             Ran::NotAsked => {}
-            Ran::Declined { interrupted } => {
+            Ran::Declined { .. } | Ran::Approved => {
                 writeln!(f)?;
                 writeln!(f, "Didn't run {name}.")?;
-                if *interrupted {
+                if let Ran::Declined { interrupted: true } = self.cleanup.ran {
                     writeln!(f, "Stopped.")?;
                 }
             }
@@ -371,7 +376,7 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Launched, Reply, Script};
+    use crate::test_support::{Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
@@ -413,9 +418,7 @@ mod tests {
     }
 
     fn apply(cleanup: &mut Cleanup, replies: Vec<Reply>) -> (Script, Result<()>) {
-        let mut script = Script::new(replies);
-        let applied = cleanup.apply(&mut script, &mut Launched::default());
-        (script, applied)
+        answer_then_apply(cleanup, replies)
     }
 
     #[test]

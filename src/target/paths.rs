@@ -200,14 +200,18 @@ impl Target for Paths<'_> {
         vec![format!("remove {}", self.noun.count(self.candidates.len()))]
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+    fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+        let entries = self.candidates.len();
+        self.removal.ask(prompt, &self.noun, entries, self.total())
+    }
+
+    fn apply(&mut self, prompt: &mut dyn Prompt) {
         let (cutoff, home, target, tmp) = (self.cutoff, self.home, self.target, &self.tmp);
         let recheck = |path: &Path| -> Result<bool> {
             safety::removable_match(path, home, tmp)?;
             Ok(of_type(target, path) && unchanged_since(path, cutoff))
         };
         let batch = Batch {
-            noun: &self.noun,
             entries: self
                 .candidates
                 .iter()
@@ -219,7 +223,7 @@ impl Target for Paths<'_> {
             tmp: Some(tmp),
             recheck: &recheck,
         };
-        self.removal.ask(prompt, batch)
+        self.removal.apply(prompt, batch);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
@@ -437,7 +441,7 @@ mod tests {
     use crate::progress::Silent;
     use crate::prompt::Interrupted;
     use crate::screen::Styled;
-    use crate::test_support::{Launched, Reply, Script};
+    use crate::test_support::{Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
@@ -694,9 +698,7 @@ mod tests {
     }
 
     fn apply(paths: &mut Paths, replies: Vec<Reply>) -> (Script, Result<()>) {
-        let mut script = Script::new(replies);
-        let applied = paths.apply(&mut script, &mut Launched::default());
-        (script, applied)
+        answer_then_apply(paths, replies)
     }
 
     #[test]

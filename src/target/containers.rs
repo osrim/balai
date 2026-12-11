@@ -356,6 +356,8 @@ enum Ran {
     Declined {
         interrupted: bool,
     },
+    /// Answered yes, to prune once every target is asked.
+    Approved,
     Pruned {
         /// What each runtime reported as freed, `None` when it reported nothing, but those whose
         /// every prune failed.
@@ -523,18 +525,14 @@ impl Target for Containers<'_> {
         vec![format!("prune {}", join_and(&names))]
     }
 
-    fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let names = self.names_with_work();
-        if names.is_empty() {
+    fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
+        if self.names_with_work().is_empty() {
             return Ok(());
         }
         prompt.show(&"\n".to_owned());
         match prompt.confirm(&self.question()) {
-            Ok(true) => {}
-            Ok(false) => {
-                self.ran = Ran::Declined { interrupted: false };
-                return Ok(());
-            }
+            Ok(true) => self.ran = Ran::Approved,
+            Ok(false) => self.ran = Ran::Declined { interrupted: false },
             Err(error) => {
                 self.ran = Ran::Declined {
                     interrupted: error.is::<Interrupted>(),
@@ -542,9 +540,16 @@ impl Target for Containers<'_> {
                 return Err(error);
             }
         }
+        Ok(())
+    }
+
+    fn apply(&mut self, prompt: &mut dyn Prompt) {
+        if !matches!(self.ran, Ran::Approved) {
+            return;
+        }
         prompt.start_progress(Phase::Counted {
             activity: PRUNING,
-            items: names,
+            items: self.names_with_work(),
         });
         let mut freed = Vec::new();
         let mut failures = Vec::new();
@@ -556,7 +561,6 @@ impl Target for Containers<'_> {
             prompt.progress().finished(index);
         }
         self.ran = Ran::Pruned { freed, failures };
-        Ok(())
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
@@ -647,14 +651,14 @@ impl Render for Outcome<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         match &self.containers.ran {
             Ran::NotAsked => {}
-            Ran::Declined { interrupted } => {
+            Ran::Declined { .. } | Ran::Approved => {
                 writeln!(f)?;
                 writeln!(
                     f,
                     "Didn't prune {}.",
                     join_and(&self.containers.names_with_work())
                 )?;
-                if *interrupted {
+                if let Ran::Declined { interrupted: true } = self.containers.ran {
                     writeln!(f, "Stopped.")?;
                 }
             }
@@ -691,7 +695,7 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Launched, Reply, Script};
+    use crate::test_support::{Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
@@ -830,9 +834,7 @@ mod tests {
     }
 
     fn apply(containers: &mut Containers, replies: Vec<Reply>) -> (Script, Result<()>) {
-        let mut script = Script::new(replies);
-        let applied = containers.apply(&mut script, &mut Launched::default());
-        (script, applied)
+        answer_then_apply(containers, replies)
     }
 
     #[test]

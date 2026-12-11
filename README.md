@@ -170,11 +170,13 @@ run unattended and whether unattended runs fetch. It writes the
    balai clean
    ```
 
-   balai prints the plan, and asks once before it removes the landed
-   worktrees. Then it asks about each remaining idle worktree, and asks once
-   before it removes the [Worktrunk](https://github.com/max-sixty/worktrunk)
-   trash older than 24 hours, and once before it removes git's temporary
-   files older than 14 days.
+   balai prints the plan, then asks every question before it removes
+   anything: once for the landed worktrees, then about each remaining idle
+   worktree, then once for the
+   [Worktrunk](https://github.com/max-sixty/worktrunk) trash older than 24
+   hours, and once for git's temporary files older than 14 days. Cleanup
+   starts after the last answer, so Ctrl-C at a question leaves everything in
+   place, even after an earlier yes or Delete.
 
    `balai clean` needs a terminal, because it asks before it removes. Without
    one, only the dry run works.

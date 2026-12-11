@@ -120,22 +120,23 @@ pub struct Losses {
 }
 
 impl Losses {
-    /// Counts the commits in no branch from the planned tip, the one the card showed.
-    pub fn read(planned: &Identity) -> Result<Self> {
-        Self::read_from(planned, planned.head.as_deref())
+    /// Counts the commits in no branch from the planned tip, the one the card showed, as if
+    /// the `departing` branches were already deleted.
+    pub fn read(planned: &Identity, departing: &[&[u8]]) -> Result<Self> {
+        Self::read_from(planned, planned.head.as_deref(), departing)
     }
 
     /// Counts from the live HEAD, so a commit made after the HEAD recheck still shows.
     fn reread(planned: &Identity) -> Result<Self> {
-        Self::read_from(planned, planned.head.as_ref().map(|_| "HEAD"))
+        Self::read_from(planned, planned.head.as_ref().map(|_| "HEAD"), &[])
     }
 
-    fn read_from(planned: &Identity, tip: Option<&str>) -> Result<Self> {
+    fn read_from(planned: &Identity, tip: Option<&str>, departing: &[&[u8]]) -> Result<Self> {
         let worktree = &planned.path;
         let git_dir = worktrees::git_dir(worktree)?;
         let status = status(worktree)?;
         let in_no_branch = match (planned.branch_bytes(), tip) {
-            (None, Some(tip)) => only_here(worktree, tip, None)?,
+            (None, Some(tip)) => only_here(worktree, tip, departing)?,
             _ => 0,
         };
         let staged = staged(worktree)?;
@@ -176,11 +177,14 @@ impl Losses {
     }
 }
 
-/// Commits on no remote and in no other local branch, or in no branch for a detached HEAD.
-pub fn only_here(worktree: &Path, tip: &str, branch: Option<&[u8]>) -> Result<usize> {
-    let exclude = branch.map(|branch| OsString::from_vec([b"--exclude=", branch].concat()));
+/// Commits on no remote and in no local branch but the `excluded` ones.
+pub fn only_here(worktree: &Path, tip: &str, excluded: &[&[u8]]) -> Result<usize> {
+    let excludes: Vec<OsString> = excluded
+        .iter()
+        .map(|branch| OsString::from_vec([b"--exclude=", *branch].concat()))
+        .collect();
     let mut range: Vec<&OsStr> = [tip, "--not", "--remotes"].map(OsStr::new).to_vec();
-    range.extend(exclude.as_deref());
+    range.extend(excludes.iter().map(OsString::as_os_str));
     range.push(OsStr::new("--branches"));
     git::commits(worktree, &range)
 }
@@ -695,7 +699,7 @@ mod tests {
     fn reviewed_removal_keeps_the_branch() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
-        let losses = Losses::read(&planned(&fixture, &worktree)).unwrap();
+        let losses = Losses::read(&planned(&fixture, &worktree), &[]).unwrap();
 
         let outcome = remove(
             &planned(&fixture, &worktree),
@@ -712,7 +716,7 @@ mod tests {
     fn reviewed_removal_of_a_clean_worktree_is_not_forced() {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
-        let losses = Losses::read(&planned(&fixture, &worktree)).unwrap();
+        let losses = Losses::read(&planned(&fixture, &worktree), &[]).unwrap();
         fs::write(worktree.join("late.txt"), "late\n").unwrap();
 
         let error = kept(remove(
@@ -730,7 +734,7 @@ mod tests {
         let fixture = Fixture::new();
         let worktree = fixture.worktree("feature");
         fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
-        let losses = Losses::read(&planned(&fixture, &worktree)).unwrap();
+        let losses = Losses::read(&planned(&fixture, &worktree), &[]).unwrap();
         fs::write(worktree.join("late.txt"), "late\n").unwrap();
 
         let error = kept(remove(
@@ -749,7 +753,7 @@ mod tests {
         fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
         init_submodules(&worktree);
-        let losses = Losses::read(&planned(&fixture, &worktree)).unwrap();
+        let losses = Losses::read(&planned(&fixture, &worktree), &[]).unwrap();
         assert!(losses.submodules());
 
         let outcome = remove(
