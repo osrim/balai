@@ -637,7 +637,7 @@ fn repository_folders(scan_folder: &ScanFolder) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Walks `levels` deep below `folder`, never into a repository or a `.git` folder.
+/// Walks `levels` deep below `folder`, never into a repository, a `.git` folder, or a symlink.
 fn add_repository_folders(folder: &Path, levels: u32, found: &mut Vec<PathBuf>) -> io::Result<()> {
     let mut children: Vec<PathBuf> = fs::read_dir(folder)?
         .filter_map(Result::ok)
@@ -648,7 +648,7 @@ fn add_repository_folders(folder: &Path, levels: u32, found: &mut Vec<PathBuf>) 
     for child in children {
         if looks_like_repository(&child) {
             found.push(child);
-        } else if levels > 1 {
+        } else if levels > 1 && !child.is_symlink() {
             // shortcut: a folder balai can't read below the scan folder is passed over silently.
             let _ = add_repository_folders(&child, levels - 1, found);
         }
@@ -1040,6 +1040,26 @@ mod tests {
         let mut summary = Summary::default();
         removal::run(plan, home, &mut Script::new([Reply::Yes]), &mut summary).unwrap();
         summary
+    }
+
+    #[test]
+    fn a_deep_scan_stops_at_a_symlink_into_a_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        fs::create_dir_all(outer.join(".git")).unwrap();
+        fs::create_dir_all(outer.join("vendor/nested/.git")).unwrap();
+        let scan_folder = dir.path().join("scan");
+        fs::create_dir(&scan_folder).unwrap();
+        symlink(&outer, scan_folder.join("outer")).unwrap();
+        symlink(outer.join("vendor"), scan_folder.join("vendor")).unwrap();
+
+        let found = repository_folders(&ScanFolder {
+            path: scan_folder.clone(),
+            depth: std::num::NonZeroU32::new(3).unwrap(),
+        })
+        .unwrap();
+
+        assert_eq!(found, [scan_folder.join("outer")]);
     }
 
     #[test]
