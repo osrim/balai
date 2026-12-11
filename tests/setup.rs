@@ -917,7 +917,7 @@ fn a_checked_tools_folder_is_written_with_its_depth() {
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
-    session.press(SPACE);
+    session.press_until(SPACE, FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
@@ -946,7 +946,7 @@ fn too_shallow_with(spaces: usize) -> (Ended, String) {
     let mut session = pty.spawn(command);
     session.wait_for_question(FOLDERS_QUESTION);
     for _ in 0..spaces {
-        session.press(SPACE);
+        session.press_until(SPACE, FOLDERS_QUESTION);
     }
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);

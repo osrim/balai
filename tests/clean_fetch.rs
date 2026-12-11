@@ -16,7 +16,6 @@ use fixture::{Fixture, age_worktree, assert_all_ended, commit, git, run};
 use pty::{Pty, Session};
 use rustix::termios::LocalModes;
 
-const QUESTION: &str = "What should balai do with this worktree?";
 const CTRL_C: &str = "\x03";
 const SIGINT: i32 = 2;
 const PATIENCE: Duration = Duration::from_secs(20);

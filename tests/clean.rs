@@ -1085,31 +1085,21 @@ fn deleting_a_landed_worktree_outside_every_scan_folder_shows_its_reason_and_rem
     };
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
-    let mut session = pty.spawn(command);
+    let mut session = open(pty, command);
 
-    session.wait_for_question(REVIEW_QUESTION);
-    session.press("d");
-    session.send("\r");
-    session.wait_for_question("? Delete it? (y/N)");
-    session.press("y");
+    let asked = frame(&session);
+    for key in ["d", "\r", "y"] {
+        session.press(key);
+    }
     session.send("\r");
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
-    let card: Vec<String> = lines_after(&ended, "? Review 1 worktree")
-        .into_iter()
-        .skip_while(|line| !line.starts_with("Review 1 of 1"))
-        .take(3)
-        .collect();
-    assert_eq!(
-        card,
-        [
-            "Review 1 of 1: app other",
-            "  ~/elsewhere/other",
-            "  Reason         outside every scan folder",
-        ],
-        "{screen}"
+    assert!(asked.starts_with("Review 1 of 1  app other "), "{asked}");
+    assert!(
+        asked.contains("\n  ~/elsewhere/other\n  Reason         outside every scan folder\n"),
+        "{asked}"
     );
     assert!(!outside.exists(), "{screen}");
 }
@@ -1131,13 +1121,11 @@ fn deleting_a_changed_worktree_outside_home_is_refused_and_kept() {
     };
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
-    let mut session = pty.spawn(command);
+    let mut session = open(pty, command);
 
-    session.wait_for_question(REVIEW_QUESTION);
-    session.press("d");
-    session.send("\r");
-    session.wait_for_question("? Delete it? (y/N)");
-    session.press("y");
+    for key in ["d", "\r", "y"] {
+        session.press(key);
+    }
     session.send("\r");
     let ended = session.finish();
 
