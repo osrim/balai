@@ -25,13 +25,15 @@ its files nor its git state changed for idle_days in [targets.worktrees] (3 by
 default). An idle worktree has landed when its commit is in the default
 branch, or is the exact commit of a merged pull request.
 
-balai prints the plan, then asks once before it removes the landed worktrees
-without changes or submodules, deletes each of their branches that points at
-the landed commit, and prunes stale records. It skips locked worktrees, then
-asks about each other idle worktree one by one, until you keep the rest.
-Last, it asks once before it removes the Worktrunk trash (.git/wt/trash)
-older than 24 hours, and once before it removes git's temporary files
-(tmp_* in .git/objects) older than 14 days.
+balai prints the plan, then asks every question before it removes anything:
+once for the landed worktrees without changes or submodules, then about each
+other idle worktree one by one, until you keep the rest, then once for the
+Worktrunk trash (.git/wt/trash) older than 24 hours, and once for git's
+temporary files (tmp_* in .git/objects) older than 14 days. It skips locked
+worktrees. Cleanup starts after the last answer: it removes what you
+approved, deletes each landed branch that points at the landed commit, and
+prunes stale records. Ctrl-C at a question leaves everything in place, even
+after an earlier yes or Delete.
 
 --repo limits one run to the repositories you name: the folder name of a
 main checkout, as the plan prints it, or a path to it. Repeat the flag to
@@ -51,7 +53,7 @@ Review choices:
   Open the pull request        Open the pull request in your browser
   Open the branch              Open the branch on GitHub (gh browse)
   Open the folder              Open the folder in Finder
-  Delete the worktree...       Ask again, then delete only the worktree
+  Delete the worktree...       Ask again, delete only the worktree at the end
 
 Examples:
   balai clean --dry-run               See the plan, remove nothing
