@@ -510,6 +510,14 @@ fn a_log_it_cant_write_is_a_failed_step_and_the_run_continues() {
         ),
         "{stderr}"
     );
+    let record = fixture.read_run_record();
+    assert_eq!(
+        record["failed_steps"].as_array(),
+        Some(&vec![toml::Value::from(
+            "can't write the log ~/Library/Logs/balai/balai.log: File exists (os error 17)"
+        )]),
+        "{record}"
+    );
 }
 
 #[test]

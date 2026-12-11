@@ -224,11 +224,17 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     }
     let freed = target::run_total(run.targets.iter().map(|target| target.freed()));
     screen.print(&FreedTotal(freed))?;
+    let mut left_behind = run.left_behind()?;
+    // shortcut: a log write that fails after the record, such as the exit code's, misses it.
+    left_behind.extend(screen.log_failed_step().map(|step| LeftBehind {
+        failed_steps: vec![step],
+        ..LeftBehind::default()
+    }));
     Record::finished(
         kind,
         SystemTime::now(),
         freed.unwrap_or(Size::ZERO),
-        run.left_behind()?,
+        left_behind,
     )
     .write(&home)
     .with_context(|| {

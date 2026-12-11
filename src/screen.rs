@@ -184,6 +184,11 @@ impl<O: Write, E: Write> Screen<O, E> {
         }
     }
 
+    /// The failed step of a run log balai couldn't write, so far.
+    pub fn log_failed_step(&self) -> Option<String> {
+        self.log.as_ref()?.failed_step()
+    }
+
     /// Ends the run log with `exit_code`, and shows a log balai couldn't write as a failed step,
     /// which turns a run that succeeded into one that failed.
     pub fn finish_log(&mut self, exit_code: u8) -> u8 {
