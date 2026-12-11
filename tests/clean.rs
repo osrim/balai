@@ -205,6 +205,7 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
         ended.output
     );
     assert!(worktrees.landed().exists());
+    assert!(!worktrees.fixture.run_record().exists());
 }
 
 #[test]
@@ -868,6 +869,30 @@ fn a_finished_run_replaces_the_run_record_with_what_it_freed_and_held() {
             .is_some_and(|bytes| bytes > 0),
         "{record}"
     );
+}
+
+#[test]
+fn a_run_record_that_cant_be_written_ends_the_run_with_an_error_and_exits_1() {
+    let worktrees = Worktrees::new(false, true);
+    let record = worktrees.fixture.run_record();
+    let folder = record.parent().expect("the record's folder");
+    fs::create_dir_all(folder.parent().expect("a folder above")).expect("support folder");
+    fs::write(folder, "a file where the folder goes\n").expect("blocking file");
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(REVIEW_QUESTION);
+    session.send("\r");
+    let ended = session.finish();
+
+    let screen = ended.screen.lines().join("\n");
+    assert_eq!(ended.status.code(), Some(1), "{screen}");
+    assert!(
+        screen.contains("error: can't write the run record"),
+        "{screen}"
+    );
+    assert!(worktrees.review().exists(), "{screen}");
 }
 
 #[test]

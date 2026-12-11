@@ -219,6 +219,7 @@ fn q_leaves_the_view_removes_nothing_and_exits_0() {
     assert!(!ended.screen.alternate);
     assert!(ended.screen.cursor_visible);
     assert!(plan.landed.exists());
+    assert!(!plan.fixture.run_record().exists());
 }
 
 #[test]
@@ -233,6 +234,7 @@ fn ctrl_c_leaves_the_view_removes_nothing_and_exits_130() {
     assert_eq!(ended.status.code(), Some(130));
     assert_eq!(scrollback(&ended), "\nNothing removed.\nStopped.\n");
     assert!(plan.landed.exists());
+    assert!(!plan.fixture.run_record().exists());
 }
 
 #[test]
@@ -346,6 +348,7 @@ fn on_the_too_small_line_q_and_ctrl_c_keep_their_plan_view_meaning() {
         assert_eq!(scrollback(&ended), said, "{quit:?}");
         assert!(!ended.screen.alternate, "{quit:?}");
         assert!(plan.landed.exists(), "{quit:?}");
+        assert!(!plan.fixture.run_record().exists(), "{quit:?}");
     }
 }
 
@@ -376,6 +379,7 @@ fn sigterm_and_sighup_leave_the_alternate_screen_and_restore_the_terminal() {
                 .contains(LocalModes::ICANON | LocalModes::ISIG)
         );
         assert!(plan.landed.exists(), "{signal:?}");
+        assert!(!plan.fixture.run_record().exists(), "{signal:?}");
     }
 }
 
@@ -678,6 +682,8 @@ fn a_plan_with_nothing_to_ask_prints_as_plain_text_and_exits_0() {
     assert_eq!(ended.status.code(), Some(0), "{printed}");
     assert!(!ended.output.contains("\x1b[?1049h"), "{printed}");
     assert!(printed.contains("Clean worktrees"), "{printed}");
+    let record = plan.fixture.read_run_record();
+    assert_eq!(record["run"].as_str(), Some("interactive"), "{record}");
 }
 
 #[test]
