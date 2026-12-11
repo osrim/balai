@@ -391,7 +391,7 @@ fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(Strin
     let targets = unattended_targets(config);
     let lines = targets
         .iter()
-        .map(|(name, unattended)| (display::sentence_case(&target::whole(name)), *unattended))
+        .map(|(name, unattended)| (checklist_row(name), *unattended))
         .collect();
     let checked = terminal.ask(TARGETS_QUESTION, Leaving(Checklist::new(lines)))?;
     Ok(targets
@@ -728,6 +728,14 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 
 /// Every target the config turns on, in the order a run plans them, with whether it runs
 /// unattended.
+/// A built-in target's label, or a user's target by its config name as written.
+fn checklist_row(name: &str) -> String {
+    target::label(name).map_or_else(
+        || name.to_owned(),
+        |label| display::sentence_case(label.whole),
+    )
+}
+
 fn unattended_targets(config: &Config) -> Vec<(&str, bool)> {
     let targets = &config.targets;
     let switch =
@@ -973,6 +981,13 @@ mod tests {
 
     /// Each target's default: `tmp` and `containers` don't run unattended.
     const ALL_ON: [bool; 9] = [true, true, true, true, true, false, true, true, false];
+
+    #[test]
+    fn the_checklist_shows_a_built_in_label_and_a_users_name_as_written() {
+        assert_eq!(checklist_row("worktrees"), "Merged worktrees");
+        assert_eq!(checklist_row("project-logs"), "project-logs");
+        assert_eq!(checklist_row("Project-logs"), "Project-logs");
+    }
 
     #[test]
     fn unchanged_answers_leave_the_file_as_it_was() {
