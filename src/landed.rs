@@ -49,6 +49,7 @@ pub struct Rule<'a> {
     skipped: BTreeMap<PullRequestSkip, usize>,
     unanswered: Vec<Unanswered>,
     silent_lookups: Option<NoAnswer>,
+    failed_lookups: usize,
 }
 
 pub struct RepositoryCheck {
@@ -92,6 +93,7 @@ impl<'a> Rule<'a> {
             skipped: BTreeMap::new(),
             unanswered: Vec::new(),
             silent_lookups: None,
+            failed_lookups: 0,
         }
     }
 
@@ -156,6 +158,11 @@ impl<'a> Rule<'a> {
         self.unavailable.map(|reason| reason.map_or(Ok(()), Err))
     }
 
+    /// How many repositories had a pull request lookup that failed or got no answer.
+    pub fn failed_lookups(&self) -> usize {
+        self.failed_lookups
+    }
+
     pub fn unanswered(&self) -> impl Iterator<Item = Unanswered> {
         self.unanswered.iter().cloned()
     }
@@ -202,7 +209,8 @@ impl<'a> Rule<'a> {
             _ => Vec::new(),
         }
         .into_iter();
-        local
+        let mut lookup_failed = false;
+        let verdicts = local
             .into_iter()
             .map(|local| {
                 let Local {
@@ -230,10 +238,14 @@ impl<'a> Rule<'a> {
                         match answer.map_err(|error| error.downcast::<NoAnswer>()) {
                             Ok(answer) => best_for_head(answer, lookup.head),
                             Err(Ok(no_answer)) => {
+                                lookup_failed = true;
                                 self.stop_lookups(no_answer, repo);
                                 None
                             }
-                            Err(Err(error)) => return Err(error),
+                            Err(Err(error)) => {
+                                lookup_failed = true;
+                                return Err(error);
+                            }
                         }
                     }
                 };
@@ -252,7 +264,11 @@ impl<'a> Rule<'a> {
                     unchecked_origin,
                 })
             })
-            .collect()
+            .collect();
+        if lookup_failed {
+            self.failed_lookups += 1;
+        }
+        verdicts
     }
 
     /// Whether the worktree's pull requests still need a lookup after what its commits show.
@@ -1366,6 +1382,7 @@ mod tests {
         });
 
         let unanswered: Vec<Unanswered> = rule.unanswered().collect();
+        assert_eq!(rule.failed_lookups(), 2);
         assert_eq!(github.calls.len(), 1);
         for mut check in checks {
             assert!(check.failures.is_empty(), "{:?}", check.failures);

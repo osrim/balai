@@ -468,13 +468,28 @@ fn check_landing(
                 "Pull requests on GitHub · skipped, {}",
                 PullRequestSkip::Gh(unavailable).reason()
             )),
-            _ => End::Done(format!(
-                "Checked pull requests on GitHub for {}",
-                display::plural(compared.lookups, "repository", "repositories")
-            )),
+            _ => lookups_row(compared.lookups, landed_rule.failed_lookups()),
         });
     }
     checked
+}
+
+fn lookups_row(lookups: usize, failed: usize) -> End {
+    let repositories = |n| display::plural(n, "repository", "repositories");
+    match (lookups - failed, failed) {
+        (checked, 0) => End::Done(format!(
+            "Checked pull requests on GitHub for {}",
+            repositories(checked)
+        )),
+        (0, failed) => End::Failed(format!(
+            "Couldn't check pull requests on GitHub for {}",
+            repositories(failed)
+        )),
+        (checked, failed) => End::Failed(format!(
+            "Checked pull requests on GitHub for {} · {failed} failed",
+            repositories(checked)
+        )),
+    }
 }
 
 /// Judges every idle worktree from its verdict and the local checks that follow it, then adds
@@ -1261,6 +1276,22 @@ mod tests {
         assert_eq!(sorted(sizes), ["finished 0", "finished 1"]);
         let total = plan.to_remove[0].size + plan.reviews[0].candidate.size;
         assert_eq!(measured, format!(r#"Done("Measured sizes · {total}")"#));
+    }
+
+    #[test]
+    fn the_lookups_row_fails_when_a_repository_lookup_failed() {
+        assert_eq!(
+            format!("{:?}", lookups_row(2, 0)),
+            r#"Done("Checked pull requests on GitHub for 2 repositories")"#
+        );
+        assert_eq!(
+            format!("{:?}", lookups_row(3, 1)),
+            r#"Failed("Checked pull requests on GitHub for 2 repositories · 1 failed")"#
+        );
+        assert_eq!(
+            format!("{:?}", lookups_row(1, 1)),
+            r#"Failed("Couldn't check pull requests on GitHub for 1 repository")"#
+        );
     }
 
     #[test]
