@@ -582,6 +582,8 @@ home screen, the plan view and the setup screen. See
 - balai reads no mouse events. On the alternate screen, Mac terminals are
   expected to send the mouse wheel as arrow keys, which move the choice
   (not verified).
+- Colours, emphasis, glyphs and the shared parts of every screen follow
+  [`DESIGN.md`](../DESIGN.md).
 
 #### Progress
 
@@ -836,6 +838,9 @@ its prompt on the normal screen.
 - The footer holds the question, the choices, a line about the row in focus,
   such as `~/.t3/worktrees: used by T3 Code, 14 repos, looks 2 levels deep.`,
   and the hint line.
+- On Where to look, a folder's repository count is dimmed, and
+  `+   Add a folder...` is dimmed until it has focus. The other colours are
+  the questions' (see [`DESIGN.md`](../DESIGN.md#components)).
 - ↑↓ move, Space checks a box, a letter moves to its choice, and Enter chooses
   or goes to the next step. Backspace goes back one step and keeps its
   answers. On Where to look it does nothing. ←→, Page Up and Page Down scroll

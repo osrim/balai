@@ -7,6 +7,8 @@ Before you design or change what balai removes, read
 and the open decisions that need options before code.
 [`docs/reference-script.md`](docs/reference-script.md) describes the bash
 script balai replaces.
+Before you change how anything looks, read [`DESIGN.md`](DESIGN.md): the
+colour roles, emphasis, glyphs, layout and shared components.
 
 Pin tools in `mise.toml`, and define the checks as the `ci` task there. CI runs
 `mise run ci` on macOS.
