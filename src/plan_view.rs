@@ -797,9 +797,13 @@ mod tests {
     }
 
     fn brew() -> Heading {
+        run("brew autoremove")
+    }
+
+    fn run(title: &str) -> Heading {
         Heading::Action(Action {
             verb: Verb::Run,
-            object: "brew autoremove".to_owned(),
+            object: title.to_owned(),
             size: Some("size unknown until it runs".to_owned()),
             more: Vec::new(),
         })
@@ -930,6 +934,39 @@ mod tests {
             [
                 "",
                 "+ Will clean up git's records of deleted worktrees in 2 repositories"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_no_to_a_title_with_two_spaces_folds_to_the_whole_title() {
+        let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![vec![listing(run("sweep  caches"), view)]]
+        });
+
+        outline.start_target();
+        outline.replay(RUN, Answer::Confirmed(false));
+
+        assert_eq!(plan(&outline), ["", "- Won't run sweep  caches"]);
+    }
+
+    #[test]
+    fn a_fold_wider_than_the_view_breaks_at_its_width_with_its_title_whole() {
+        let title =
+            "sweep the caches of every simulator, runtime and device support folder on this Mac";
+        let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![vec![listing(run(title), view)]]
+        });
+
+        outline.start_target();
+        outline.replay(RUN, Answer::Confirmed(true));
+
+        assert_eq!(
+            plan(&outline),
+            [
+                "",
+                "+ Will run sweep the caches of every simulator, runtime and device support folde",
+                "r on this Mac  size unknown until it runs",
             ]
         );
     }
