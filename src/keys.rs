@@ -11,7 +11,7 @@ use rustix::event::{
 use rustix::io::Errno;
 use rustix::termios::{self, OptionalActions, Termios};
 use signal_hook::SigId;
-use signal_hook::consts::SIGWINCH;
+use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 
 const HIDE_CURSOR: &str = "\x1b[?25l";
 const SHOW_CURSOR: &str = "\x1b[?25h";
@@ -29,8 +29,8 @@ pub enum Event {
 /// The terminal in raw mode with the cursor hidden, for as long as a screen is open, so Ctrl-C
 /// arrives as a key. Dropping it shows the cursor and restores the mode.
 pub struct Keys {
-    resized: UnixStream,
-    on_resize: SigId,
+    signalled: UnixStream,
+    on_signals: Vec<SigId>,
 }
 
 impl Keys {
@@ -39,39 +39,45 @@ impl Keys {
         let mut raw = saved.clone();
         raw.make_raw();
         raw.output_modes = saved.output_modes;
-        let (resized, wake) = UnixStream::pair()?;
-        resized.set_nonblocking(true)?;
-        let on_resize = signal_hook::low_level::pipe::register(SIGWINCH, wake)?;
-        let keys = Self { resized, on_resize };
+        let (signalled, wake) = UnixStream::pair()?;
+        signalled.set_nonblocking(true)?;
+        let mut keys = Self {
+            signalled,
+            on_signals: Vec::new(),
+        };
+        for signal in [SIGWINCH, SIGTERM, SIGHUP] {
+            let on_signal = signal_hook::low_level::pipe::register(signal, wake.try_clone()?)?;
+            keys.on_signals.push(on_signal);
+        }
         *saved_mode() = Some(saved);
         termios::tcsetattr(io::stdin(), OptionalActions::Drain, &raw)?;
         write!(io::stderr(), "{HIDE_CURSOR}")?;
         Ok(keys)
     }
 
-    /// Waits for a key or a resize, and reads a key only once a byte is ready: with a SIGWINCH
-    /// handler installed, a resize during `console`'s read would return Ctrl-C.
+    /// Waits for a key, a resize, SIGTERM or SIGHUP, and reads a key only once a byte is ready:
+    /// with a SIGWINCH handler installed, a resize during `console`'s read would return Ctrl-C.
+    /// A pending SIGTERM or SIGHUP ends balai before any key is read.
     pub fn next(&mut self) -> io::Result<Event> {
         let stdin = io::stdin();
         let terminal = stdin.as_fd().as_raw_fd();
-        let resized = self.resized.as_raw_fd();
-        let bound = terminal.max(resized) + 1;
+        let signalled = self.signalled.as_raw_fd();
+        let bound = terminal.max(signalled) + 1;
         loop {
             let mut ready = vec![FdSetElement::default(); fd_set_num_elements(2, bound)];
             fd_set_insert(&mut ready, terminal);
-            fd_set_insert(&mut ready, resized);
-            // SAFETY: stdin and the resize pipe stay open while `self` lives.
-            match unsafe { select(bound, Some(&mut ready), None, None, None) } {
+            fd_set_insert(&mut ready, signalled);
+            // SAFETY: stdin and the signal pipe stay open while `self` lives.
+            let selected = unsafe { select(bound, Some(&mut ready), None, None, None) };
+            crate::detached::halt_if_interrupted();
+            match selected {
                 Ok(_) => {}
-                Err(Errno::INTR) => {
-                    crate::detached::halt_if_interrupted();
-                    continue;
-                }
+                Err(Errno::INTR) => continue,
                 Err(error) => return Err(error.into()),
             }
             let ready: Vec<_> = FdSetIter::new(&ready).collect();
-            if ready.contains(&resized) {
-                self.drain_resizes()?;
+            if ready.contains(&signalled) {
+                self.drain_signals()?;
                 return Ok(Event::Resized);
             }
             if ready.contains(&terminal) {
@@ -84,10 +90,10 @@ impl Keys {
         }
     }
 
-    fn drain_resizes(&mut self) -> io::Result<()> {
+    fn drain_signals(&mut self) -> io::Result<()> {
         let mut buffer = [0; 64];
         loop {
-            match self.resized.read(&mut buffer) {
+            match self.signalled.read(&mut buffer) {
                 Ok(0) => return Ok(()),
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
@@ -123,7 +129,9 @@ fn byte_ready(stdin: &io::Stdin) -> io::Result<bool> {
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        signal_hook::low_level::unregister(self.on_resize);
+        for on_signal in &self.on_signals {
+            signal_hook::low_level::unregister(*on_signal);
+        }
         restore_terminal();
     }
 }
