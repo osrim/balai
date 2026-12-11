@@ -728,3 +728,23 @@ fn a_review_of_a_long_branch_keeps_the_header_on_one_line() {
     assert!(lines[1].starts_with('─'), "{lines:#?}");
     ending_with(session, "q");
 }
+
+#[test]
+fn a_command_question_with_a_word_wider_than_the_view_keeps_the_header_in_sight() {
+    let fixture = Fixture::new();
+    fixture.write_script("tool", "");
+    let long_path = format!("/tmp/{}", "very-long-folder-name/".repeat(5));
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[targets.tool-clean]\ncommand = [\"tool\", {long_path:?}]\n\
+         requires = \"tool\"\n",
+        fixture.projects()
+    ));
+    let session = only(fixture).open(&[]);
+
+    let screen = session.screen();
+    let lines = screen.lines();
+
+    assert!(lines[0].starts_with("Clean"), "{lines:#?}");
+    assert!(lines[lines.len() - 1].contains(HINT), "{lines:#?}");
+    ending_with(session, "q");
+}

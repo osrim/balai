@@ -342,7 +342,7 @@ impl PlanView {
     /// The whole frame, at most as many lines as the terminal has rows.
     fn frame(&mut self, question: &str, choices: &List<Answer>) -> String {
         let mut footer: Vec<String> = self.pass.notes.clone();
-        footer.extend(question::asked_lines(question, WIDTH));
+        footer.extend(question_rows(question));
         footer.extend(choices.rows(self.decision));
         footer.push(self.hint());
         let height = self.body_height(footer.len() + 1);
@@ -430,7 +430,7 @@ impl Ask for PlanView {
         let text = question.text().to_owned();
         let footer = |view: &Self, choices: &List<Answer>| {
             view.pass.notes.len()
-                + question::asked_lines(&text, WIDTH).len()
+                + question_rows(&text).len()
                 + choices.rows(view.decision).len()
                 + 2
         };
@@ -568,6 +568,14 @@ fn rows(text: &str) -> impl Iterator<Item = String> + '_ {
             display::split_to_width(&strip_ansi_codes(line), WIDTH)
         }
     })
+}
+
+/// The question's lines as the frame's rows, with a word wider than the view broken.
+fn question_rows(question: &str) -> Vec<String> {
+    question::asked_lines(question, WIDTH)
+        .iter()
+        .flat_map(|line| rows(line))
+        .collect()
 }
 
 /// The heading in `text`, with its details on `next`, the section's second line, when they
