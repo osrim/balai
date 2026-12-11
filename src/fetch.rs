@@ -9,7 +9,7 @@ use crate::detached::{self, NoAnswer};
 use crate::display;
 use crate::git;
 use crate::pool;
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 
 pub struct Fetch<'a> {
     pub repo: &'a Path,
@@ -38,12 +38,17 @@ pub fn run_all(
     }
     let silent_hosts = Mutex::new(HashSet::new());
     let items: Vec<(usize, &Fetch)> = fetches.iter().enumerate().collect();
-    pool::first_alone_then_pooled(items, |(item, fetch)| {
+    let results = pool::first_alone_then_pooled(items, |(item, fetch)| {
         progress.started(item);
         let result = run(fetch, deadline, &silent_hosts);
         progress.finished(item);
         result
-    })
+    });
+    if !fetches.is_empty() {
+        let repositories = display::plural(fetches.len(), "repository", "repositories");
+        progress.end(End::Done(format!("Fetched {repositories}")));
+    }
+    results
 }
 
 fn run(fetch: &Fetch, deadline: Duration, silent_hosts: &Mutex<HashSet<Host>>) -> Result<()> {

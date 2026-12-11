@@ -17,7 +17,7 @@ use crate::detached;
 use crate::display;
 use crate::glob;
 use crate::plan::{self, FailedSection, Failure, Step};
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
 use crate::safety::{self, Allowed, Tmp};
@@ -191,6 +191,8 @@ impl Target for Paths<'_> {
         for (candidate, size) in self.candidates.iter_mut().zip(sizes) {
             candidate.size = size;
         }
+        let measured = self.noun.count(self.candidates.len());
+        progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -479,7 +481,7 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
@@ -749,9 +751,18 @@ mod tests {
         home.file(".codex/.tmp/other/file", 10_000, OLD);
         age_path(&home.home.join(".codex/.tmp/other"), OLD);
         let target = home.target(&[".codex/.tmp/git-*"]);
+        let mut paths = Paths::new(&target, &home.home);
+        let recorder = Recorder::default();
 
-        let paths = planned(&target, &home);
+        paths.plan(&recorder);
 
+        assert_eq!(
+            recorder.events().last(),
+            Some(&format!(
+                r#"Done("Measured 1 Codex temporary checkout · {}")"#,
+                paths.total()
+            ))
+        );
         assert_eq!(candidates(&paths, &home), [".codex/.tmp/git-old"]);
         assert!(
             paths.candidates[0].size.bytes >= 10_000,

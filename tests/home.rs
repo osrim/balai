@@ -197,7 +197,7 @@ fn a_number_starts_its_entry_from_a_screen_erased_from_the_top() {
         assert_eq!(ended.status.code(), Some(0), "{key}: {}", screen(&ended));
         assert_eq!(ended.screen.lines(), run.screen.lines(), "{key}");
         assert!(
-            ended.screen.lines()[0].starts_with("Clean"),
+            ended.screen.lines()[0].starts_with("✓ Found"),
             "{key}: {}",
             screen(&ended)
         );

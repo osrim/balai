@@ -45,6 +45,10 @@ pub const SKIP_MARK: Glyph = Glyph {
     unicode: "–",
     ascii: "-",
 };
+pub const SKIPPED_CHECK_MARK: Glyph = Glyph {
+    unicode: "◎",
+    ascii: "-",
+};
 pub const CHANGES_MARK: Glyph = Glyph {
     unicode: "✎",
     ascii: "*",

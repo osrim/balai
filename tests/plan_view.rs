@@ -154,9 +154,16 @@ fn ending_with(mut session: Session, keys: &str) -> Ended {
     session.finish()
 }
 
-/// What stays on the normal screen and in its scrollback.
+/// What stays on the normal screen and in its scrollback after the planning rows, which
+/// `tests/progress.rs` covers.
 fn scrollback(ended: &Ended) -> String {
-    normalized(&(ended.screen.lines().join("\n") + "\n"))
+    let lines: Vec<String> = ended
+        .screen
+        .lines()
+        .into_iter()
+        .skip_while(|line| line.starts_with(['✓', '◎', '✗']))
+        .collect();
+    normalized(&(lines.join("\n") + "\n"))
 }
 
 #[test]

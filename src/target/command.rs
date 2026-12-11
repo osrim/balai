@@ -14,7 +14,7 @@ use crate::config::CommandTarget;
 use crate::detached;
 use crate::display;
 use crate::plan::{self, FailedSection, Failure, Step};
-use crate::progress::{Phase, Progress};
+use crate::progress::{End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::{Held, LeftBehind};
 use crate::screen::Render;
@@ -135,6 +135,11 @@ impl Target for Cleanup<'_> {
     fn plan(&mut self, progress: &dyn Progress) {
         if !is_installed(&self.target.requires) {
             self.plan = Planned::NotInstalled;
+            let program = display::escaped(&self.target.requires);
+            progress.end(End::Skipped(format!(
+                "{} · skipped, {program} isn't installed",
+                self.title
+            )));
             return;
         }
         let Some(dry_run) = &self.target.dry_run else {
@@ -145,12 +150,22 @@ impl Target for Cleanup<'_> {
             activity: DRY_RUN,
             items: vec![self.title.clone()],
         });
-        match execute(dry_run, Some(self.home), self.deadlines.dry_run).map(Written::joined) {
-            Ok(output) if display::lines(&output).next().is_none() => {}
-            Ok(output) => self.plan = Planned::Run(output),
-            Err(error) => self.plan_failures.push(self.failure(error)),
-        }
+        let end =
+            match execute(dry_run, Some(self.home), self.deadlines.dry_run).map(Written::joined) {
+                Ok(output) if display::lines(&output).next().is_none() => {
+                    End::Done(format!("{} · nothing to do", self.title))
+                }
+                Ok(output) => {
+                    self.plan = Planned::Run(output);
+                    End::Done(format!("{} · found work", self.title))
+                }
+                Err(error) => {
+                    self.plan_failures.push(self.failure(error));
+                    End::Failed(format!("{} · dry run failed", self.title))
+                }
+            };
         progress.finished(0);
+        progress.end(end);
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -432,7 +447,7 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
@@ -559,6 +574,41 @@ mod tests {
             cleanup.left_behind().skipped_checks,
             ["tool-clean: balai-test-not-installed isn't installed"]
         );
+    }
+
+    #[test]
+    fn planning_leaves_a_row_for_each_dry_run_and_each_program_not_installed() {
+        let mut not_installed = target(sh("echo removed"), None);
+        not_installed.requires = "balai-test-not-installed".to_owned();
+        let cases = [
+            (
+                target(sh("echo removed"), Some(sh("echo would remove node@20"))),
+                Some(r#"Done("tool-clean · found work")"#),
+            ),
+            (
+                target(sh("echo removed"), Some(sh("true"))),
+                Some(r#"Done("tool-clean · nothing to do")"#),
+            ),
+            (
+                target(sh("echo removed"), Some(sh("exit 3"))),
+                Some(r#"Failed("tool-clean · dry run failed")"#),
+            ),
+            (
+                not_installed,
+                Some(
+                    r#"Skipped("tool-clean · skipped, balai-test-not-installed isn't installed")"#,
+                ),
+            ),
+            (target(sh("echo removed"), None), None),
+        ];
+        for (target, row) in cases {
+            let recorder = Recorder::default();
+
+            Cleanup::new(&target, Path::new(HOME), DEADLINES).plan(&recorder);
+
+            let events = recorder.events();
+            assert_eq!(events.last().map(String::as_str), row, "{events:?}");
+        }
     }
 
     #[test]
