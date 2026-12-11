@@ -7,6 +7,14 @@ use clap::{ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand};
 use crate::style;
 use crate::term::Decision;
 
+pub const SUCCEEDED: u8 = 0;
+pub const FAILED: u8 = 1;
+pub const WRONG_ARGUMENTS: u8 = 2;
+pub const STOPPED_BY_CTRL_C: u8 = 130;
+
+pub fn exit_code(succeeded: bool) -> u8 {
+    if succeeded { SUCCEEDED } else { FAILED }
+}
 const STYLES: Styles = Styles::plain()
     .header(style::HEADING)
     .usage(style::HEADING)

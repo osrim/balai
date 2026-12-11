@@ -8,6 +8,7 @@ use anstyle::Style;
 use anyhow::{Context, Result, bail};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
+use crate::cli::{STOPPED_BY_CTRL_C, SUCCEEDED};
 use crate::config::{self, Config, ScanFolder};
 use crate::detached;
 use crate::discovery::{self, Change, FailedRead, Suggested};
@@ -21,9 +22,10 @@ use crate::schedule::{self, Days, Schedule, Time};
 use crate::screen::Screen;
 use crate::style;
 use crate::target;
+use crate::term;
 use crate::term::Decision;
+use crate::terminal::{self, Terminal};
 use crate::weekly_check;
-use crate::{STOPPED_BY_CTRL_C, SUCCEEDED, Terminal, term};
 
 const FOLDERS_QUESTION: &str = "Where are your repositories?";
 const TARGETS_QUESTION: &str = "What should the automatic run clean?";
@@ -46,10 +48,10 @@ const TIME_FIELD: &str = "Time (24-hour):";
 /// Asks about the settings, then writes the config and the LaunchAgent, or nothing when the
 /// person leaves early.
 pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
-    crate::require_terminal(
+    terminal::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         env,
-        &crate::SETUP,
+        &terminal::SETUP,
     )?;
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
