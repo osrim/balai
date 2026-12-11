@@ -264,8 +264,48 @@ fn working_folders(uid: u32) -> Result<Vec<PathBuf>> {
         .stdout
         .split(|&byte| byte == b'\n')
         .filter_map(|line| line.strip_prefix(b"n"))
-        .map(|name| PathBuf::from(OsStr::from_bytes(name)))
+        .flat_map(names)
         .collect())
+}
+
+/// The paths an `lsof` name field may print; `^` stays as is, so a caret form may be literal.
+fn names(field: &[u8]) -> Vec<PathBuf> {
+    let mut names = vec![unescaped(field, false)];
+    let with_controls = unescaped(field, true);
+    if with_controls != names[0] {
+        names.push(with_controls);
+    }
+    names
+}
+
+/// `field` with lsof's escapes decoded: `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, `\xNN`, and with
+/// `carets`, `^@` to `^_` and `^?`.
+fn unescaped(field: &[u8], carets: bool) -> PathBuf {
+    let mut bytes = Vec::with_capacity(field.len());
+    let mut i = 0;
+    while i < field.len() {
+        let (byte, width) = match (field[i], field.get(i + 1).copied()) {
+            (b'\\', Some(b'x')) => field
+                .get(i + 2..i + 4)
+                .and_then(hex)
+                .map_or((b'\\', 1), |byte| (byte, 4)),
+            (b'\\', Some(b'\\')) => (b'\\', 2),
+            (b'\\', Some(b'b')) => (0x08, 2),
+            (b'\\', Some(b'f')) => (0x0c, 2),
+            (b'\\', Some(b'n')) => (b'\n', 2),
+            (b'\\', Some(b'r')) => (b'\r', 2),
+            (b'\\', Some(b't')) => (b'\t', 2),
+            (b'^', Some(control @ (b'@'..=b'_' | b'?'))) if carets => (control ^ 0x40, 2),
+            (byte, _) => (byte, 1),
+        };
+        bytes.push(byte);
+        i += width;
+    }
+    PathBuf::from(OsStr::from_bytes(&bytes))
+}
+
+fn hex(digits: &[u8]) -> Option<u8> {
+    u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
 /// Whether `path` is of the type the target removes, read without following a symlink; a socket,
@@ -619,6 +659,18 @@ mod tests {
         let paths = planned_in_tmp(&target, &home, &tmp, Vec::new());
 
         assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+    }
+
+    #[test]
+    fn a_name_from_lsof_is_unescaped() {
+        let decoded = |name: &[u8]| -> Vec<PathBuf> { names(name).into_iter().collect() };
+
+        assert_eq!(decoded(br"/t/caf\xc3\xa9"), [PathBuf::from("/t/café")]);
+        assert_eq!(decoded(br"/t/a\\b\tc"), [PathBuf::from("/t/a\\b\tc")]);
+        assert_eq!(
+            decoded(b"/t/c^@d"),
+            [PathBuf::from("/t/c^@d"), PathBuf::from("/t/c\0d")]
+        );
     }
 
     fn candidates(paths: &Paths, home: &Home) -> Vec<String> {
