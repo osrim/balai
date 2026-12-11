@@ -20,5 +20,5 @@ Clean  <size> to free in 2 cleanups                             question 3 of 3
 ────────────────────────────────────────────────────────────────────────────────
 ? Remove 1 Codex temporary checkout (<size>)?
   y  Yes
-> n  No
+➤ n  No
 ↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

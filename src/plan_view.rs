@@ -350,7 +350,7 @@ impl PlanView {
     /// The rows the view needs to show the whole question with its choices: the header, the
     /// rules, the question, the choices and the hint, and one body row, up to `TALLEST_NEEDED`.
     fn rows_needed(&self, question: &str, choices: &List<Answer>) -> usize {
-        let footer = question_rows(question, self.width).len()
+        let footer = question_rows(question, self.width, self.decision).len()
             + choices.rows(self.decision).len()
             + self.hint().len();
         (self.header().len() + 2 + footer + 1).min(TALLEST_NEEDED)
@@ -363,7 +363,7 @@ impl PlanView {
             .iter()
             .flat_map(|note| note.at(self.width).iter().cloned())
             .collect();
-        asked.extend(question_rows(question, self.width));
+        asked.extend(question_rows(question, self.width, self.decision));
         let mut fixed = choices.rows(self.decision);
         fixed.extend(self.hint());
         let around = self.header().len() + 2;
@@ -742,8 +742,8 @@ fn rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The question's lines as the frame's rows at `width` columns, with a wider word broken.
-fn question_rows(question: &str, width: usize) -> Vec<String> {
-    question::asked_lines(question, width)
+fn question_rows(question: &str, width: usize, decision: Decision) -> Vec<String> {
+    question::asked_lines(question, width, decision)
         .iter()
         .flat_map(|line| rows(line, width))
         .collect()

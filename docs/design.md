@@ -429,7 +429,7 @@ inferred and needs a source before it's built.
   ? Add ~/conductor/workspaces?
     Conductor · misses webapp-legacy
     y  Yes
-  > n  No
+  ➤ n  No
     x  Never ask again
 
   Saved 2 answers to ~/.config/balai/config.toml
@@ -718,7 +718,7 @@ home screen, the plan view and the setup screen. See
   ────────────────────────────────────────────────────────────────────────────────
   ? Remove 9 T3 Code logs (48.2 MB)?
     y  Yes
-  > n  No
+  ➤ n  No
   ↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit
   ```
 
@@ -797,7 +797,7 @@ its prompt on the normal screen.
   ✓ Where to look  3 folders: ~/.t3/worktrees and 2 more
   ✓ Clean automatically  weekdays at 12:00
   ➤ What to clean
-    > [x] Merged worktrees
+    ➤ [x] Merged worktrees
       [x] Worktrees in Worktrunk's trash
       [ ] Old temporary files
       [ ] Stopped containers and unused images

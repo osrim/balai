@@ -19,6 +19,6 @@ question 1 of 3
 ? Remove 1 merged worktree (<size>) and
   delete its branch?
   y  Yes
-> n  No
+➤ n  No
 ↑↓  |  Enter  |  V Details  |  ←→ Scroll
 ⌫ Back  |  Q Quit

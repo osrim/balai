@@ -194,10 +194,6 @@ fn choose(
     }
 }
 
-const SELECTED_MARK: Glyph = Glyph {
-    unicode: "➤",
-    ascii: ">",
-};
 const MOVE_KEYS: Glyph = Glyph {
     unicode: "↑↓",
     ascii: "up/down",
@@ -285,7 +281,7 @@ fn frame(
     }
     for (index, entry) in ENTRIES.iter().enumerate() {
         let mark = if index == selected {
-            decision.glyph(SELECTED_MARK)
+            decision.glyph(style::SELECTED_MARK)
         } else {
             " "
         };

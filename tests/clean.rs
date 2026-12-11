@@ -306,7 +306,7 @@ fn keys_typed_before_the_landed_question_do_not_answer_it() {
     session.send("\r");
     let ended = session.finish();
 
-    assert!(asked.contains("> n  No"), "{asked}");
+    assert!(asked.contains("➤ n  No"), "{asked}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert!(worktrees.landed().exists());
 }
@@ -443,7 +443,7 @@ fn a_letter_the_card_lacks_and_an_uppercase_letter_leave_the_highlight_on_keep_i
     session.send("\r");
     let ended = session.finish();
 
-    assert!(moved.contains("> k  Keep it"), "{moved}");
+    assert!(moved.contains("➤ k  Keep it"), "{moved}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert!(worktrees.review().exists());
 }
@@ -533,10 +533,10 @@ fn up_at_keep_it_stays_on_keep_it() {
     session.send("\r");
     let ended = session.finish();
 
-    assert!(moved.contains("> k  Keep it"), "{moved}");
+    assert!(moved.contains("➤ k  Keep it"), "{moved}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert!(
-        !ended.output.contains("Delete this worktree?"),
+        !console::strip_ansi_codes(&ended.output).contains("Delete this worktree?"),
         "{:?}",
         ended.output
     );
@@ -559,13 +559,13 @@ fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
     let ended = session.finish();
 
     assert!(delete_it.contains("? Delete this worktree?"), "{delete_it}");
-    assert!(delete_it.contains("> n  No"), "{delete_it}");
+    assert!(delete_it.contains("➤ n  No"), "{delete_it}");
     assert!(
         delete_it.contains("and its 1 uncommitted file, for good. Keeps the branch."),
         "{delete_it}"
     );
     assert!(asked_again.contains(REVIEW_QUESTION), "{asked_again}");
-    assert!(asked_again.contains("> k  Keep it"), "{asked_again}");
+    assert!(asked_again.contains("➤ k  Keep it"), "{asked_again}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert_eq!(
         scrollback(&ended),
@@ -648,7 +648,7 @@ fn ctrl_c_at_delete_it_stops_removes_nothing_and_restores_the_terminal() {
     session.send(CTRL_C);
     let ended = session.finish();
 
-    assert!(delete_it.contains("> y  Yes"), "{delete_it}");
+    assert!(delete_it.contains("➤ y  Yes"), "{delete_it}");
     assert_eq!(ended.status.code(), Some(130), "{:?}", ended.output);
     assert_eq!(scrollback(&ended), ["Nothing removed.", "Stopped."]);
     assert!(ended.screen.cursor_visible, "{:?}", ended.output);

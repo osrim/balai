@@ -141,6 +141,11 @@ pub struct Ended {
     pub screen: Screen,
 }
 
+/// Whether `output` holds `text`, as written or once its colours are stripped.
+fn shows(output: &str, text: &str) -> bool {
+    output.contains(text) || console::strip_ansi_codes(output).contains(text)
+}
+
 impl Session {
     /// Waits until the command has written `text`.
     pub fn wait_for(&self, text: &str) {
@@ -150,7 +155,7 @@ impl Session {
     /// Waits for the prompt written after the last input or resize.
     pub fn wait_for_frame(&self, text: &str) {
         self.wait_until(text, || {
-            self.output_since(self.action_start).contains(text) && self.reads_raw_keys()
+            shows(&self.output_since(self.action_start), text) && self.reads_raw_keys()
         });
     }
 
@@ -159,7 +164,7 @@ impl Session {
         self.wait_until(text, || {
             self.output_since(self.action_start)
                 .split_once("\x1b7")
-                .is_some_and(|(_, question)| question.contains(text))
+                .is_some_and(|(_, question)| shows(question, text))
                 && self.reads_raw_keys()
         });
     }

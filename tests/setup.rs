@@ -78,6 +78,40 @@ fn screen(ended: &Ended) -> String {
     ended.screen.lines().join("\n")
 }
 
+/// Everything the command wrote, without its colours.
+fn plain(ended: &Ended) -> String {
+    console::strip_ansi_codes(&ended.output).into_owned()
+}
+
+#[test]
+fn setup_colours_its_welcome_explanations_and_what_it_saved() {
+    let fixture = first_run();
+    init_repo(&fixture.root.join("home/code/app"));
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    for styled in [
+        "\x1b[1mWelcome to balai\x1b[0m",
+        "\x1b[2mA few questions, then you're set. Nothing is removed here.\x1b[0m",
+        "\x1b[2mRemoves merged worktrees",
+        "\x1b[32mSaved to ~/.config/balai/config.toml\x1b[0m",
+        "\x1b[1m\x1b[36mbalai clean --dry-run\x1b[0m",
+    ] {
+        assert!(
+            ended.output.contains(styled),
+            "{styled:?} in {:?}",
+            ended.output
+        );
+    }
+}
+
 #[test]
 fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_picked_ones() {
     let fixture = first_run();
@@ -106,9 +140,7 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
         "{screen}"
     );
     assert!(
-        ended
-            .output
-            .contains("~/code  new  found in home folder  2 repos"),
+        plain(&ended).contains("~/code  new  found in home folder  2 repos"),
         "{:?}",
         ended.output
     );
@@ -449,16 +481,12 @@ fn the_home_scan_never_suggests_a_folder_never_suggest_leaves_out() {
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert!(
-        ended
-            .output
-            .contains("~/code     new  found in home folder  1 repo"),
+        plain(&ended).contains("~/code     new  found in home folder  1 repo"),
         "{:?}",
         ended.output
     );
     assert!(
-        ended
-            .output
-            .contains("~/scratch  new  found in home folder  1 repo"),
+        plain(&ended).contains("~/scratch  new  found in home folder  1 repo"),
         "{:?}",
         ended.output
     );
@@ -591,7 +619,7 @@ fn setup_starts_on_the_schedule_the_launch_agent_holds_and_refreshes_its_environ
     let screen = screen(&ended);
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(
-        ended.output.contains("> e  Every day at 07:30"),
+        plain(&ended).contains("➤ e  Every day at 07:30"),
         "{:?}",
         ended.output
     );
@@ -647,7 +675,7 @@ fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_u
     let screen = screen(&ended);
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(
-        ended.output.contains("> w  Weekdays at 12:00"),
+        plain(&ended).contains("➤ w  Weekdays at 12:00"),
         "{:?}",
         ended.output
     );
@@ -872,9 +900,7 @@ fn a_tools_folder_starts_unchecked_and_saving_writes_the_date() {
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert!(
-        ended
-            .output
-            .contains("[ ] ~/conductor/workspaces  new  Conductor  1 repo"),
+        plain(&ended).contains("[ ] ~/conductor/workspaces  new  Conductor  1 repo"),
         "{:?}",
         ended.output
     );
@@ -949,16 +975,13 @@ fn a_scan_folder_too_shallow_for_a_tool_starts_on_its_new_depth() {
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert!(
-        ended
-            .output
+        plain(&ended)
             .contains("[x] ~/conductor/workspaces  1 \u{2192} 2 levels deep  Conductor  1 repo"),
         "{:?}",
         ended.output
     );
     assert!(
-        ended
-            .output
-            .contains("[x] ~/code                                                1 repo"),
+        plain(&ended).contains("[x] ~/code                                                1 repo"),
         "{:?}",
         ended.output
     );
@@ -1024,7 +1047,7 @@ fn a_tool_config_setup_cant_read_shows_dimmed_below_the_scan_folder_rows() {
             .unwrap_or_else(|| panic!("{text:?} in {:?}", ended.output))
     };
     let lines = [
-        "[ ] ~/.t3/worktrees  new  T3 Code  1 repo",
+        "~/.t3/worktrees  new  T3 Code  \x1b[2m1 repo",
         "\x1b[2mtool config unreadable: T3 Code",
         "\x1b[2m  ~/.t3/userdata/settings.json: worktreesDirectory isn't a path",
         "\x1b[2m  default used: ~/.t3/worktrees",
@@ -1050,7 +1073,7 @@ fn a_tool_cli_that_runs_past_2_seconds_falls_back_to_the_tools_config() {
     let ended = session.finish();
 
     assert!(
-        ended.output.contains("[ ] ~/src  new  ghq  1 repo"),
+        plain(&ended).contains("[ ] ~/src  new  ghq  1 repo"),
         "{:?}",
         ended.output
     );
@@ -1084,7 +1107,7 @@ fn a_tool_config_setup_cant_read_shows_dimmed_above_the_folder_field_with_no_row
         "\x1b[2mtool config unreadable: T3 Code",
         "\x1b[2m  ~/.t3/userdata/settings.json: worktreesDirectory isn't a path",
         "\x1b[2m  default used: ~/.t3/worktrees",
-        FOLDER_FIELD,
+        "Folder:",
     ];
     let positions: Vec<usize> = lines.iter().map(|line| at(line)).collect();
     assert!(positions.is_sorted(), "{:?}", ended.output);

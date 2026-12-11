@@ -1,6 +1,7 @@
 use std::fmt;
 use std::iter;
 
+use anstyle::Style;
 use console::Key;
 
 use crate::display;
@@ -56,10 +57,12 @@ impl Field for YesNo {
         Pressed::Waiting
     }
 
-    fn lines(&self, question: &str, width: usize, _: Decision) -> Vec<String> {
+    fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String> {
+        let muted = decision.style(style::MUTED);
+        let default = if self.default { "(Y/n)" } else { "(y/N)" };
         // Laid out with a letter in the field, so typing one never moves the line break.
-        let default = if self.default { "(Y/n) y" } else { "(y/N) y" };
-        let mut lines = display::wrap_units(asked(question).chain([default]), width, 2);
+        let field = format!("{muted}{default}{muted:#} y");
+        let mut lines = wrapped(asked(question, decision, style::STRONG), [field], width);
         if let Some(last) = lines.last_mut() {
             last.pop();
             last.push_str(match self.typed {
@@ -138,6 +141,14 @@ impl Mark {
             Self::Checked => 'x',
             Self::Kept => '~',
             Self::Unchecked => ' ',
+        }
+    }
+
+    fn style(self) -> Style {
+        match self {
+            Self::Checked => style::DONE,
+            Self::Kept => style::WARN,
+            Self::Unchecked => style::MUTED,
         }
     }
 }
@@ -223,24 +234,29 @@ impl Field for Checklist {
     }
 
     fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String> {
-        let strong = decision.style(style::STRONG);
         let muted = decision.style(style::MUTED);
-        let boxes = self
-            .rows
-            .iter()
-            .map(|row| format!("[{}] {}", row.mark.shown(), row.text));
-        let action = self.action.map(|action| format!("+   {action}"));
-        let mut rows: Vec<String> = boxes
-            .chain(action)
-            .enumerate()
-            .map(|(at, row)| {
-                if at == self.highlight {
-                    format!("{strong}> {row}{strong:#}")
-                } else {
-                    format!("  {row}")
-                }
-            })
-            .collect();
+        let selected = decision.style(style::SELECTED);
+        let marker = decision.glyph(style::SELECTED_MARK);
+        let boxes = self.rows.iter().enumerate().map(|(at, row)| {
+            let mark = decision.style(row.mark.style());
+            let shown = format!("{mark}[{}]{mark:#}", row.mark.shown());
+            if at == self.highlight {
+                format!(
+                    "{selected}{marker} {selected:#}{shown}{selected} {}{selected:#}",
+                    row.text
+                )
+            } else {
+                format!("  {shown} {}", row.text)
+            }
+        });
+        let action = self.action.map(|action| {
+            if self.highlight == self.rows.len() {
+                format!("{selected}{marker} +   {action}{selected:#}")
+            } else {
+                format!("  {muted}+   {action}{muted:#}")
+            }
+        });
+        let mut rows: Vec<String> = boxes.chain(action).collect();
         let notes = self
             .notes
             .iter()
@@ -252,10 +268,11 @@ impl Field for Checklist {
             .and_then(|row| row.about.iter().find(|(mark, _)| *mark == row.mark))
             .map(|(_, about)| display::wrap(about, width))
             .unwrap_or_default();
+        let hint = decision.style(style::HINT);
         let keys = display::wrap(CHECKLIST_KEYS, width)
             .into_iter()
-            .map(|line| format!("{muted}{line}{muted:#}"));
-        display::wrap_units(asked(question), width, 2)
+            .map(|line| format!("{hint}{line}{hint:#}"));
+        asked_lines(question, width, decision)
             .into_iter()
             .chain(rows)
             .chain(about)
@@ -299,8 +316,12 @@ impl Field for Typed {
         Pressed::Waiting
     }
 
-    fn lines(&self, question: &str, width: usize, _: Decision) -> Vec<String> {
-        display::wrap_units(asked(question).chain([self.text.as_str()]), width, 2)
+    fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String> {
+        wrapped(
+            asked(question, decision, style::STRONG),
+            [self.text.clone()],
+            width,
+        )
     }
 
     fn label(typed: &Option<String>) -> String {
@@ -353,16 +374,17 @@ impl<'a, C: Lettered> List<'a, C> {
         }
     }
 
-    /// One row per choice with its letter, the highlighted one bold.
+    /// One row per choice with its letter, the highlighted one cyan with a marker.
     pub fn rows(&self, decision: Decision) -> Vec<String> {
-        let strong = decision.style(style::STRONG);
+        let selected = decision.style(style::SELECTED);
+        let marker = decision.glyph(style::SELECTED_MARK);
         self.choices
             .iter()
             .enumerate()
             .map(|(at, choice)| {
                 let row = format!("{}  {choice}", choice.letter());
                 if at == self.highlight {
-                    format!("{strong}> {row}{strong:#}")
+                    format!("{selected}{marker} {row}{selected:#}")
                 } else {
                     format!("  {row}")
                 }
@@ -393,15 +415,16 @@ impl<C: Lettered> Field for List<'_, C> {
 
     fn lines(&self, question: &str, width: usize, decision: Decision) -> Vec<String> {
         let muted = decision.style(style::MUTED);
+        let hint = decision.style(style::HINT);
         let keys = display::wrap(self.keys, width)
             .into_iter()
-            .map(|line| format!("{muted}{line}{muted:#}"));
+            .map(|line| format!("{hint}{line}{hint:#}"));
         let context = self.context.iter().flat_map(|context| {
             display::wrap(context, width.saturating_sub(2))
                 .into_iter()
-                .map(|line| format!("  {line}"))
+                .map(|line| format!("  {muted}{line}{muted:#}"))
         });
-        asked_lines(question, width)
+        asked_lines(question, width, decision)
             .into_iter()
             .chain(context)
             .chain(self.rows(decision))
@@ -414,24 +437,42 @@ impl<C: Lettered> Field for List<'_, C> {
     }
 }
 
-/// The question with its answer in bold, wrapped at spaces; the answer never splits.
+/// The question with its answer in cyan, wrapped at spaces; the answer never splits.
 pub fn answered(question: &str, answer: &str, width: usize, decision: Decision) -> Vec<String> {
-    let strong = decision.style(style::STRONG);
-    let mut lines = display::wrap_units(asked(question).chain([answer]), width, 2);
-    if let Some(last) = lines.last_mut() {
-        last.truncate(last.len() - answer.len());
-        last.push_str(&format!("{strong}{answer}{strong:#}"));
-    }
-    lines
+    let shown = decision.style(style::SELECTED);
+    wrapped(
+        asked(question, decision, Style::new()),
+        [format!("{shown}{answer}{shown:#}")],
+        width,
+    )
 }
 
-/// The question after `?`, wrapped at spaces with a hanging indent.
-pub fn asked_lines(question: &str, width: usize) -> Vec<String> {
-    display::wrap_units(asked(question), width, 2)
+/// The question after a cyan `?`, its words bold, wrapped at spaces with a hanging indent.
+pub fn asked_lines(question: &str, width: usize, decision: Decision) -> Vec<String> {
+    wrapped(asked(question, decision, style::STRONG), [], width)
 }
 
-fn asked(question: &str) -> impl Iterator<Item = &str> {
-    iter::once("?").chain(question.split(' ').filter(|word| !word.is_empty()))
+/// `?` and each word of the question, styled one by one so they wrap like plain words.
+fn asked(question: &str, decision: Decision, words: Style) -> Vec<String> {
+    let mark = decision.style(style::QUESTION);
+    let words = decision.style(words);
+    iter::once(format!("{mark}?{mark:#}"))
+        .chain(
+            question
+                .split(' ')
+                .filter(|word| !word.is_empty())
+                .map(|word| format!("{words}{word}{words:#}")),
+        )
+        .collect()
+}
+
+fn wrapped(
+    asked: Vec<String>,
+    after: impl IntoIterator<Item = String>,
+    width: usize,
+) -> Vec<String> {
+    let units: Vec<String> = asked.into_iter().chain(after).collect();
+    display::wrap_units(units.iter().map(String::as_str), width, 2)
 }
 
 #[cfg(test)]
@@ -453,6 +494,14 @@ mod tests {
         Choice::Delete,
     ];
     const KEEP_OPEN_DELETE: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];
+
+    fn bold_words(text: &str) -> String {
+        let strong = style::STRONG;
+        text.split(' ')
+            .map(|word| format!("{strong}{word}{strong:#}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 
     fn pressed<F: Field>(field: &mut F, keys: &[Key]) -> Vec<Pressed<F::Answer>> {
         keys.iter().map(|key| field.press(key)).collect()
@@ -528,13 +577,20 @@ mod tests {
         let empty = YesNo::default();
         let typed = after(YesNo::default(), &[Key::Char('Y')]);
 
+        let (asked, muted) = (style::QUESTION, style::MUTED);
+        let question = bold_words("Delete this worktree?");
+
         assert_eq!(
             empty.lines("Delete this worktree?", 80, STYLED),
-            ["? Delete this worktree? (y/N) "]
+            [format!(
+                "{asked}?{asked:#} {question} {muted}(y/N){muted:#} "
+            )]
         );
         assert_eq!(
             typed.lines("Delete this worktree?", 80, STYLED),
-            ["? Delete this worktree? (y/N) y"]
+            [format!(
+                "{asked}?{asked:#} {question} {muted}(y/N){muted:#} y"
+            )]
         );
     }
 
@@ -708,21 +764,23 @@ mod tests {
     }
 
     #[test]
-    fn the_highlighted_row_is_bold_and_the_hint_faint_with_no_brackets() {
+    fn the_highlighted_row_is_cyan_with_a_marker_and_the_hint_grey() {
         let list = after(
             List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS),
             &[Key::Char('f')],
         );
 
+        let (asked, selected, hint) = (style::QUESTION, style::SELECTED, style::HINT);
+
         assert_eq!(
             list.lines(REVIEW, 48, STYLED),
             [
-                "? What should happen to this worktree?",
-                "  k  Keep it",
-                "\x1b[1m> f  Open in Finder\x1b[0m",
-                "  d  Delete the worktree...",
-                "\x1b[2mup/down or a letter to move, enter to choose,\x1b[0m",
-                "\x1b[2mesc to keep, ctrl-c to stop\x1b[0m",
+                format!("{asked}?{asked:#} {}", bold_words(REVIEW)),
+                "  k  Keep it".to_owned(),
+                format!("{selected}➤ f  Open in Finder{selected:#}"),
+                "  d  Delete the worktree...".to_owned(),
+                format!("{hint}up/down or a letter to move, enter to choose,{hint:#}"),
+                format!("{hint}esc to keep, ctrl-c to stop{hint:#}"),
             ]
         );
     }
@@ -743,12 +801,18 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_is_bold_and_moves_whole_to_the_next_line() {
+    fn an_answer_is_cyan_and_moves_whole_to_the_next_line() {
         assert_eq!(
             answered(LANDED, "yes", 48, STYLED),
             [
-                "? Remove 1 merged worktree (12.3 kB) and delete",
-                "  1 branch? \x1b[1myes\x1b[0m"
+                format!(
+                    "{asked}?{asked:#} Remove 1 merged worktree (12.3 kB) and delete",
+                    asked = style::QUESTION
+                ),
+                format!(
+                    "  1 branch? {answer}yes{answer:#}",
+                    answer = style::SELECTED
+                ),
             ]
         );
         assert_eq!(
@@ -830,6 +894,36 @@ mod tests {
                 "> [ ] ~/work  1 repo",
                 "  +   Add a folder...",
                 CHECKLIST_KEYS,
+            ]
+        );
+    }
+
+    #[test]
+    fn with_colour_the_highlighted_row_is_cyan_and_each_box_has_the_colour_of_its_mark() {
+        let row = |text: &str, mark| Row {
+            text: text.to_owned(),
+            mark,
+            marks: &THREE_STATES,
+            about: Vec::new(),
+        };
+        let list = Checklist::of(vec![
+            row("~/a", Mark::Checked),
+            row("~/b", Mark::Kept),
+            row("~/c", Mark::Unchecked),
+        ])
+        .with_action("Add a folder...");
+        let (asked, selected) = (style::QUESTION, style::SELECTED);
+        let (done, kept, muted, hint) = (style::DONE, style::WARN, style::MUTED, style::HINT);
+
+        assert_eq!(
+            list.lines("Which folders?", 80, STYLED),
+            [
+                format!("{asked}?{asked:#} {}", bold_words("Which folders?")),
+                format!("{selected}➤ {selected:#}{done}[x]{done:#}{selected} ~/a{selected:#}"),
+                format!("  {kept}[~]{kept:#} ~/b"),
+                format!("  {muted}[ ]{muted:#} ~/c"),
+                format!("  {muted}+   Add a folder...{muted:#}"),
+                format!("{hint}{CHECKLIST_KEYS}{hint:#}"),
             ]
         );
     }

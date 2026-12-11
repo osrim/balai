@@ -17,6 +17,7 @@ pub const CLOSED: Style = colour(AnsiColor::Magenta);
 pub const FAIL: Style = colour(AnsiColor::Red);
 pub const FAIL_HEADING: Style = FAIL.bold();
 pub const SELECTED: Style = colour(AnsiColor::Cyan);
+pub const QUESTION: Style = colour(AnsiColor::Cyan).bold();
 pub const HINT: Style = colour(AnsiColor::BrightBlack);
 
 #[derive(Clone, Copy)]
@@ -25,6 +26,10 @@ pub struct Glyph {
     pub ascii: &'static str,
 }
 
+pub const SELECTED_MARK: Glyph = Glyph {
+    unicode: "➤",
+    ascii: ">",
+};
 pub const ARROW: Glyph = Glyph {
     unicode: "→",
     ascii: "->",

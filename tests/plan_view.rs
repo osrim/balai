@@ -238,7 +238,7 @@ fn answering_folds_each_section_and_shows_each_review_on_its_card() {
     plan.fixture.trace_git("log", "0.4");
     session.press(BACKSPACE);
     let back = frame(&session);
-    assert!(back.contains("> d  Delete the worktree..."), "{back}");
+    assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
     session.press("k");
     session.press(ENTER);
     assert_snapshot("plan-view-04-folded.txt", &frame(&session));
@@ -296,7 +296,7 @@ fn esc_keeps_and_letters_only_move_the_choice() {
     session.press(ESCAPE);
     let ended = ending_with(session, ESCAPE);
 
-    assert!(moved.contains("> d  Delete the worktree..."), "{moved}");
+    assert!(moved.contains("➤ d  Delete the worktree..."), "{moved}");
     assert!(moved.contains("Worktree 1 of 1"), "{moved}");
     assert_eq!(ended.status.code(), Some(0));
     assert!(plan.landed.exists());
@@ -639,7 +639,7 @@ fn colour_marks_the_asked_section_and_the_folded_lines() {
         "\x1b[2m· Will keep 1 merged worktree\x1b[0m",
         "\x1b[32m✓ Decided on 1 worktree: deleting 0, keeping 1\x1b[0m",
         "\x1b[1m\x1b[36m➤\x1b[0m \x1b[1mRemove 1 Codex temporary checkout\x1b[0m",
-        "\x1b[1m> n  No\x1b[0m",
+        "\x1b[36m➤ n  No\x1b[0m",
         "\x1b[90m↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit\x1b[0m",
     ] {
         assert!(drawn.contains(coloured), "{coloured:?} in {drawn:?}");
@@ -889,7 +889,7 @@ fn keys_typed_before_the_view_opens_answer_nothing() {
     let asked = frame(&session);
     let ended = ending_with(session, "q");
 
-    assert!(asked.contains("> n  No"), "{asked}");
+    assert!(asked.contains("➤ n  No"), "{asked}");
     assert!(asked.contains("question 1 of 3"), "{asked}");
     assert_eq!(ended.status.code(), Some(0));
     assert!(plan.landed.exists());

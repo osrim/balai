@@ -5,6 +5,6 @@ Weekly check  2 new folders
 ? Set depth 2 for ~/conductor/workspaces?
   Conductor · misses app
   y  Yes
-> n  No
+➤ n  No
   x  Never ask again
 up/down or a letter to move, enter to choose, esc for no, ctrl-c to stop
