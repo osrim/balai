@@ -52,7 +52,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, bail};
 use cli::{CleanArgs, Command};
-use config::Config;
+use config::{Config, Which};
 use console::{Key, Term};
 use discovery::FailedRead;
 use error::{Hinted, Report};
@@ -70,8 +70,9 @@ use target::command::{Cleanup, Deadlines};
 use target::containers::{Containers, Runtime};
 use target::git_tmp::GitTmp;
 use target::paths::Paths;
+use target::worktrees::Worktrees;
 use target::worktrunk_trash::WorktrunkTrash;
-use target::{Completion, Detail, FreedTotal, PlanTotal, Printed, Target, View};
+use target::{Completion, Detail, FreedTotal, Part, PlanTotal, Printed, Target, View};
 use term::Decision;
 
 const SUCCEEDED: u8 = 0;
@@ -123,17 +124,65 @@ impl Cleaned {
     }
 }
 
+/// What a run does with its plan: asks and removes, removes without asking, or removes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Interactive,
+    Automatic,
+    DryRun(Whose),
+}
+
+/// The run whose plan a dry run prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    Interactive,
+    Automatic,
+}
+
+impl Kind {
+    fn of(args: &CleanArgs) -> Self {
+        match (args.dry_run, args.unattended) {
+            (false, false) => Self::Interactive,
+            (false, true) => Self::Automatic,
+            (true, false) => Self::DryRun(Whose::Interactive),
+            (true, true) => Self::DryRun(Whose::Automatic),
+        }
+    }
+
+    fn plans_as_automatic(self) -> bool {
+        matches!(self, Self::Automatic | Self::DryRun(Whose::Automatic))
+    }
+
+    /// The run record's word for the run, which a dry run does not write.
+    fn recorded_as(self) -> Option<run_record::Run> {
+        match self {
+            Self::Interactive => Some(run_record::Run::Interactive),
+            Self::Automatic => Some(run_record::Run::Unattended),
+            Self::DryRun(_) => None,
+        }
+    }
+
+    fn detail(self, verbose: bool) -> Detail {
+        if verbose {
+            Detail::Verbose
+        } else if self == Self::Automatic {
+            Detail::Items
+        } else {
+            Detail::Short
+        }
+    }
+}
+
 fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<Cleaned> {
+    let kind = Kind::of(args);
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
-    if args.unattended {
+    if kind.plans_as_automatic() {
         screen.leave_no_rows();
     }
     let home = env::home_dir().context("can't find your home folder")?;
-    let lock = if args.dry_run {
-        None
-    } else {
+    let recorded = if let Some(recorded_as) = kind.recorded_as() {
         let Some(lock) = lock::acquire(&home)? else {
-            if args.unattended {
+            if kind == Kind::Automatic {
                 let held = format!("{}, so this automatic run removes nothing", lock::HELD);
                 screen.show(&format!("{held}\n"))?;
                 if let Err(failed) = RunLog::one_line(&home, &held) {
@@ -144,29 +193,26 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             }
             bail!(lock::held());
         };
-        if args.unattended {
+        if kind == Kind::Automatic {
             screen.log_to(RunLog::start(&home));
         }
-        Some(lock)
-    };
-    let kind = if args.unattended {
-        run_record::Run::Unattended
+        Some((lock, recorded_as))
     } else {
-        run_record::Run::Interactive
+        None
     };
     let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     let mut config = match config::read(&config_path, &home) {
         Ok(config) => config,
         Err(error) => {
-            if lock.is_some() {
+            if let Some((_, recorded_as)) = recorded {
                 // shortcut: a record it can't write is dropped, so the setup error alone shows.
-                let _ = SetupError::new(SystemTime::now(), kind, &error).write(&home);
+                let _ = SetupError::new(SystemTime::now(), recorded_as, &error).write(&home);
             }
             return Err(error);
         }
     };
     let mut failed_reads = Vec::new();
-    if !args.dry_run && !args.unattended {
+    if kind == Kind::Interactive {
         require_terminal(
             io::stdin().is_terminal() && io::stderr().is_terminal(),
             env,
@@ -190,14 +236,8 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         .map(|size| size.ws_col);
     let view = View {
         width: env.width(stdout_columns),
-        dry_run: args.dry_run,
-        detail: if args.verbose {
-            Detail::Verbose
-        } else if args.unattended && !args.dry_run {
-            Detail::Items
-        } else {
-            Detail::Short
-        },
+        dry_run: matches!(kind, Kind::DryRun(_)),
+        detail: kind.detail(args.verbose),
         plan_view: false,
     };
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
@@ -211,10 +251,9 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         failed_reads,
         repos: &args.repos,
         home: &home,
-        unattended: args.unattended,
-        dry_run: args.dry_run,
+        kind,
     };
-    if args.dry_run {
+    let Some((_lock, recorded_as)) = recorded else {
         let run = match planner.plan(env, screen) {
             Ok(run) => run,
             Err(no_match) => return wrong_repos(no_match, screen),
@@ -228,12 +267,12 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         screen.show(&DryRunFooter {
             work: &work,
             repos: &args.repos,
-            unattended: args.unattended,
+            unattended: kind.plans_as_automatic(),
             verbose: view.detail == Detail::Verbose,
             width: view.width,
         })?;
         return Ok(Cleaned::Ended(exit_code(!run.has_failed_steps())));
-    }
+    };
     let mut run = match planner.plan(env, screen) {
         Ok(run) => run,
         Err(no_match) => return wrong_repos(no_match, screen),
@@ -241,9 +280,9 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let questions: usize = run
         .targets
         .iter()
-        .map(|target| target::questions(&target.sections(view), !args.unattended))
+        .map(|target| target::questions(&target.sections(view), kind == Kind::Interactive))
         .sum();
-    if args.unattended || questions == 0 {
+    if kind == Kind::Automatic || questions == 0 {
         run.print_plan(view, screen)?;
         for target in &mut run.targets {
             target.ask(&mut prompt::Unattended, &mut prompt::System)?;
@@ -260,7 +299,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         }
     }
     let view = View {
-        plan_view: !args.unattended && questions > 0,
+        plan_view: kind == Kind::Interactive && questions > 0,
         ..view
     };
     let mut terminal = Terminal { screen, env };
@@ -290,7 +329,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         ..LeftBehind::default()
     }));
     Record::finished(
-        kind,
+        recorded_as,
         SystemTime::now(),
         freed.unwrap_or(Size::ZERO),
         left_behind,
@@ -392,8 +431,55 @@ struct Planner<'a> {
     failed_reads: Vec<FailedRead>,
     repos: &'a [OsString],
     home: &'a Path,
-    unattended: bool,
-    dry_run: bool,
+    kind: Kind,
+}
+
+/// A target the run plans, and its part in the run.
+struct Selected<'a> {
+    target: config::Enabled<'a>,
+    part: Part,
+    /// Whether its plan reports what the discovery found, which one repository target does.
+    reports_discovery: bool,
+}
+
+/// The targets a run of this kind plans, in the order of `enabled`.
+fn select<'a>(kind: Kind, enabled: Vec<config::Enabled<'a>>) -> Vec<Selected<'a>> {
+    let mut discovery_reported = false;
+    enabled
+        .into_iter()
+        .filter_map(|target| {
+            let part = if !kind.plans_as_automatic() {
+                Part::Asked
+            } else if target.unattended {
+                Part::Unasked
+            } else {
+                // shortcut: a command target with a dry run and the container target, when they
+                // don't run unattended, stay unplanned, so the run starts none of their programs,
+                // and the record lacks them.
+                let starts_a_program = match target.which {
+                    Which::Containers => true,
+                    Which::Command(command_target) => command_target.dry_run.is_some(),
+                    _ => false,
+                };
+                if kind != Kind::Automatic || starts_a_program {
+                    return None;
+                }
+                Part::Held
+            };
+            let in_repositories = matches!(
+                target.which,
+                Which::Worktrees | Which::WorktrunkTrash | Which::GitTmp
+            );
+            let reports_discovery = in_repositories
+                && part != Part::Held
+                && !mem::replace(&mut discovery_reported, true);
+            Some(Selected {
+                target,
+                part,
+                reports_discovery,
+            })
+        })
+        .collect()
 }
 
 /// The targets one run plans, in the order it asks about them.
@@ -406,21 +492,9 @@ struct Run<'a> {
 }
 
 impl<'a> Planner<'a> {
-    /// Whether a target the config turns on runs in this run: an unattended run runs only the
-    /// targets set to run unattended.
-    fn runs(&self, runs_unattended: bool) -> bool {
-        !self.unattended || runs_unattended
-    }
-
-    /// Whether a target the run leaves out is planned for the run record.
-    fn records(&self, runs_unattended: bool) -> bool {
-        !self.runs(runs_unattended) && !self.dry_run
-    }
-
     /// Plans every target that runs, with the live line on screen, which the first write after
     /// it clears.
     fn plan(&self, env: &term::Env, screen: &mut Screen) -> Result<Run<'a>, NoMatch> {
-        let targets = &self.config.targets;
         let scan_folders = self
             .config
             .scan_folders
@@ -441,96 +515,55 @@ impl<'a> Planner<'a> {
                 .cloned()
                 .map(SkippedCheck::ToolConfigUnreadable),
         );
-        let repositories = discovery.repositories.clone();
-        let mut planned: Vec<Box<dyn Target + 'a>> = Vec::new();
-        let mut not_unattended: Vec<Box<dyn Target + 'a>> = Vec::new();
-        let worktrees_target = |discovery| {
-            Box::new(target::worktrees::Worktrees::new(
-                self.config,
-                self.config_path,
-                self.home,
-                discovery,
-                self.unattended,
-            ))
-        };
-        let mut unreported_discovery = if self.runs(targets.worktrees.unattended) {
-            planned.push(worktrees_target(discovery));
-            Plan::default()
-        } else {
-            if self.records(targets.worktrees.unattended) {
-                not_unattended.push(worktrees_target(worktrees::Discovery {
-                    found: Plan::default(),
-                    repositories: repositories.clone(),
-                }));
-            }
-            discovery.found
-        };
-        let mut discovery_for = |runs: bool| {
-            if runs {
-                mem::take(&mut unreported_discovery)
-            } else {
-                Plan::default()
-            }
-        };
-        let worktrunk_trash = &targets.worktrunk_trash;
-        if worktrunk_trash.enabled {
-            let runs = self.runs(worktrunk_trash.unattended);
-            let trash = Box::new(WorktrunkTrash::new(
-                repositories.clone(),
-                discovery_for(runs),
-                self.home,
-                self.config_path,
-            ));
-            if runs {
-                planned.push(trash);
-            } else if self.records(worktrunk_trash.unattended) {
-                not_unattended.push(trash);
-            }
-        }
-        let git_tmp = &targets.git_tmp;
-        if git_tmp.enabled {
-            let runs = self.runs(git_tmp.unattended);
-            let git_tmp_target = Box::new(GitTmp::new(
-                repositories,
-                discovery_for(runs),
-                self.home,
-                self.config_path,
-            ));
-            if runs {
-                planned.push(git_tmp_target);
-            } else if self.records(git_tmp.unattended) {
-                not_unattended.push(git_tmp_target);
-            }
-        }
-        for path_target in &targets.paths {
-            let paths = Box::new(Paths::new(path_target, self.home));
-            if self.runs(path_target.unattended) {
-                planned.push(paths);
-            } else if self.records(path_target.unattended) {
-                not_unattended.push(paths);
-            }
-        }
-        // shortcut: a command target with a dry run and the container target, when they don't run
-        // unattended, stay unplanned, so the run starts none of their programs, and the record lacks them.
         let deadlines = Deadlines {
             dry_run: detached::deadline(),
             command: COMMAND_DEADLINES * detached::deadline(),
         };
-        for command_target in &targets.commands {
-            let cleanup = Box::new(Cleanup::new(command_target, self.home, deadlines));
-            if self.runs(command_target.unattended) {
-                planned.push(cleanup);
-            } else if self.records(command_target.unattended) && command_target.dry_run.is_none() {
-                not_unattended.push(cleanup);
+        let mut planned: Vec<Box<dyn Target + 'a>> = Vec::new();
+        let mut not_unattended: Vec<Box<dyn Target + 'a>> = Vec::new();
+        for selected in select(self.kind, self.config.targets.enabled()) {
+            let found = if selected.reports_discovery {
+                mem::take(&mut discovery.found)
+            } else {
+                Plan::default()
+            };
+            let repositories = || discovery.repositories.clone();
+            let target: Box<dyn Target + 'a> = match selected.target.which {
+                Which::Worktrees => Box::new(Worktrees::new(
+                    self.config,
+                    self.config_path,
+                    self.home,
+                    worktrees::Discovery {
+                        found,
+                        repositories: repositories(),
+                    },
+                    selected.part,
+                )),
+                Which::WorktrunkTrash => Box::new(WorktrunkTrash::new(
+                    repositories(),
+                    found,
+                    self.home,
+                    self.config_path,
+                )),
+                Which::GitTmp => Box::new(GitTmp::new(
+                    repositories(),
+                    found,
+                    self.home,
+                    self.config_path,
+                )),
+                Which::Paths(path_target) => Box::new(Paths::new(path_target, self.home)),
+                Which::Command(command_target) => {
+                    Box::new(Cleanup::new(command_target, self.home, deadlines))
+                }
+                Which::Containers => {
+                    Box::new(Containers::new(Runtime::all(), self.home, deadlines))
+                }
+            };
+            if selected.part == Part::Held {
+                not_unattended.push(target);
+            } else {
+                planned.push(target);
             }
-        }
-        let containers = &targets.containers;
-        if containers.enabled && self.runs(containers.unattended) {
-            planned.push(Box::new(Containers::new(
-                Runtime::all(),
-                self.home,
-                deadlines,
-            )));
         }
         let limited = !self.repos.is_empty();
         let (mut targets, left_out) = target::limit_to_repositories(planned, limited);
@@ -760,6 +793,251 @@ mod tests {
     }
 
     const XTERM: (&str, &str) = ("TERM", "xterm-256color");
+
+    fn kind(unattended: bool, dry_run: bool) -> Kind {
+        Kind::of(&CleanArgs {
+            dry_run,
+            verbose: false,
+            repos: Vec::new(),
+            unattended,
+        })
+    }
+
+    const KINDS: [Kind; 4] = [
+        Kind::Interactive,
+        Kind::Automatic,
+        Kind::DryRun(Whose::Interactive),
+        Kind::DryRun(Whose::Automatic),
+    ];
+
+    #[test]
+    fn unattended_with_dry_run_is_a_dry_run_of_the_automatic_run() {
+        assert_eq!(kind(false, false), Kind::Interactive);
+        assert_eq!(kind(true, false), Kind::Automatic);
+        assert_eq!(kind(false, true), Kind::DryRun(Whose::Interactive));
+        assert_eq!(kind(true, true), Kind::DryRun(Whose::Automatic));
+        assert_eq!(
+            KINDS.map(Kind::plans_as_automatic),
+            [false, true, false, true]
+        );
+    }
+
+    #[test]
+    fn a_dry_run_takes_no_lock_and_writes_no_run_record() {
+        assert_eq!(Kind::DryRun(Whose::Interactive).recorded_as(), None);
+        assert_eq!(Kind::DryRun(Whose::Automatic).recorded_as(), None);
+    }
+
+    #[test]
+    fn an_automatic_run_is_recorded_as_unattended_and_an_interactive_run_as_interactive() {
+        assert_eq!(
+            Kind::Automatic.recorded_as(),
+            Some(run_record::Run::Unattended)
+        );
+        assert_eq!(
+            Kind::Interactive.recorded_as(),
+            Some(run_record::Run::Interactive)
+        );
+    }
+
+    #[test]
+    fn an_automatic_run_lists_items_and_its_dry_run_stays_short() {
+        assert_eq!(
+            KINDS.map(|kind| kind.detail(false)),
+            [Detail::Short, Detail::Items, Detail::Short, Detail::Short]
+        );
+    }
+
+    #[test]
+    fn verbose_lists_everything_in_every_kind() {
+        assert_eq!(KINDS.map(|kind| kind.detail(true)), [Detail::Verbose; 4]);
+    }
+
+    fn command_target(dry_run: Option<&str>) -> config::CommandTarget {
+        config::CommandTarget {
+            name: "prune".to_owned(),
+            unattended: false,
+            command: vec!["prune".to_owned()],
+            requires: "prune".to_owned(),
+            dry_run: dry_run.map(|program| vec![program.to_owned()]),
+        }
+    }
+
+    fn enabled<'a>(name: &'a str, unattended: bool, which: Which<'a>) -> config::Enabled<'a> {
+        config::Enabled {
+            name,
+            unattended,
+            which,
+        }
+    }
+
+    fn repository_targets(unattended: [bool; 3]) -> Vec<config::Enabled<'static>> {
+        vec![
+            enabled("worktrees", unattended[0], Which::Worktrees),
+            enabled("worktrunk-trash", unattended[1], Which::WorktrunkTrash),
+            enabled("git-tmp", unattended[2], Which::GitTmp),
+        ]
+    }
+
+    fn parts<'a>(selected: &[Selected<'a>]) -> Vec<(&'a str, Part)> {
+        selected
+            .iter()
+            .map(|selected| (selected.target.name, selected.part))
+            .collect()
+    }
+
+    fn reporting<'a>(selected: &[Selected<'a>]) -> Vec<&'a str> {
+        selected
+            .iter()
+            .filter(|selected| selected.reports_discovery)
+            .map(|selected| selected.target.name)
+            .collect()
+    }
+
+    #[test]
+    fn an_interactive_run_asks_about_every_enabled_target_in_the_configs_order() {
+        let (with_dry_run, without) = (command_target(Some("list")), command_target(None));
+        let all = || {
+            let mut all = repository_targets([true, false, true]);
+            all.extend([
+                enabled("with-dry-run", false, Which::Command(&with_dry_run)),
+                enabled("without", true, Which::Command(&without)),
+                enabled("containers", false, Which::Containers),
+            ]);
+            all
+        };
+        let asked = [
+            ("worktrees", Part::Asked),
+            ("worktrunk-trash", Part::Asked),
+            ("git-tmp", Part::Asked),
+            ("with-dry-run", Part::Asked),
+            ("without", Part::Asked),
+            ("containers", Part::Asked),
+        ];
+
+        assert_eq!(parts(&select(Kind::Interactive, all())), asked);
+        assert_eq!(
+            parts(&select(Kind::DryRun(Whose::Interactive), all())),
+            asked
+        );
+    }
+
+    #[test]
+    fn an_automatic_run_holds_the_targets_that_dont_run_unattended() {
+        let (old, tmp) = (path_target(), path_target());
+        let mut all = repository_targets([false, true, false]);
+        all.extend([
+            enabled("old", true, Which::Paths(&old)),
+            enabled("tmp", false, Which::Paths(&tmp)),
+        ]);
+
+        assert_eq!(
+            parts(&select(Kind::Automatic, all)),
+            [
+                ("worktrees", Part::Held),
+                ("worktrunk-trash", Part::Unasked),
+                ("git-tmp", Part::Held),
+                ("old", Part::Unasked),
+                ("tmp", Part::Held),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dry_run_of_the_automatic_run_leaves_those_targets_out() {
+        let (tmp, without) = (path_target(), command_target(None));
+        let mut all = repository_targets([false, true, false]);
+        all.extend([
+            enabled("tmp", false, Which::Paths(&tmp)),
+            enabled("without", false, Which::Command(&without)),
+            enabled("containers", true, Which::Containers),
+        ]);
+
+        assert_eq!(
+            parts(&select(Kind::DryRun(Whose::Automatic), all)),
+            [
+                ("worktrunk-trash", Part::Unasked),
+                ("containers", Part::Unasked)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_target_with_a_dry_run_is_never_held() {
+        let (with_dry_run, without) = (command_target(Some("list")), command_target(None));
+        let commands = |unattended| {
+            vec![
+                enabled("with-dry-run", unattended, Which::Command(&with_dry_run)),
+                enabled("without", unattended, Which::Command(&without)),
+            ]
+        };
+
+        assert_eq!(
+            parts(&select(Kind::Automatic, commands(false))),
+            [("without", Part::Held)]
+        );
+        assert_eq!(
+            parts(&select(Kind::Automatic, commands(true))),
+            [("with-dry-run", Part::Unasked), ("without", Part::Unasked)]
+        );
+    }
+
+    #[test]
+    fn the_container_target_is_never_held() {
+        let containers = |unattended| vec![enabled("containers", unattended, Which::Containers)];
+
+        assert_eq!(parts(&select(Kind::Automatic, containers(false))), []);
+        assert_eq!(
+            parts(&select(Kind::Automatic, containers(true))),
+            [("containers", Part::Unasked)]
+        );
+    }
+
+    #[test]
+    fn the_first_repository_target_that_runs_reports_the_discovery() {
+        let tmp = path_target();
+        let with_paths = |unattended| {
+            let mut all = vec![enabled("tmp", true, Which::Paths(&tmp))];
+            all.extend(repository_targets(unattended));
+            all
+        };
+
+        for kind in KINDS {
+            let selected = select(kind, with_paths([true, true, true]));
+            assert_eq!(reporting(&selected), ["worktrees"], "{kind:?}");
+        }
+        for kind in [Kind::Automatic, Kind::DryRun(Whose::Automatic)] {
+            let selected = select(kind, with_paths([false, false, true]));
+            assert_eq!(reporting(&selected), ["git-tmp"], "{kind:?}");
+            let selected = select(kind, with_paths([false, false, false]));
+            assert_eq!(reporting(&selected), [""; 0], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_worktrees_target_leaves_the_discovery_to_the_next_repository_target() {
+        let selected = select(Kind::Automatic, repository_targets([false, true, true]));
+
+        assert_eq!(
+            parts(&selected),
+            [
+                ("worktrees", Part::Held),
+                ("worktrunk-trash", Part::Unasked),
+                ("git-tmp", Part::Unasked),
+            ]
+        );
+        assert_eq!(reporting(&selected), ["worktrunk-trash"]);
+    }
+
+    fn path_target() -> config::PathTarget {
+        config::PathTarget {
+            name: "old".to_owned(),
+            unattended: false,
+            patterns: Vec::new(),
+            older_than: std::time::Duration::ZERO,
+            files_only: false,
+        }
+    }
 
     #[test]
     fn a_terminal_that_can_move_the_cursor_can_run_clean() {

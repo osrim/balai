@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
+use std::iter;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -129,6 +130,63 @@ pub struct Targets {
     pub paths: Vec<PathTarget>,
     /// In the order of their names.
     pub commands: Vec<CommandTarget>,
+}
+
+/// A target the config turns on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Enabled<'a> {
+    pub name: &'a str,
+    pub unattended: bool,
+    pub which: Which<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Which<'a> {
+    Worktrees,
+    WorktrunkTrash,
+    GitTmp,
+    Paths(&'a PathTarget),
+    Command(&'a CommandTarget),
+    Containers,
+}
+
+impl Targets {
+    /// In the order a run plans them.
+    pub fn enabled(&self) -> Vec<Enabled<'_>> {
+        let switch = |name, switch: &Switch, which| {
+            switch.enabled.then_some(Enabled {
+                name,
+                unattended: switch.unattended,
+                which,
+            })
+        };
+        let worktrees = Enabled {
+            name: WORKTREES,
+            unattended: self.worktrees.unattended,
+            which: Which::Worktrees,
+        };
+        let paths = self.paths.iter().map(|target| Enabled {
+            name: &target.name,
+            unattended: target.unattended,
+            which: Which::Paths(target),
+        });
+        let commands = self.commands.iter().map(|target| Enabled {
+            name: &target.name,
+            unattended: target.unattended,
+            which: Which::Command(target),
+        });
+        iter::once(worktrees)
+            .chain(switch(
+                WORKTRUNK_TRASH,
+                &self.worktrunk_trash,
+                Which::WorktrunkTrash,
+            ))
+            .chain(switch(GIT_TMP, &self.git_tmp, Which::GitTmp))
+            .chain(paths)
+            .chain(commands)
+            .chain(switch(CONTAINERS, &self.containers, Which::Containers))
+            .collect()
+    }
 }
 
 /// A built-in target whose table takes only `enabled` and `unattended`.
@@ -1185,6 +1243,67 @@ mod tests {
                 ],
                 commands: vec![brew_autoremove(), mise_prune()],
             }
+        );
+    }
+
+    fn enabled_names(targets: &Targets) -> Vec<&str> {
+        targets.enabled().iter().map(|target| target.name).collect()
+    }
+
+    #[test]
+    fn the_enabled_targets_come_in_the_order_a_run_plans_them() {
+        let targets = targets_of("");
+
+        assert_eq!(
+            enabled_names(&targets),
+            [
+                "worktrees",
+                "worktrunk-trash",
+                "git-tmp",
+                "codex-tmp",
+                "t3-logs",
+                "tmp",
+                "brew-autoremove",
+                "mise-prune",
+                "containers",
+            ]
+        );
+        let enabled = targets.enabled();
+        assert_eq!(
+            enabled[5],
+            Enabled {
+                name: "tmp",
+                unattended: false,
+                which: Which::Paths(&targets.paths[2]),
+            }
+        );
+        assert_eq!(enabled[6].which, Which::Command(&targets.commands[0]));
+        assert_eq!(
+            enabled[8],
+            Enabled {
+                name: "containers",
+                unattended: false,
+                which: Which::Containers,
+            }
+        );
+    }
+
+    #[test]
+    fn a_target_turned_off_is_not_enabled() {
+        let targets = targets_of(
+            "[targets.worktrunk-trash]\nenabled = false\n\n[targets.git-tmp]\nenabled = false\n\n\
+             [targets.containers]\nenabled = false\n\n[targets.tmp]\nenabled = false\n",
+        );
+
+        assert_eq!(
+            enabled_names(&targets),
+            [
+                "worktrees",
+                "codex-tmp",
+                "t3-logs",
+                "brew-autoremove",
+                "mise-prune"
+            ]
         );
     }
 
