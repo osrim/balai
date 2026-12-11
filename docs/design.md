@@ -605,9 +605,9 @@ home screen, the plan view and the setup screen. See
   of an interactive run. Clean replaces the run record, so the notice clears,
   and Dry run leaves it.
 - One notice shows, the highest of these:
-  1. **Missed runs:** the schedule is on, and the run record is older than two
-     scheduled runs, counted from the schedule's days. With no run record, balai
-     counts from when the LaunchAgent file last changed.
+  1. **Missed runs:** the schedule is on, and two scheduled runs, counted from
+     the schedule's days, were due since the later of the run record and when
+     the LaunchAgent file last changed.
   2. **Setup error** in the last unattended run.
   3. **Failed step** in the last unattended run.
   4. **Held candidates** of the last unattended run.

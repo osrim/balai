@@ -67,6 +67,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "console",
+ "libc",
  "rustix",
  "serde",
  "signal-hook",

@@ -146,7 +146,7 @@ fn seconds_since_epoch(time: SystemTime) -> u64 {
 }
 
 /// The date `days` after 1970-01-01, by Howard Hinnant's `civil_from_days`.
-fn civil_from_days(days: u64) -> (u64, u64, u64) {
+pub fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let days = days + 719_468;
     let era = days / 146_097;
     let day_of_era = days % 146_097;
@@ -162,6 +162,21 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
     };
     let year = year_of_era + era * 400 + u64::from(month <= 2);
     (year, month, day)
+}
+
+/// The days from 1970-01-01 to a date, by Howard Hinnant's `days_from_civil`; `None` before 1970.
+pub fn days_from_civil(year: u64, month: u64, day: u64) -> Option<u64> {
+    let year = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
+    let era = year / 400;
+    let year_of_era = year % 400;
+    let shifted_month = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    (era * 146_097 + day_of_era).checked_sub(719_468)
 }
 
 fn failed_step(log: &str, error: &io::Error) -> String {
@@ -203,5 +218,14 @@ mod tests {
         assert_eq!(at(0), "1970-01-01T00:00:00Z");
         assert_eq!(at(951_825_599), "2000-02-29T11:59:59Z");
         assert_eq!(at(1_796_941_713), "2026-12-10T22:28:33Z");
+    }
+
+    #[test]
+    fn days_from_civil_reverses_civil_from_days() {
+        for days in [0, 11_016, 20_797, 60_000] {
+            let (year, month, day) = civil_from_days(days);
+            assert_eq!(days_from_civil(year, month, day), Some(days), "{days}");
+        }
+        assert_eq!(days_from_civil(1969, 12, 31), None);
     }
 }

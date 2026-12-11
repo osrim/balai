@@ -36,7 +36,21 @@ pub struct Time {
     minute: u8,
 }
 
+impl Schedule {
+    /// Whether runs start on `weekday`, counted from 0 for Sunday as launchd counts.
+    pub fn runs_on(self, weekday: u8) -> bool {
+        match self.days {
+            Days::EveryDay => true,
+            Days::Weekdays => WEEKDAYS.contains(&weekday),
+        }
+    }
+}
+
 impl Time {
+    pub fn minute_of_day(self) -> u16 {
+        u16::from(self.hour) * 60 + u16::from(self.minute)
+    }
+
     pub const NOON: Time = Time {
         hour: 12,
         minute: 0,
@@ -142,7 +156,7 @@ pub fn turn_off(home: &Path) -> Result<()> {
     fs::remove_file(&path).with_context(|| format!("can't remove {}", display::folder(&path, home)))
 }
 
-fn path(home: &Path) -> PathBuf {
+pub fn path(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents")
         .join(format!("{LABEL}.plist"))
 }

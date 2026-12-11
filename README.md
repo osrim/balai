@@ -157,6 +157,10 @@ and leaves the screen above the prompt. balai exits when the run ends, with
 the run's exit code. The home screen needs a terminal; `balai --help` lists
 the commands.
 
+After an unattended run, the home screen shows one notice line when there is
+something to do: the schedule missed two runs, a setup error stopped the run,
+a step failed, or candidates wait for you. Clean clears it.
+
 1. See the plan. A dry run (`--dry-run`, or `-n`) removes nothing and asks
    nothing:
 
