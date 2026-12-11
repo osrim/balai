@@ -8,9 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use fixture::{Fixture, git_dir};
-use pty::{Ended, Pty, assert_snapshot};
-
-const HINT: &str = "Q Quit";
+use pty::{Ended, Pty, QUIT_HINT, assert_snapshot};
 
 /// Bare balai on a UTF-8 colour terminal, started by a shell that printed a line first.
 fn home_on(fixture: &Fixture, pty: &Pty) -> Command {
@@ -49,7 +47,7 @@ fn bare_balai_draws_the_home_screen_at_the_top_and_q_leaves_it_above_the_prompt(
     command.env("NO_COLOR", "1");
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(HINT);
+    session.wait_for_frame(QUIT_HINT);
     session.send("q");
     let ended = session.finish();
 
@@ -72,7 +70,7 @@ fn press_on_home(fixture: &Fixture, vars: &[(&str, &str)], keys: &[&str]) -> End
     let mut command = home_on(fixture, &pty);
     command.envs(vars.iter().copied());
     let mut session = pty.spawn(command);
-    session.wait_for_question(HINT);
+    session.wait_for_frame(QUIT_HINT);
     let (last, before) = keys.split_last().expect("a key");
     for key in before {
         session.press(key);
@@ -209,7 +207,7 @@ fn a_first_run_opens_setup_in_place_of_the_home_screen() {
         "{}",
         screen(&ended)
     );
-    assert!(!ended.output.contains(HINT), "{:?}", ended.output);
+    assert!(!ended.output.contains(QUIT_HINT), "{:?}", ended.output);
 }
 
 #[test]
@@ -226,7 +224,7 @@ fn a_config_balai_cannot_parse_stops_bare_balai_before_the_home_screen() {
         "{}",
         screen(&ended)
     );
-    assert!(!ended.output.contains(HINT), "{:?}", ended.output);
+    assert!(!ended.output.contains(QUIT_HINT), "{:?}", ended.output);
 }
 
 #[test]
@@ -237,7 +235,7 @@ fn a_modified_arrow_keeps_the_home_screen_open() {
     command.env("NO_COLOR", "1");
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(HINT);
+    session.wait_for_frame(QUIT_HINT);
     session.press(SHIFT_DOWN);
     session.send("q");
     let ended = session.finish();
@@ -254,9 +252,9 @@ fn a_resize_keeps_the_home_screen_open() {
     command.env("NO_COLOR", "1");
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(HINT);
+    session.wait_for_frame(QUIT_HINT);
     session.set_columns(100);
-    session.wait_for_question_again(HINT, 2);
+    session.wait_for_frame(QUIT_HINT);
     session.send("q");
     let ended = session.finish();
 
@@ -285,9 +283,9 @@ fn shrunk_home(fixture: &Fixture, vars: &[(&str, &str)]) -> pty::Session {
     let mut command = home_on(fixture, &pty);
     command.env("NO_COLOR", "1").envs(vars.iter().copied());
     let mut session = pty.spawn(command);
-    session.wait_for_question(HINT);
+    session.wait_for_frame(QUIT_HINT);
     session.set_size(70, 20);
-    session.wait_for_question(TOO_SMALL);
+    session.wait_for_frame(TOO_SMALL);
     session
 }
 
@@ -297,7 +295,7 @@ fn below_80x24_one_line_asks_for_a_bigger_window_and_growing_brings_the_home_scr
     let mut session = shrunk_home(&fixture, &[]);
 
     session.set_size(80, 24);
-    session.wait_for_question_again(HINT, 2);
+    session.wait_for_frame(QUIT_HINT);
     session.send("q");
     let ended = session.finish();
 
@@ -313,10 +311,10 @@ fn the_too_small_line_is_ascii_without_colour_at_the_top_left() {
         let mut command = home_on(&fixture, &pty);
         command.envs(vars.iter().copied());
         let mut session = pty.spawn(command);
-        session.wait_for_question(HINT);
+        session.wait_for_frame(QUIT_HINT);
         let before = session.written();
         session.set_size(70, 20);
-        session.wait_for_question(TOO_SMALL);
+        session.wait_for_frame(TOO_SMALL);
         let drawn = session.output_since(before);
         session.send("q");
         let ended = session.finish();
@@ -367,7 +365,7 @@ fn sigterm_and_sighup_restore_the_terminal_and_end_balai_by_the_signal_printing_
         let mut command = home_on(&fixture, &pty);
         command.env("NO_COLOR", "1");
         let session = pty.spawn(command);
-        session.wait_for_question(HINT);
+        session.wait_for_frame(QUIT_HINT);
         let drawn = session.written();
         session.signal(signal);
         let ended = session.finish();
@@ -407,11 +405,12 @@ const FOLDERS_QUESTION: &str = "? Which folders should balai look in for reposit
 fn leave_setup(pty: Pty, mut command: Command, keys: &[&str]) -> Ended {
     command.env_remove("SSH_AUTH_SOCK");
     let mut session = pty.spawn(command);
-    if !keys.is_empty() {
-        session.wait_for_question(HINT);
-    }
-    for key in keys {
-        session.press(key);
+    if let Some((last, before)) = keys.split_last() {
+        session.wait_for_frame(QUIT_HINT);
+        for key in before {
+            session.press(key);
+        }
+        session.send(last);
     }
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(CTRL_C);

@@ -8,10 +8,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fixture::{Fixture, age_worktree, commit, git, idle_worktree_at, init_repo, run, trash_entry};
-use pty::{Ended, Pty, Session};
+use pty::{Ended, Pty, QUIT_HINT, Session};
 use rustix::termios::LocalModes;
 
-const HINT: &str = "Q Quit";
 const LANDED_QUESTION: &str = "? Remove 1 landed worktree (";
 const REVIEW_QUESTION: &str = "? What should balai do with this worktree?";
 const CTRL_C: &str = "\x03";
@@ -81,7 +80,7 @@ fn line_starting(ended: &Ended, start: &str) -> String {
 /// Starts `balai clean` and waits for the plan view's first question.
 fn open(pty: Pty, command: Command) -> Session {
     let session = pty.spawn(command);
-    session.wait_for_question(HINT);
+    session.wait_for_frame(QUIT_HINT);
     session
 }
 
@@ -295,7 +294,7 @@ fn keys_typed_before_the_landed_question_do_not_answer_it() {
     let mut session = pty.spawn(command);
 
     session.send("y\r");
-    session.wait_for_question(HINT);
+    session.wait_for_frame(QUIT_HINT);
     let asked = frame(&session);
     session.send("\r");
     let ended = session.finish();
@@ -450,13 +449,16 @@ fn f_then_enter_opens_the_folder_and_asks_again() {
     let mut session = open(pty, command);
 
     session.press("f");
-    session.send("\r");
-    session.wait_for_question("Opened ~/worktrees/work");
+    session.press("\r");
     let asked_again = frame(&session);
     session.send(ESCAPE);
     let ended = session.finish();
 
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
+    assert!(
+        asked_again.contains("Opened ~/worktrees/work"),
+        "{asked_again}"
+    );
     assert!(asked_again.contains(REVIEW_QUESTION), "{asked_again}");
     let folder = fs::read_to_string(&opened).expect("open ran");
     assert_eq!(folder.trim_end(), worktrees.review().display().to_string());

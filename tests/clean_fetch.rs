@@ -65,7 +65,7 @@ fn start(fixture: &Fixture, deadline: Option<&str>) -> Session {
 
 /// Stops balai at its first question, and returns the review card it showed with the output.
 fn quit(mut session: Session) -> (Vec<String>, String) {
-    session.wait_for_question(QUESTION);
+    session.wait_for_frame(pty::QUIT_HINT);
     let card = session.screen().lines();
     session.send(CTRL_C);
     (card, session.finish().output)

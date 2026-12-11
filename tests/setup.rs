@@ -94,7 +94,7 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
-    session.press(SPACE);
+    session.press_until(SPACE, FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
@@ -147,7 +147,7 @@ fn turning_the_schedule_on_writes_and_loads_a_launch_agent_that_runs_an_unattend
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("w");
+    session.press_until("w", SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
@@ -231,14 +231,14 @@ fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_c
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("w");
+    session.press_until("w", SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
-    session.press(DOWN);
-    session.press(SPACE);
+    session.press_until(DOWN, TARGETS_QUESTION);
+    session.press_until(SPACE, TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);
-    session.press("y");
+    session.press_until("y", FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -275,10 +275,10 @@ fn leave_at_the_fetch_question(fixture: &Fixture, keys: &str) -> Ended {
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("w");
+    session.press_until("w", SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
-    session.press(SPACE);
+    session.press_until(SPACE, TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);
     session.send(keys);
@@ -362,13 +362,13 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
-    session.press(DOWN);
+    session.press_until(DOWN, FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FOLDER_FIELD);
     session.send("projects\r");
-    session.wait_for_question_again(FOLDER_FIELD, 2);
+    session.wait_for_question(FOLDER_FIELD);
     session.send("~/elsewhere\r");
-    session.wait_for_question_again(FOLDERS_QUESTION, 2);
+    session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
@@ -479,7 +479,7 @@ fn fetch_step_with(ssh_auth_sock: &str) -> String {
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("w");
+    session.press_until("w", SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
@@ -640,7 +640,7 @@ fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_u
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("o");
+    session.press_until("o", SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -679,13 +679,13 @@ fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_c
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("t");
+    session.press_until("t", SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TIME_FIELD);
     session.send("25:00\r");
-    session.wait_for_question_again(TIME_FIELD, 2);
+    session.wait_for_question(TIME_FIELD);
     session.send("07:30\r");
-    session.wait_for_question_again(SCHEDULE_QUESTION, 2);
+    session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
@@ -750,7 +750,7 @@ fn a_launch_agent_launchd_refuses_fails_setup_with_launchctls_error() {
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("w");
+    session.press_until("w", SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
@@ -790,7 +790,7 @@ fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("e");
+    session.press_until("e", SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
@@ -829,7 +829,7 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
     fixture.write_config(edited);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press("w");
+    session.press_until("w", SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);

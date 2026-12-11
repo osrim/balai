@@ -6,11 +6,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use fixture::{Fixture, age_worktree, commit, git, run, trash_entry};
-use pty::{Ended, Pty, Session, assert_snapshot};
+use pty::{Ended, Pty, QUIT_HINT, Session, assert_snapshot};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-const HINT: &str = "Q Quit";
 const FIFTEEN_DAYS: Duration = Duration::from_secs(15 * 24 * 60 * 60);
 const UTF8: (&str, &str) = ("LANG", "en_US.UTF-8");
 const ASCII: (&str, &str) = ("LANG", "C");
@@ -69,7 +68,7 @@ impl Plan {
         let pty = Pty::open();
         let command = self.clean_on(&pty, env);
         let session = pty.spawn(command);
-        session.wait_for_question(HINT);
+        session.wait_for_frame(QUIT_HINT);
         session
     }
 }
@@ -177,6 +176,7 @@ fn answering_folds_each_section_and_shows_each_review_on_its_card() {
     session.press("d");
     session.press(ENTER);
     assert_snapshot("plan-view-03-delete-it.txt", &frame(&session));
+    plan.fixture.trace_git("log", "0.4");
     session.press(BACKSPACE);
     let back = frame(&session);
     assert!(back.contains("> d  Delete the worktree..."), "{back}");
@@ -279,10 +279,10 @@ fn a_resize_repaints_the_view_and_does_not_stop_the_run() {
     let before = frame(&session);
 
     session.set_size(80, 30);
-    session.wait_for_question_again(HINT, 3);
+    session.wait_for_frame(QUIT_HINT);
     let taller = frame(&session);
     session.set_size(80, 24);
-    session.wait_for_question_again(HINT, 4);
+    session.wait_for_frame(QUIT_HINT);
 
     assert_eq!(frame(&session), before);
     assert!(taller.lines().count() == 30, "{taller}");
@@ -300,13 +300,13 @@ fn below_80x24_the_too_small_line_shows_and_growing_brings_the_view_back_where_i
     let before = frame(&session);
 
     session.set_size(70, 20);
-    session.wait_for_question(TOO_SMALL);
+    session.wait_for_frame(TOO_SMALL);
     assert_eq!(session.screen().lines(), [TOO_SMALL]);
     for key in [ENTER, ESCAPE, "d", BACKSPACE, DOWN, RIGHT, LEFT] {
         session.press(key);
     }
     session.set_size(80, 24);
-    session.wait_for_question_again(HINT, 3);
+    session.wait_for_frame(QUIT_HINT);
 
     assert_eq!(frame(&session), before);
     let ended = ending_with(session, "q");
@@ -325,7 +325,7 @@ fn on_the_too_small_line_q_and_ctrl_c_keep_their_plan_view_meaning() {
         session.press("y");
         session.press(ENTER);
         session.set_size(70, 20);
-        session.wait_for_question(TOO_SMALL);
+        session.wait_for_frame(TOO_SMALL);
 
         let ended = ending_with(session, quit);
 
@@ -348,7 +348,7 @@ fn sigterm_and_sighup_leave_the_alternate_screen_and_restore_the_terminal() {
         let saved = pty.modes();
         let command = plan.clean_on(&pty, &[]);
         let session = pty.spawn(command);
-        session.wait_for_question(HINT);
+        session.wait_for_frame(QUIT_HINT);
         session.signal(signal);
         let ended = session.finish();
 
@@ -482,7 +482,7 @@ fn drawn_after_answers(env: &[(&str, &str)]) -> String {
     session.press("n");
     session.press(ENTER);
     let before = session.written();
-    session.press(ESCAPE);
+    session.press_until(ESCAPE, "Q Quit\x1b[0m");
     let drawn = session.output_since(before);
     ending_with(session, "q");
     drawn
@@ -675,7 +675,7 @@ fn keys_typed_before_the_view_opens_answer_nothing() {
     let mut session = pty.spawn(command);
 
     session.send("y\r");
-    session.wait_for_question(HINT);
+    session.wait_for_frame(QUIT_HINT);
     let asked = frame(&session);
     let ended = ending_with(session, "q");
 
@@ -745,7 +745,7 @@ fn a_command_question_with_a_word_wider_than_the_view_keeps_the_header_in_sight(
     let lines = screen.lines();
 
     assert!(lines[0].starts_with("Clean"), "{lines:#?}");
-    assert!(lines[lines.len() - 1].contains(HINT), "{lines:#?}");
+    assert!(lines[lines.len() - 1].contains(QUIT_HINT), "{lines:#?}");
     ending_with(session, "q");
 }
 
@@ -796,7 +796,7 @@ fn a_command_question_taller_than_the_terminal_scrolls_and_keeps_its_choices_in_
         let lines = session.screen().lines();
         assert_eq!(lines.len(), 24, "{lines:#?}");
         assert!(lines[0].starts_with("Clean"), "{lines:#?}");
-        assert!(lines[23].contains(HINT), "{lines:#?}");
+        assert!(lines[23].contains(QUIT_HINT), "{lines:#?}");
         assert!(lines.iter().any(|line| line.contains("Yes")), "{lines:#?}");
         seen.push_str(&lines.join("\n"));
     }
