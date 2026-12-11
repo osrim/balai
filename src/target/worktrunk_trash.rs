@@ -11,7 +11,7 @@ use super::entries::{self, Batch, Noun, Removal};
 use super::{Detail, Target, View};
 use crate::display;
 use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
 use crate::screen::Render;
@@ -136,6 +136,8 @@ impl Target for WorktrunkTrash<'_> {
         for (entry, size) in self.entries.iter_mut().zip(sizes) {
             entry.size = size;
         }
+        let measured = self.noun.count(self.entries.len());
+        progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -340,7 +342,7 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const CONFIG: &str = "/config.toml";
 
@@ -428,11 +430,19 @@ mod tests {
         entry(&repo, "old-1733000000", 10_000, OLD);
         entry(&repo, "new-1733090000", 10_000, NEW);
         let mut trash = home.trash(&repo);
+        let recorder = Recorder::default();
 
-        trash.plan(&Silent);
+        trash.plan(&recorder);
 
         assert_eq!(names(&trash), ["old-1733000000"]);
         assert!(trash.entries[0].size.bytes >= 10_000, "{:?}", trash.entries);
+        assert_eq!(
+            recorder.events().last(),
+            Some(&format!(
+                r#"Done("Measured 1 worktree in Worktrunk's trash · {}")"#,
+                trash.total()
+            ))
+        );
         assert_eq!(
             trash.dry_run_work(),
             ["remove 1 worktree in Worktrunk's trash"]

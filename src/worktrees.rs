@@ -15,11 +15,12 @@ use crate::display;
 use crate::git;
 use crate::identity::{self, Identity};
 use crate::landed::{
-    self, Commits, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
+    self, Commits, Comparison, DefaultBranch, PullRequestSkip, PullRequests, RepositoryCheck,
+    Resolution, Verdict,
 };
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, SkippedCheck, StaleRecord, Step};
 use crate::pool;
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 use crate::safety;
 use crate::scope::{self, NoMatch};
 use crate::size::{self, Size};
@@ -146,16 +147,19 @@ fn plan_listings(
     plan.gh_answer = landed_rule.gh_answer();
 }
 
-/// Starts a counted phase on the live line, unless it has nothing to count.
+/// Starts a counted phase on the live line, unless it has nothing to count, and returns the
+/// count.
 fn start_phase(
     progress: &dyn Progress,
     activity: &'static str,
     items: impl Iterator<Item = String>,
-) {
+) -> usize {
     let items: Vec<String> = items.collect();
-    if !items.is_empty() {
+    let count = items.len();
+    if count > 0 {
         progress.phase(Phase::Counted { activity, items });
     }
+    count
 }
 
 /// How the live line names a worktree: its repository and branch.
@@ -172,7 +176,7 @@ fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
         .chain(plan.reviews.iter().map(|review| &review.candidate))
         .map(|candidate| &candidate.identity)
         .collect();
-    start_phase(
+    let measured = start_phase(
         progress,
         progress::MEASURING,
         identities.iter().map(|identity| progress_item(identity)),
@@ -182,6 +186,10 @@ fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
         .map(|identity| identity.path.as_path())
         .collect();
     let sizes = size::measure_each(&paths, |item| progress.finished(item));
+    if measured > 0 {
+        let total: Size = sizes.iter().copied().sum();
+        progress.end(End::Done(format!("Measured sizes · {total}")));
+    }
     let candidates = plan
         .to_remove
         .iter_mut()
@@ -295,7 +303,7 @@ fn check_idle(
             Linked::Unchecked { identity, .. } => Some(progress_item(identity)),
             Linked::Settled(_) => None,
         });
-    start_phase(progress, progress::CHECKING, names);
+    let checked = start_phase(progress, progress::CHECKING, names);
     let mut repositories = Vec::new();
     let mut items = Vec::new();
     let mut unchecked = 0;
@@ -326,6 +334,10 @@ fn check_idle(
         }
     })
     .into_iter();
+    if checked > 0 {
+        let worktrees = display::count(checked, "worktree");
+        progress.end(End::Done(format!("Checked {worktrees}")));
+    }
     repositories
         .into_iter()
         .map(|(path, found, linked)| Repository::new(path, found, settled.by_ref().take(linked)))
@@ -379,6 +391,8 @@ impl Repository {
 struct Compared {
     repositories: Vec<(Repository, Option<Comparison>)>,
     commits: Vec<Result<Commits>>,
+    /// The repositories whose pull requests are looked up.
+    lookups: usize,
 }
 
 /// Checks the commits of every idle worktree, then starts the lookup phase.
@@ -410,10 +424,11 @@ fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Co
             .is_some_and(Comparison::has_github_origin);
         looks_up.then(|| display::folder_name(&repository.path))
     });
-    start_phase(progress, progress::LOOKING_UP, looked_up);
+    let lookups = start_phase(progress, progress::LOOKING_UP, looked_up);
     Compared {
         repositories: compared,
         commits,
+        lookups,
     }
 }
 
@@ -425,7 +440,7 @@ fn check_landing(
 ) -> Vec<(Repository, Option<RepositoryCheck>)> {
     let mut commits = compared.commits.into_iter();
     let mut lookups = 0;
-    compared
+    let checked = compared
         .repositories
         .into_iter()
         .map(|(repository, comparison)| {
@@ -446,7 +461,20 @@ fn check_landing(
             });
             (repository, check)
         })
-        .collect()
+        .collect();
+    if compared.lookups > 0 {
+        progress.end(match landed_rule.gh_answer() {
+            Some(Err(unavailable)) => End::Skipped(format!(
+                "Pull requests on GitHub · skipped, {}",
+                PullRequestSkip::Gh(unavailable).reason()
+            )),
+            _ => End::Done(format!(
+                "Checked pull requests on GitHub for {}",
+                display::plural(compared.lookups, "repository", "repositories")
+            )),
+        });
+    }
+    checked
 }
 
 /// Judges every idle worktree from its verdict and the local checks that follow it, then adds
@@ -1207,6 +1235,7 @@ mod tests {
             "{plan:?}"
         );
         let mut events = recorder.events();
+        let measured = events.pop().unwrap_or_default();
         let sizes = events.split_off(events.len() - 2);
         let checks: Vec<String> = events.drain(1..5).collect();
         assert_eq!(
@@ -1217,16 +1246,44 @@ mod tests {
             events,
             [
                 r#"Checking worktrees ["app landed", "app work"]"#,
+                r#"Done("Checked 2 worktrees")"#,
                 r#"Fetching latest changes ["app"]"#,
                 "started 0",
                 "finished 0",
+                r#"Done("Fetched 1 repository")"#,
                 r#"Checking pull requests on GitHub ["app"]"#,
                 "started 0",
                 "finished 0",
+                r#"Done("Checked pull requests on GitHub for 1 repository")"#,
                 r#"Measuring sizes ["app landed", "app work"]"#,
             ]
         );
         assert_eq!(sorted(sizes), ["finished 0", "finished 1"]);
+        let total = plan.to_remove[0].size + plan.reviews[0].candidate.size;
+        assert_eq!(measured, format!(r#"Done("Measured sizes · {total}")"#));
+    }
+
+    #[test]
+    fn lookups_without_gh_end_as_a_skipped_row_with_the_reason() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let recorder = Recorder::default();
+
+        fixture.plan_as(
+            DEADLINE,
+            &mut GitHub::unavailable(gh::Unavailable::NotFound),
+            &recorder,
+        );
+
+        let events = recorder.events();
+        assert!(
+            events.contains(
+                &r#"Skipped("Pull requests on GitHub · skipped, gh isn't installed")"#.to_owned()
+            ),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -1296,6 +1353,8 @@ mod tests {
                 self.record("fetch ended");
             }
         }
+
+        fn end(&self, _: progress::End) {}
     }
 
     impl PullRequests for &Timeline {

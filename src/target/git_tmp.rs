@@ -11,7 +11,7 @@ use super::paths::unchanged_since;
 use super::{Detail, Target, View};
 use crate::display::{self, plural};
 use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
 use crate::safety;
@@ -163,6 +163,8 @@ impl Target for GitTmp<'_> {
         for (file, size) in self.files.iter_mut().zip(sizes) {
             file.size = size;
         }
+        let measured = self.noun.count(self.files.len());
+        progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -369,7 +371,7 @@ mod tests {
     use crate::progress::Silent;
     use crate::prompt::Interrupted;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
@@ -468,9 +470,17 @@ mod tests {
         file(&repo, "objects/3f/tmp_obj_d4", 10, OLD);
         file(&repo, "objects/pack/tmp_pack_fresh", 10, NEW);
         let mut tmp = home.tmp(&[&repo]);
+        let recorder = Recorder::default();
 
-        tmp.plan(&Silent);
+        tmp.plan(&recorder);
 
+        assert_eq!(
+            recorder.events().last(),
+            Some(&format!(
+                r#"Done("Measured 4 leftover git fetch files · {}")"#,
+                tmp.total()
+            ))
+        );
         assert_eq!(
             planned(&tmp),
             [

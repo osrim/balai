@@ -11,7 +11,7 @@ use super::entries;
 use super::{Detail, Target, View};
 use crate::display::{self, join_and, plural};
 use crate::plan::{self, FailedSection, Failure, Step};
-use crate::progress::{Phase, Progress};
+use crate::progress::{End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::{Held, LeftBehind};
 use crate::screen::Render;
@@ -508,6 +508,18 @@ impl Target for Containers<'_> {
             }
             progress.finished(index);
         }
+        progress.end(if !self.plan_failures.is_empty() {
+            End::Failed("Containers · check failed".to_owned())
+        } else if self.planned.is_empty() {
+            End::Skipped("Containers · skipped, Docker and Podman aren't running".to_owned())
+        } else {
+            let names: Vec<String> = self
+                .planned
+                .iter()
+                .map(|planned| planned.runtime.name().to_owned())
+                .collect();
+            End::Done(format!("Checked {} containers", join_and(&names)))
+        });
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -747,7 +759,7 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
@@ -1077,6 +1089,40 @@ mod tests {
         assert_eq!(containers.planned_size(), None);
         assert!(containers.dry_run_work().is_empty());
         assert_eq!(render(&*containers.outcome(VIEW)), "");
+    }
+
+    #[test]
+    fn planning_leaves_one_row_for_the_runtimes_it_checked() {
+        let stopped = "  *) echo 'Cannot connect to the Docker daemon' >&2; exit 1 ;;";
+        let failing = "  info*) echo colima ;;\n  \
+                       'container ls'*) echo 'permission denied' >&2; exit 1 ;;";
+        let cases = [
+            (
+                docker_lists("colima"),
+                r#"Done("Checked Docker containers")"#,
+            ),
+            (
+                stopped.to_owned(),
+                r#"Skipped("Containers · skipped, Docker and Podman aren't running")"#,
+            ),
+            (failing.to_owned(), r#"Failed("Containers · check failed")"#),
+        ];
+        for (cases, row) in cases {
+            let fakes = Fakes::new();
+            let runtime = fakes.runtime(Kind::Docker, &cases);
+            let recorder = Recorder::default();
+            let mut containers = Containers::with_cutoff(
+                vec![runtime],
+                Path::new("/Users/someone"),
+                DEADLINES,
+                CUTOFF,
+            );
+
+            containers.plan(&recorder);
+
+            let events = recorder.events();
+            assert_eq!(events.last().map(String::as_str), Some(row), "{events:?}");
+        }
     }
 
     #[test]

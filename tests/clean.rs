@@ -105,11 +105,13 @@ fn answer(mut session: Session, answers: &[(&str, &str)]) -> Ended {
 }
 
 /// The non-blank lines left on the terminal after the view closed.
+/// The scrollback after the planning rows, which `tests/progress.rs` covers.
 fn scrollback(ended: &Ended) -> Vec<String> {
     ended
         .screen
         .lines()
         .into_iter()
+        .skip_while(|line| line.starts_with(['✓', '◎', '✗']))
         .filter(|line| !line.is_empty())
         .collect()
 }
@@ -482,6 +484,12 @@ fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
     let ended = answer(open(pty, command), &[("Worktree 1 of 2", DOWN)]);
 
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
+    assert_eq!(
+        ended.screen.lines().first().map(String::as_str),
+        Some("✓ Found 1 repository in 1 scan folder"),
+        "{:?}",
+        ended.output
+    );
     assert!(
         !ended.output.contains("Worktree 2 of 2"),
         "{:?}",

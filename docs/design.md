@@ -587,28 +587,31 @@ home screen, the plan view and the setup screen. See
 
 - Planning, removal and a dry run show their progress as rows on the normal
   screen, as Mole does. The rows are append-only and stay in the scrollback.
-  The current row has a spinner and names its work. When the work ends, the
-  row gets `✓` and a short result, `◎` and the reason for a skipped check, or
-  `✗` in the warning colour for a failure, whose output goes in the summary.
-  There are no pending rows and no section headers.
+  The current row is the live line: a spinner and its work, as
+  [Copy](#copy) describes. When the work ends, the row gets `✓` in green and
+  a short result, `◎` and the reason for a skipped check, or `✗` in the
+  warning colour for a failure, whose output goes in the summary. A finished
+  row that took 2 seconds or more ends with its seconds, such as `· 12s`.
+  Without UTF-8 the marks read `+`, `-` and `x`, and without colour they are
+  plain. There are no pending rows and no section headers.
 - Planning shows one row per phase, then one per target that does its own
   work, such as a command target's dry run or the containers. Removal shows
   one row per target.
 
   ```
   ✓ Found 38 repositories in 3 scan folders
-  ✓ Fetched 38 repositories · 12s
   ✓ Checked 180 worktrees
-  ✓ Checked 21 pull requests on GitHub
+  ✓ Fetched 38 repositories · 12s
+  ✓ Checked pull requests on GitHub for 21 repositories
   ✓ Measured sizes · 4.2 GB
-  ✓ brew autoremove · 1 package
+  ✓ brew autoremove · found work
+  ✗ mise prune --yes · dry run failed
   ◎ Containers · skipped, Docker and Podman aren't running
-  ⠋ Checking Codex temporary checkouts...
   ```
 
 - The plan keeps its Couldn't check section, so the plan view still lists
   skipped checks.
-- The current row reads the terminal width on each draw.
+- Each row is cut to fit the terminal width it reads when it draws.
 
 #### Home screen
 
@@ -928,7 +931,8 @@ are documentation and follow the docs' style.
 - **Lists in a line:** joined with `, ` and ` and `, with no serial comma. A
   list too long for the line ends with `and N more`.
 - **Numbers:** digits, with the singular for 1: `1 repo`, `2 repos`.
-  Durations read `24 s`, and sizes `44.9 MB`.
+  Durations read `24 s`, and sizes `44.9 MB`. A finished progress row is the
+  exception: it reads `· 12s`.
 - **Short forms:** `PR` and `repo` appear only in tags and columns. Headings,
   questions and sentences spell out `pull request` and `repository`.
 - **Paths:** start with `~/` for the home folder, never in quotes.
