@@ -1,0 +1,215 @@
+use std::collections::VecDeque;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use toml_edit::DocumentMut;
+
+use crate::config::{self, Config, ScanFolder};
+use crate::discovery::{self, Change, Sources, Suggested};
+use crate::question::{Lettered, List};
+use crate::term::Decision;
+use crate::{Terminal, display, run_log, setup, style};
+
+const DATE_FILE: &str = "Library/Application Support/balai/weekly-check.toml";
+const EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const KEYS: &str = "up/down or a letter to move, enter to choose, esc for no, ctrl-c to stop";
+
+#[derive(Deserialize)]
+struct DateFile {
+    last_check: toml::value::Datetime,
+}
+
+/// Whether the last check's date is 7 or more days before `now`, or unknown.
+pub fn is_due(home: &Path, now: SystemTime) -> bool {
+    let last_check = fs::read_to_string(home.join(DATE_FILE))
+        .ok()
+        .and_then(|text| toml::from_str::<DateFile>(&text).ok())
+        .and_then(|file| file.last_check.date);
+    last_check.is_none_or(|date| date.to_string() <= run_log::utc_date(now - EVERY))
+}
+
+/// Writes today's date as the last check's.
+// shortcut: the date is UTC, so near midnight it can be a day off the local date.
+pub fn write_date(home: &Path) -> Result<()> {
+    let path = home.join(DATE_FILE);
+    let shown = display::folder(&path, home);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
+    }
+    let date = run_log::utc_date(SystemTime::now());
+    fs::write(&path, format!("last_check = {date}\n"))
+        .with_context(|| format!("can't write {shown}"))
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Yes,
+    No,
+}
+
+const ANSWERS: [Answer; 2] = [Answer::Yes, Answer::No];
+
+impl Lettered for Answer {
+    fn letter(&self) -> char {
+        match self {
+            Self::Yes => 'y',
+            Self::No => 'n',
+        }
+    }
+}
+
+impl fmt::Display for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Yes => "Yes",
+            Self::No => "No",
+        })
+    }
+}
+
+/// Lists the suggested scan folders and asks about each, adding each Yes to the config and to
+/// `config`'s scan folders. Writes the date once every question is answered.
+pub fn run(
+    terminal: &mut Terminal,
+    config: &mut Config,
+    config_path: &Path,
+    home: &Path,
+) -> Result<()> {
+    terminal
+        .screen
+        .start_progress(terminal.env, discovery::reading_tools());
+    let sources = discovery::read(
+        home,
+        &discovery::Environment::from_process(),
+        terminal.screen.progress(),
+    );
+    let suggested = sources.suggested(&config.scan_folders, &config.never_suggest);
+    terminal.screen.err()?;
+    if !suggested.is_empty() {
+        let decision = terminal.screen.decisions().1;
+        let table = table(&suggested, sources.home_scan_stopped_early, decision);
+        terminal.screen.show(&table)?;
+        let mut saved = 0;
+        let asked = ask_each(
+            terminal,
+            &sources,
+            suggested,
+            &mut saved,
+            config,
+            config_path,
+            home,
+        );
+        if saved > 0 {
+            let shown = display::folder(config_path, home);
+            let answers = display::count(saved, "answer");
+            terminal
+                .screen
+                .show(&format!("\nSaved {answers} to {shown}\n"))?;
+        }
+        asked?;
+    }
+    write_date(home)
+}
+
+/// Asks about each of `suggested` that `sources` still suggests after each Yes, counting the
+/// answers saved.
+fn ask_each(
+    terminal: &mut Terminal,
+    sources: &Sources,
+    suggested: Vec<Suggested>,
+    saved: &mut usize,
+    config: &mut Config,
+    config_path: &Path,
+    home: &Path,
+) -> Result<()> {
+    let mut pending = VecDeque::from(suggested);
+    while let Some(next) = pending.pop_front() {
+        let written = display::escaped(&next.written);
+        let question = match next.change {
+            Change::Add(_) => format!("Add {written}?"),
+            Change::Raise { to, .. } => format!("Set depth {to} for {written}?"),
+        };
+        let context = format!("{} · misses {}", next.sources(), next.missed_names());
+        let list = List::starting_on(&ANSWERS, 1, KEYS).with_context(context);
+        if let Answer::No = terminal.ask(&question, list)? {
+            continue;
+        }
+        save(config_path, &config.scan_folders, &next)?;
+        *saved += 1;
+        add(config, &next, home);
+        let still = sources.suggested(&config.scan_folders, &config.never_suggest);
+        pending = still
+            .into_iter()
+            .filter(|suggested| pending.iter().any(|left| left.path == suggested.path))
+            .collect();
+    }
+    Ok(())
+}
+
+/// Writes the Yes to `suggested` into the config file, keeping its comments and order.
+// shortcut: an edit to the file between the run's read and this write that adds or removes a
+// scan folder can put the new depth on the wrong entry.
+fn save(config_path: &Path, scan_folders: &[ScanFolder], suggested: &Suggested) -> Result<()> {
+    let shown = config_path.display();
+    let text = match fs::read_to_string(config_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text.with_context(|| format!("can't read {shown}"))?,
+    };
+    let mut document: DocumentMut = text.parse().context("can't edit the config")?;
+    setup::accept(&mut document, scan_folders, suggested);
+    fs::write(config_path, document.to_string()).with_context(|| format!("can't write {shown}"))
+}
+
+/// Adds the Yes to `suggested` to this run's scan folders.
+fn add(config: &mut Config, suggested: &Suggested, home: &Path) {
+    match suggested.change {
+        Change::Add(depth) => {
+            let path = config::scan_folder(Path::new(&suggested.written), home)
+                .unwrap_or_else(|| suggested.path.clone());
+            config.scan_folders.push(ScanFolder { path, depth });
+        }
+        Change::Raise { to, .. } => {
+            for scan_folder in &mut config.scan_folders {
+                if fs::canonicalize(&scan_folder.path).is_ok_and(|path| path == suggested.path) {
+                    scan_folder.depth = to;
+                }
+            }
+        }
+    }
+}
+
+/// The heading and one row per suggested scan folder, then an empty line.
+fn table(suggested: &[Suggested], home_scan_stopped_early: bool, decision: Decision) -> String {
+    let heading = style::HEADING;
+    let folders = display::count(suggested.len(), "new folder");
+    let stopped = if home_scan_stopped_early {
+        format!(
+            " · home scan stopped at {} s",
+            discovery::HOME_SCAN_TIME.as_secs()
+        )
+    } else {
+        String::new()
+    };
+    let cells: Vec<[String; 4]> = suggested
+        .iter()
+        .map(|suggested| {
+            [
+                display::escaped(&suggested.written),
+                suggested.change.label(decision),
+                suggested.sources(),
+                display::count(suggested.missed.len(), "repo"),
+            ]
+        })
+        .collect();
+    let rows: String = display::columns(&cells)
+        .into_iter()
+        .map(|row| format!("  {row}\n"))
+        .collect();
+    let heading = decision.style(heading);
+    format!("{heading}Weekly check  {folders}{heading:#}{stopped}\n{rows}\n")
+}

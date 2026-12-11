@@ -690,7 +690,7 @@ fn looks_like_repository(dir: &Path) -> bool {
 
 /// Where git puts the main worktree: the common directory's parent when it is a `.git` folder,
 /// otherwise the common directory itself, as in a bare repository.
-fn main_worktree(common_dir: &Path) -> PathBuf {
+pub fn main_worktree(common_dir: &Path) -> PathBuf {
     match common_dir.parent() {
         Some(parent) if common_dir.file_name() == Some(OsStr::new(".git")) => parent.to_owned(),
         _ => common_dir.to_owned(),

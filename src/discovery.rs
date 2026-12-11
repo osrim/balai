@@ -8,7 +8,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::config::ScanFolder;
-use crate::{detached, display, home_scan, worktrees};
+use crate::progress::{Phase, Progress};
+use crate::term::Decision;
+use crate::{detached, display, home_scan, style, worktrees};
+
+/// The sources of a folder only the scan of the home folder names.
+pub const HOME_SCAN: &str = "found in home folder";
 
 /// A developer tool that keeps repositories or worktrees in a folder of its own.
 struct KnownTool {
@@ -243,7 +248,38 @@ pub enum Change {
     Raise { from: NonZeroU32, to: NonZeroU32 },
 }
 
+impl Suggested {
+    /// The known tools that name the folder, or `found in home folder`.
+    pub fn sources(&self) -> String {
+        if self.tools.is_empty() {
+            HOME_SCAN.to_owned()
+        } else {
+            self.tools.join(", ")
+        }
+    }
+
+    /// The missed repositories by their main checkout's folder name: `infra and payments`.
+    pub fn missed_names(&self) -> String {
+        let names: Vec<String> = self
+            .missed
+            .iter()
+            .map(|common_dir| display::folder_name(&worktrees::main_worktree(common_dir)))
+            .collect();
+        display::two_and_more(&names)
+    }
+}
+
 impl Change {
+    /// `new`, or `1 → 2 levels deep`.
+    pub fn label(self, decision: Decision) -> String {
+        match self {
+            Self::Add(_) => "new".to_owned(),
+            Self::Raise { from, to } => {
+                format!("{from} {} {to} levels deep", decision.glyph(style::ARROW))
+            }
+        }
+    }
+
     /// The depth the scan folder gets.
     pub fn depth(self) -> NonZeroU32 {
         match self {
@@ -252,8 +288,19 @@ impl Change {
     }
 }
 
-/// Reads the known tools' folders, then scans the home folder for [`HOME_SCAN_TIME`].
-pub fn read(home: &Path, environment: &Environment) -> Sources {
+/// The live line's phase while [`read`] reads the known tools' configs.
+pub fn reading_tools() -> Phase {
+    Phase::ToolConfigs {
+        tools: KNOWN_TOOLS
+            .iter()
+            .map(|tool| tool.name.to_owned())
+            .collect(),
+    }
+}
+
+/// Reads the known tools' folders, then scans the home folder for [`HOME_SCAN_TIME`], telling
+/// `progress` the tool or folder it's at.
+pub fn read(home: &Path, environment: &Environment, progress: &dyn Progress) -> Sources {
     let mut reader = Reader {
         home,
         environment,
@@ -265,7 +312,9 @@ pub fn read(home: &Path, environment: &Environment) -> Sources {
             deadline: Instant::now(),
         },
     };
-    for tool in &KNOWN_TOOLS {
+    progress.phase(reading_tools());
+    for (at, tool) in KNOWN_TOOLS.iter().enumerate() {
+        progress.started(at);
         match tool.finds {
             Finds::Defaults { folders, depth } => {
                 for folder in folders {
@@ -303,10 +352,15 @@ pub fn read(home: &Path, environment: &Environment) -> Sources {
                 reader.read_clone_directory(tool.name, &home.join(settings));
             }
         }
+        progress.finished(at);
     }
     let mut sources = reader.sources;
     sources.deadline = Instant::now() + HOME_SCAN_TIME;
-    let scan = home_scan::scan(home, sources.deadline);
+    let scan = home_scan::scan(home, sources.deadline, &mut |folder| {
+        progress.phase(Phase::HomeScan {
+            folder: display::folder(folder, home),
+        });
+    });
     for found in scan.found {
         let path = fs::canonicalize(&found.folder).unwrap_or(found.folder);
         let written = display::tilde(&path, &reader.resolved_home);
@@ -1129,6 +1183,7 @@ fn common_dir(folder: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress::Silent;
 
     struct Home(tempfile::TempDir);
 
@@ -1161,12 +1216,12 @@ mod tests {
         }
 
         fn sources(&self) -> Sources {
-            read(&self.path(""), &self.environment())
+            read(&self.path(""), &self.environment(), &Silent)
         }
 
         /// The suggestions with no scan folders, and the failed reads' lines.
         fn read(&self, environment: &Environment) -> (Vec<Suggested>, Vec<Vec<String>>) {
-            let sources = read(&self.path(""), environment);
+            let sources = read(&self.path(""), environment, &Silent);
             let failed = sources.failed_reads.iter().map(FailedRead::lines).collect();
             (sources.suggested(&[], &[]), failed)
         }

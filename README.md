@@ -196,6 +196,19 @@ a step failed, or worktrees and other items wait for you. Clean clears it.
    `balai clean` needs a terminal, because it asks before it removes. Without
    one, only the dry run works.
 
+Once every 7 days, `balai clean` runs the weekly check before it plans. It
+reads the known tools' settings and scans your home folder, as setup does,
+then lists the folders balai misses and asks about each: `Add ~/wt?`, or
+`Set depth 2 for ~/worktrees?` for a scan folder too shallow for a tool's
+folder. No is highlighted, and Esc answers No. Yes writes the scan folder to
+the config at once, keeping its comments, and this run plans it. After a Yes,
+balai doesn't ask about a folder the new scan folder already covers. With
+nothing to suggest, the run asks nothing. Ctrl-C at a question stops the run
+with exit code 130 and keeps the answers already saved, and the next run
+checks again. balai keeps the date of the last check in
+`~/Library/Application Support/balai/weekly-check.toml`, and setup writes it
+too when it saves. A dry run, a `--repo` run and an automatic run never check.
+
 To look at some repositories only, name each one with `--repo`, by its folder
 name or its path:
 
@@ -318,10 +331,10 @@ unattended = true
   `~/worktrees/<repo>/<name>`: balai then looks up to that many levels down,
   and never inside a repository it found. The depth is 1 or more, and plain
   paths and tables mix in one list.
-- `never_suggest` (default `[]`): the folders `balai setup` never suggests,
-  such as `never_suggest = ["~/Desktop", "~/scratch/*"]`. Each entry is a
-  pattern with the rules of a path target's `paths`. As in a `.gitignore`, a
-  folder is left out when it matches an entry or sits inside a folder that
+- `never_suggest` (default `[]`): the folders `balai setup` and the weekly
+  check never suggest, such as `never_suggest = ["~/Desktop", "~/scratch/*"]`.
+  Each entry is a pattern with the rules of a path target's `paths`. As in a
+  `.gitignore`, a folder is left out when it matches an entry or sits inside a folder that
   matches one: `~/scratch/*` leaves out every folder below `~/scratch`, but
   not `~/scratch` itself. balai resolves symlinks before it compares.
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees whose

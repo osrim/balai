@@ -49,7 +49,19 @@ impl Fixture {
             "scan_folders = [{:?}]\n\n[targets.worktrees]\nidle_days = 3\n",
             fixture.projects()
         ));
+        fixture.write_weekly_check(&format!("last_check = {}\n", today()));
         fixture
+    }
+
+    pub fn weekly_check(&self) -> PathBuf {
+        self.root
+            .join("home/Library/Application Support/balai/weekly-check.toml")
+    }
+
+    pub fn write_weekly_check(&self, text: &str) {
+        let path = self.weekly_check();
+        fs::create_dir_all(path.parent().expect("a folder")).expect("balai's folder");
+        fs::write(path, text).expect("weekly-check.toml");
     }
 
     pub fn write_config(&self, text: &str) {
@@ -350,6 +362,23 @@ pub fn idle_worktree_at(repo: &Path, path: &Path, name: &str) -> PathBuf {
     run(git(repo, &["worktree", "add", "-q", "-b", name]).arg(path));
     age_worktree(path);
     path.to_owned()
+}
+
+/// Today's date in UTC, as `weekly-check.toml` writes it.
+pub fn today() -> String {
+    days_ago(0)
+}
+
+/// The UTC date `days` days before today.
+pub fn days_ago(days: u32) -> String {
+    let output = Command::new("date")
+        .args(["-u", "-v", &format!("-{days}d"), "+%F"])
+        .output()
+        .expect("date runs");
+    String::from_utf8(output.stdout)
+        .expect("a date")
+        .trim()
+        .to_owned()
 }
 
 pub fn installed(program: &str) -> PathBuf {
