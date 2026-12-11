@@ -167,14 +167,19 @@ fn the_logo_is_green_the_selected_entry_cyan_and_the_hint_grey() {
 }
 
 const HOME_HINT: &str = "1-2  |  Q Quit";
-const WAIT_HINT: &str = "Enter Home  |  Q Quit";
+const WAIT_HINT: &str = "Enter Home  |  V Details  |  Q Quit";
 
 /// Opens the home screen without colour, types each of `keys` once balai waits for it, and
 /// waits for the line a Clean started from home ends on.
 fn clean_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
+    clean_from_home_with(fixture, &[], keys)
+}
+
+/// Like `clean_from_home`, with `vars` set on top.
+fn clean_from_home_with(fixture: &Fixture, vars: &[(&str, &str)], keys: &[&str]) -> pty::Session {
     let pty = Pty::open();
     let mut command = home_on(fixture, &pty);
-    command.env("NO_COLOR", "1");
+    command.env("NO_COLOR", "1").envs(vars.iter().copied());
     let mut session = pty.spawn(command);
     session.wait_for_frame(QUIT_HINT);
     let (last, before) = keys.split_last().expect("a key");
@@ -248,6 +253,66 @@ fn q_on_the_wait_exits_with_the_code_of_the_clean() {
 
     fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).expect("unlock logs");
     assert_eq!(ended.status.code(), Some(1), "{}", screen(&ended));
+}
+
+/// A fixture with a merged worktree, whose branch the full summary names.
+fn with_a_merged_worktree() -> Fixture {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    fixture.idle_worktree(&repo, "landed");
+    fixture
+}
+
+/// `screen` with the size the run freed, which depends on the fixture's path, as `<size>`.
+fn without_freed_size(screen: &str) -> String {
+    let size = screen
+        .lines()
+        .find_map(|line| line.strip_prefix("Freed ")?.strip_suffix(" in total."))
+        .unwrap_or_else(|| panic!("{screen}"));
+    screen.replace(size, "<size>")
+}
+
+#[test]
+fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
+    for (lang, before, after) in [
+        (
+            "en_US.UTF-8",
+            "summary-home-before-v.txt",
+            "summary-home-after-v.txt",
+        ),
+        (
+            "C",
+            "summary-home-before-v.ascii.txt",
+            "summary-home-after-v.ascii.txt",
+        ),
+    ] {
+        let fixture = with_a_merged_worktree();
+        let mut session = clean_from_home_with(&fixture, &[("LANG", lang)], &["1", "y", ENTER]);
+        assert_snapshot(
+            before,
+            &without_freed_size(&(session.screen().lines().join("\n") + "\n")),
+        );
+
+        session.press_until("v", WAIT_HINT);
+        session.send("v");
+        session.send("q");
+        let ended = session.finish();
+
+        assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+        assert_snapshot(after, &without_freed_size(&screen(&ended)));
+    }
+}
+
+#[test]
+fn enter_after_v_shows_home() {
+    let mut session = clean_from_home(&with_a_merged_worktree(), &["1", "y", ENTER]);
+
+    session.press_until("v", WAIT_HINT);
+    session.press_until(ENTER, HOME_HINT);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
 }
 
 #[test]

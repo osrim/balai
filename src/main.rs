@@ -43,6 +43,7 @@ mod test_support;
 
 use std::env;
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::mem;
 use std::path::Path;
@@ -63,7 +64,7 @@ use run_log::RunLog;
 use run_record::{LeftBehind, Record, SetupError};
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
-use screen::{Render, Screen};
+use screen::{Render, Screen, Styled};
 use size::Size;
 use target::command::{Cleanup, Deadlines};
 use target::containers::{Containers, Runtime};
@@ -107,8 +108,9 @@ fn print_completion(shell: cli::Shell) -> anyhow::Result<u8> {
 enum Cleaned {
     /// Left the plan view with `q`, so nothing was removed.
     Quit(u8),
-    /// Removed what it could and printed the summary.
-    Summarized(u8),
+    /// Removed what it could and printed the summary; `details` is the summary as `--verbose`
+    /// prints it.
+    Summarized { code: u8, details: String },
     /// Ended before a summary, or ran dry.
     Ended(u8),
 }
@@ -116,7 +118,7 @@ enum Cleaned {
 impl Cleaned {
     fn code(self) -> u8 {
         match self {
-            Self::Quit(code) | Self::Summarized(code) | Self::Ended(code) => code,
+            Self::Quit(code) | Self::Summarized { code, .. } | Self::Ended(code) => code,
         }
     }
 }
@@ -259,14 +261,22 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     for target in &mut run.targets {
         target.apply(&mut terminal);
     }
-    if questions > 0 {
-        screen.print(&Completion(run.has_failed_steps()))?;
-    }
-    for target in &run.targets {
-        screen.print(&*target.outcome(view))?;
-    }
     let freed = target::run_total(run.targets.iter().map(|target| target.freed()));
-    screen.print(&FreedTotal(freed))?;
+    let summary = Summary {
+        targets: &run.targets,
+        view,
+        completion: (questions > 0).then(|| run.has_failed_steps()),
+        freed,
+    };
+    screen.print(&summary)?;
+    let full = Summary {
+        view: View {
+            detail: Detail::Verbose,
+            ..view
+        },
+        ..summary
+    };
+    let details = Styled::new(&full, screen.decisions().0).to_string();
     let mut left_behind = run.left_behind()?;
     // shortcut: a log write that fails after the record, such as the exit code's, misses it.
     left_behind.extend(screen.log_failed_step().map(|step| LeftBehind {
@@ -286,7 +296,31 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             display::folder(&run_record::path(&home), &home)
         )
     })?;
-    Ok(Cleaned::Summarized(exit_code(!run.has_failed_steps())))
+    Ok(Cleaned::Summarized {
+        code: exit_code(!run.has_failed_steps()),
+        details,
+    })
+}
+
+/// The end of a run: the heading when it asked questions, each target's outcome, and the total.
+struct Summary<'a, 'b> {
+    targets: &'a [Box<dyn Target + 'b>],
+    view: View,
+    /// Whether a step failed, when the run asked questions and so heads its summary.
+    completion: Option<bool>,
+    freed: Option<Size>,
+}
+
+impl Render for Summary<'_, '_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        if let Some(failed) = self.completion {
+            Completion(failed).render(f, decision)?;
+        }
+        for target in self.targets {
+            target.outcome(self.view).render(f, decision)?;
+        }
+        FreedTotal(self.freed).render(f, decision)
+    }
 }
 
 /// A command that asks questions, and what it says when it has no terminal to ask in.

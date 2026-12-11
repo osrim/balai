@@ -157,8 +157,9 @@ Under the name, a status line shows when the last clean ran and what it did,
 and when the automatic run is due. It starts Clean (`balai clean`) or Setup
 (`balai setup`): pick one with the arrow keys and Enter, or with its number.
 `q`, Esc or Ctrl-C quits and leaves the screen above the prompt. A run started
-there comes back to it: Clean waits on `Enter Home  |  Q Quit` after its
-summary, and `q` exits with the run's exit code. Quitting the plan view with
+there comes back to it: Clean waits on `Enter Home  |  V Details  |  Q Quit`
+after its summary, `v` prints the full summary as `--verbose` shows it, and `q`
+exits with the run's exit code. Quitting the plan view with
 `q` and leaving or finishing Setup come back at once. Ctrl-C in a run exits
 with 130. The home screen needs a terminal; `balai --help` lists
 the commands.
