@@ -261,7 +261,7 @@ inferred and needs a source before it's built.
 | Windsurf | Worktrees | Default only | `~/.windsurf/worktrees` | 2 |
 | Cursor | Worktrees | Default only | `~/.cursor/worktrees` | 2, _to verify_ |
 | Herdr | Worktrees | `directory` under `[worktrees]` in `~/.config/herdr/config.toml`, or the file `HERDR_CONFIG_PATH` names | `~/.herdr/worktrees` | 2 |
-| RepoBar | Repositories | `localProjects.rootPath` from `repobar settings show --json`, else its user defaults, `com.steipete.repobar` | None | 1 |
+| RepoBar | Repositories | `localProjects.rootPath` from `repobar settings show --json`, else its user defaults, `com.steipete.repobar` | None | `localProjects.maxDepth` from the same source, 4 when unset |
 | GitHub Desktop | Repositories | Default only, its setting is in LevelDB | `~/Documents/GitHub` | 1 |
 | JetBrains IDEs | Repositories | Default only, their settings are in XML per product and version | `~/IdeaProjects`, `~/PycharmProjects`, `~/WebstormProjects`, `~/GolandProjects`, `~/PhpstormProjects`, `~/RubymineProjects`, `~/CLionProjects`, `~/RiderProjects`, `~/RustroverProjects`, `~/RustProjects`, `~/DataspellProjects`, `~/DataGripProjects`, `~/AndroidStudioProjects` | 1 |
 
