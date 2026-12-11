@@ -10,7 +10,7 @@ use super::{Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
-use crate::plan::{Candidate, Failed, FailedSection, Failure, Listing, Plan};
+use crate::plan::{Candidate, Failed, FailedSection, Failure, Listing, Plan, Step};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
@@ -178,9 +178,15 @@ impl Target for Worktrees<'_> {
             repositories: &repositories,
             home,
         };
+        let failed_worktree = |candidate: &Candidate| {
+            summary.failures.iter().any(
+                |failure| matches!(&failure.step, Step::Worktree(identity) if *identity == candidate.identity),
+            )
+        };
         let not_removed = |candidates: &mut dyn Iterator<Item = &Candidate>| -> Vec<Held> {
             candidates
                 .filter(|candidate| !summary.removed_worktrees.contains(&candidate.identity.path))
+                .filter(|candidate| !failed_worktree(candidate))
                 .map(|candidate| Held::path(self.name(), &candidate.identity.path, candidate.size))
                 .collect()
         };

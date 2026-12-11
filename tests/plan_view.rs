@@ -786,6 +786,28 @@ fn q_after_a_review_card_failed_to_read_prints_why_and_exits_1() {
 }
 
 #[test]
+fn a_review_whose_card_failed_to_read_is_a_failed_step_not_a_kept_review() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    let head = run(&mut git(&plan.review, &["rev-parse", "--git-path", "HEAD"]));
+    std::fs::write(plan.review.join(head.trim()), "not a ref\n").expect("break HEAD");
+    session.press(ESCAPE);
+
+    let ended = ending_with(session, ESCAPE);
+
+    assert_eq!(ended.status.code(), Some(1), "{}", scrollback(&ended));
+    let record = plan.fixture.read_run_record();
+    assert_eq!(record["reviews"].as_array(), Some(&vec![]), "{record}");
+    let failed_steps = record["failed_steps"].as_array().expect("failed steps");
+    assert!(
+        failed_steps
+            .iter()
+            .any(|step| step.as_str().is_some_and(|step| step.contains("work"))),
+        "{record}"
+    );
+}
+
+#[test]
 fn a_command_question_taller_than_the_terminal_scrolls_and_keeps_its_choices_in_sight() {
     let fixture = Fixture::new();
     fixture.write_script("tool", "");
