@@ -263,12 +263,12 @@ fn with_a_merged_worktree() -> Fixture {
     fixture
 }
 
-/// `screen` from the removal of the merged worktree on, with the size the run freed, which
-/// depends on the fixture's path, as `<size>`.
+/// `screen` from the removal's row on, with the size the run freed, which depends on the
+/// fixture's path, as `<size>`.
 fn summary_on_screen(screen: &str) -> String {
     let lines: Vec<&str> = screen
         .lines()
-        .skip_while(|line| !line.contains("removed  app  landed"))
+        .skip_while(|line| !line.contains("Removed 1 merged worktree · "))
         .collect();
     let size = lines
         .iter()
