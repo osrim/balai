@@ -16,7 +16,7 @@ const STYLES: Styles = Styles::plain()
     .valid(style::HEADING)
     .invalid(style::HEADING);
 
-/// Cleans up after git and your coding agents.
+/// Sweeps up after your coding agents.
 #[derive(Debug, Parser)]
 #[command(
     version,

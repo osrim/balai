@@ -87,7 +87,7 @@ fn main() -> ExitCode {
     let (stdout, stderr) = screen.decisions();
     let ran = match cli::parse(stdout, stderr).command {
         None => home::run(&env, &mut screen),
-        Some(Command::Clean(args)) => clean(&args, &env, &mut screen),
+        Some(Command::Clean(args)) => clean(&args, &env, &mut screen).map(Cleaned::code),
         Some(Command::Setup) => setup::run(&env, &mut screen),
         Some(Command::Completion { shell }) => print_completion(shell),
     };
@@ -103,7 +103,25 @@ fn print_completion(shell: cli::Shell) -> anyhow::Result<u8> {
     Ok(SUCCEEDED)
 }
 
-fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<u8> {
+/// How `balai clean` ended, which decides where a run started from the home screen goes next.
+enum Cleaned {
+    /// Left the plan view with `q`, so nothing was removed.
+    Quit(u8),
+    /// Removed what it could and printed the summary.
+    Summarized(u8),
+    /// Ended before a summary, or ran dry.
+    Ended(u8),
+}
+
+impl Cleaned {
+    fn code(self) -> u8 {
+        match self {
+            Self::Quit(code) | Self::Summarized(code) | Self::Ended(code) => code,
+        }
+    }
+}
+
+fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<Cleaned> {
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
     let lock = if args.dry_run {
@@ -115,9 +133,9 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
                 screen.show(&format!("{held}\n"))?;
                 if let Err(failed) = RunLog::one_line(&home, &held) {
                     screen.show(&failed)?;
-                    return Ok(FAILED);
+                    return Ok(Cleaned::Ended(FAILED));
                 }
-                return Ok(SUCCEEDED);
+                return Ok(Cleaned::Ended(SUCCEEDED));
             }
             bail!(lock::held());
         };
@@ -153,7 +171,9 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         if args.repos.is_empty() && discovers && weekly_check::is_due(&home, SystemTime::now()) {
             let mut terminal = Terminal { screen, env };
             match weekly_check::run(&mut terminal, &mut config, &config_path, &home) {
-                Err(error) if error.is::<Interrupted>() => return Ok(STOPPED_BY_CTRL_C),
+                Err(error) if error.is::<Interrupted>() => {
+                    return Ok(Cleaned::Ended(STOPPED_BY_CTRL_C));
+                }
                 checked => failed_reads = checked?,
             }
         }
@@ -178,7 +198,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
         let width = env.width(stderr_columns());
         screen.show_fatal(&Report(&no_match.error(&config.scan_folders, &home, width)))?;
-        anyhow::Ok(WRONG_ARGUMENTS)
+        anyhow::Ok(Cleaned::Ended(WRONG_ARGUMENTS))
     };
     let planner = Planner {
         config: &config,
@@ -207,7 +227,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             verbose: view.detail == Detail::Verbose,
             width: view.width,
         })?;
-        return Ok(exit_code(!run.has_failed_steps()));
+        return Ok(Cleaned::Ended(exit_code(!run.has_failed_steps())));
     }
     let mut run = match planner.plan(env, screen) {
         Ok(run) => run,
@@ -227,7 +247,8 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         };
         match run.ask_in_plan_view(view, questions, screen)? {
             Asked::Answered => {}
-            asked => return run.quit(asked == Asked::Stopped, screen),
+            Asked::Quit => return Ok(Cleaned::Quit(run.quit(false, screen)?)),
+            Asked::Stopped => return Ok(Cleaned::Ended(run.quit(true, screen)?)),
         }
     }
     let view = View {
@@ -265,7 +286,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             display::folder(&run_record::path(&home), &home)
         )
     })?;
-    Ok(exit_code(!run.has_failed_steps()))
+    Ok(Cleaned::Summarized(exit_code(!run.has_failed_steps())))
 }
 
 /// A command that asks questions, and what it says when it has no terminal to ask in.
