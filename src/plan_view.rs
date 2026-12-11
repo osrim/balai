@@ -11,6 +11,7 @@ use crate::question::{self, Field, List, Pressed};
 use crate::review::DELETE_QUESTION;
 use crate::screen::{Reflow, Render, Styled};
 use crate::style::{self, Glyph};
+use crate::target::Detail;
 use crate::term::Decision;
 
 /// The rows the view needed before it laid out at the terminal's width: it still shows a
@@ -68,6 +69,8 @@ pub struct PlanView {
     /// Each target's plan, cut into its sections.
     targets: Vec<Vec<Section>>,
     pass: Pass,
+    /// Shows the current section's details, until the next question.
+    expanded: bool,
     /// The first body line in sight.
     top: usize,
     /// The columns the last frame laid out at.
@@ -92,10 +95,12 @@ impl Reflowed {
     }
 }
 
-/// A run of plan lines between blank lines.
+/// A run of the short plan's lines between blank lines.
 struct Section {
     lines: Reflowed,
-    /// Set when the section lists what a question asks about.
+    /// The section's listing in the verbose plan, set when the section has a heading.
+    details: Option<Reflowed>,
+    /// Set when the section lists what a question asks about, as the verbose plan words it.
     heading: Option<Heading>,
     state: State,
 }
@@ -148,26 +153,35 @@ struct Body {
 
 impl PlanView {
     /// Opens the view on the alternate screen over each target's plan, as `plans` render them
-    /// at each width the view can take.
+    /// at each width the view can take, short and verbose.
     pub fn open<'a>(
         decision: Decision,
         title: String,
         questions: usize,
-        plans: impl Fn(usize) -> Vec<Box<dyn Render + 'a>>,
+        plans: impl Fn(usize, Detail) -> Vec<Box<dyn Render + 'a>>,
     ) -> io::Result<Self> {
         let keys = Keys::open()?;
         termios::tcflush(io::stdin(), QueueSelector::IFlush)?;
         keys::enter_alternate_screen()?;
-        let texts: Vec<Vec<String>> = (NARROWEST..=WIDEST)
-            .map(|width| {
-                plans(width)
-                    .iter()
-                    .map(|plan| Styled::new(&**plan, decision).to_string())
-                    .collect()
+        let texts = |detail| -> Vec<Vec<String>> {
+            (NARROWEST..=WIDEST)
+                .map(|width| {
+                    plans(width, detail)
+                        .iter()
+                        .map(|plan| Styled::new(&**plan, decision).to_string())
+                        .collect()
+                })
+                .collect()
+        };
+        let (short, verbose) = (texts(Detail::Short), texts(Detail::Verbose));
+        let targets = (0..short[0].len())
+            .map(|target| {
+                sections(
+                    |width| &short[width - NARROWEST][target],
+                    |width| &verbose[width - NARROWEST][target],
+                    decision,
+                )
             })
-            .collect();
-        let targets = (0..texts[0].len())
-            .map(|target| sections(|width| &texts[width - NARROWEST][target], decision))
             .collect();
         Ok(Self {
             keys,
@@ -176,6 +190,7 @@ impl PlanView {
             questions,
             targets,
             pass: Pass::default(),
+            expanded: false,
             top: 0,
             width: keys::layout_width(),
             size: keys::size(),
@@ -274,7 +289,7 @@ impl PlanView {
             current_from: 0,
             focus_to: 0,
         };
-        let mut folded_from: Option<usize> = None;
+        let mut one_line_from: Option<usize> = None;
         let sections = self
             .targets
             .iter()
@@ -286,30 +301,29 @@ impl PlanView {
                     .map(move |(index, section)| ((target, index), section))
             });
         for (at, section) in sections {
+            let current = self.pass.current == Some(at);
+            let lines = match (section.folded(self.decision), &section.details) {
+                (Some(line), _) => rows(&line, width).collect(),
+                (None, Some(details)) if current && self.expanded => details.at(width).to_vec(),
+                (None, _) => section.lines.at(width).to_vec(),
+            };
+            let one_line = section.heading.is_some() && !(current && self.expanded);
             let separate = body.lines.len() > 1;
-            if let Some(line) = section.folded(self.decision) {
-                if folded_from.is_none() {
-                    if separate {
-                        body.lines.push(String::new());
-                    }
-                    folded_from = Some(body.lines.len() - 1);
+            if !one_line || one_line_from.is_none() {
+                if separate {
+                    body.lines.push(String::new());
                 }
-                body.lines.extend(rows(&line, width));
-                continue;
-            }
-            if separate {
-                body.lines.push(String::new());
+                one_line_from = one_line.then_some(body.lines.len() - 1);
             }
             let start = body.lines.len() - 1;
-            if self.pass.current == Some(at) {
-                body.lines.extend(section.marked(self.decision, width));
+            if current {
+                body.lines.extend(marked(lines, self.decision));
                 body.current_from = start;
-                body.focus_from = folded_from.unwrap_or(start);
+                body.focus_from = one_line_from.unwrap_or(start);
                 body.focus_to = body.lines.len();
             } else {
-                body.lines.extend(section.lines.at(width).iter().cloned());
+                body.lines.extend(lines);
             }
-            folded_from = None;
         }
         body
     }
@@ -415,13 +429,15 @@ impl PlanView {
     fn hint(&self) -> Vec<String> {
         let decision = self.decision;
         let hint = decision.style(style::HINT);
-        let keys = [
-            decision.glyph(MOVE_KEYS).to_owned(),
-            "Enter".to_owned(),
-            format!("{} Scroll", decision.glyph(SCROLL_KEYS)),
-            format!("{} Back", decision.glyph(BACK_KEY)),
-            "Q Quit".to_owned(),
-        ];
+        let details = self.pass.review.is_none().then(|| "V Details".to_owned());
+        let keys = [decision.glyph(MOVE_KEYS).to_owned(), "Enter".to_owned()]
+            .into_iter()
+            .chain(details)
+            .chain([
+                format!("{} Scroll", decision.glyph(SCROLL_KEYS)),
+                format!("{} Back", decision.glyph(BACK_KEY)),
+                "Q Quit".to_owned(),
+            ]);
         let mut rows: Vec<String> = Vec::new();
         for key in keys {
             match rows.last_mut() {
@@ -523,6 +539,7 @@ impl Ask for PlanView {
         can_go_back: bool,
     ) -> Result<Reply> {
         self.arrive(question);
+        self.expanded = false;
         let options: Vec<Answer> = match question {
             Question::Confirm(_) => vec![Answer::Confirmed(true), Answer::Confirmed(false)],
             Question::Choose(_, choices) => choices.iter().copied().map(Answer::Chosen).collect(),
@@ -557,6 +574,10 @@ impl Ask for PlanView {
                 Key::CtrlC => break Reply::Stop,
                 _ if too_small.is_some() => {}
                 Key::Backspace if can_go_back => break Reply::Back,
+                Key::Char('v') if self.pass.review.is_none() => {
+                    self.expanded = !self.expanded;
+                    self.focus(&self.footer(&text, &choices));
+                }
                 Key::ArrowLeft
                 | Key::ArrowRight
                 | Key::PageUp
@@ -621,66 +642,89 @@ impl Section {
             }
         }
     }
-
-    /// The section at `width` columns, with the marker in place of its sigil.
-    fn marked(&self, decision: Decision, width: usize) -> Vec<String> {
-        let marker = decision.style(style::SELECTED.bold());
-        let mut lines = self.lines.at(width).to_vec();
-        if let Some(first) = lines.first_mut()
-            && let Some(after_sigil) = first.find(' ')
-        {
-            *first = format!(
-                "{marker}{}{marker:#}{}",
-                decision.glyph(MARKER),
-                &first[after_sigil..]
-            );
-        }
-        lines
-    }
 }
 
-/// A target's plan, as `plan_at` renders it at a width, cut at blank lines; a section whose
-/// first line starts with the done or question sigil lists what a question asks about.
-fn sections<'a>(plan_at: impl Fn(usize) -> &'a str, decision: Decision) -> Vec<Section> {
+/// A section's `lines`, with the marker in place of its sigil.
+fn marked(mut lines: Vec<String>, decision: Decision) -> Vec<String> {
+    let marker = decision.style(style::SELECTED.bold());
+    if let Some(first) = lines.first_mut()
+        && let Some(after_sigil) = first.find(' ')
+    {
+        *first = format!(
+            "{marker}{}{marker:#}{}",
+            decision.glyph(MARKER),
+            &first[after_sigil..]
+        );
+    }
+    lines
+}
+
+/// A target's short plan, as `short_at` renders it at a width, cut at blank lines; a section
+/// whose first line starts with the done or question sigil lists what a question asks about, and
+/// takes its details and heading from the verbose plan's section in the same place among those.
+fn sections<'a>(
+    short_at: impl Fn(usize) -> &'a str,
+    verbose_at: impl Fn(usize) -> &'a str,
+    decision: Decision,
+) -> Vec<Section> {
     let sigils = [
         decision.glyph(style::DONE_MARK),
         decision.glyph(style::QUESTION_MARK),
     ];
-    let cut = |width: usize| -> Vec<Vec<String>> {
-        plan_at(width)
-            .split("\n\n")
-            .map(|text| text.trim_matches('\n'))
-            .filter(|text| !text.is_empty())
-            .map(|text| rows(text, width).collect())
-            .collect()
+    let plain = |section: &[String], at: usize| {
+        section
+            .get(at)
+            .map(|line| strip_ansi_codes(line).into_owned())
     };
-    let by_width: Vec<Vec<Vec<String>>> = (NARROWEST..=WIDEST).map(cut).collect();
-    let widest = &by_width[WIDEST - NARROWEST];
-    widest
+    let heading_of = |section: &[String]| {
+        let first = plain(section, 0).unwrap_or_default();
+        sigils
+            .iter()
+            .find_map(|sigil| first.strip_prefix(sigil)?.strip_prefix(' '))
+            .map(|text| heading(text, plain(section, 1).as_deref()))
+    };
+    let short = cut(short_at);
+    let verbose = cut(verbose_at);
+    let mut verbose_headed = verbose[WIDEST - NARROWEST]
+        .iter()
+        .enumerate()
+        .filter_map(|(index, section)| Some((index, heading_of(section)?)));
+    short[WIDEST - NARROWEST]
         .iter()
         .enumerate()
         .map(|(index, section)| {
-            let plain = |at: usize| {
-                section
-                    .get(at)
-                    .map(|line| strip_ansi_codes(line).into_owned())
+            let at_each_width = |by_width: &[Vec<Vec<String>>], index: usize| {
+                Reflowed::new(|width| {
+                    by_width[width - NARROWEST]
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_default()
+                })
             };
-            let first = plain(0).unwrap_or_default();
-            let heading = sigils
-                .iter()
-                .find_map(|sigil| first.strip_prefix(sigil)?.strip_prefix(' '))
-                .map(|text| heading(text, plain(1).as_deref()));
-            let lines = Reflowed::new(|width| {
-                by_width[width - NARROWEST]
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_default()
-            });
+            let (details, heading) = match heading_of(section).and_then(|_| verbose_headed.next()) {
+                Some((index, heading)) => (Some(at_each_width(&verbose, index)), Some(heading)),
+                None => (None, None),
+            };
             Section {
-                lines,
+                lines: at_each_width(&short, index),
+                details,
                 heading,
                 state: State::Unasked,
             }
+        })
+        .collect()
+}
+
+/// The sections of the plan `plan_at` renders at each width, cut at blank lines into rows.
+fn cut<'a>(plan_at: impl Fn(usize) -> &'a str) -> Vec<Vec<Vec<String>>> {
+    (NARROWEST..=WIDEST)
+        .map(|width| {
+            plan_at(width)
+                .split("\n\n")
+                .map(|text| text.trim_matches('\n'))
+                .filter(|text| !text.is_empty())
+                .map(|text| rows(text, width).collect())
+                .collect()
         })
         .collect()
 }
