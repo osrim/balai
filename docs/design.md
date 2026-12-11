@@ -543,7 +543,8 @@ home screen, the plan view and the setup screen. See
   columns, with ASCII glyphs and without colour too. Below that size, a screen
   shows one line at the top left,
   `Make the window at least 80x24 (now 70x20).  Q Quit`, with an ASCII `x`
-  and no colour. Only `q` and Ctrl-C work, with their meaning on that screen.
+  and no colour. Narrower than that line, it reads
+  `Need 80x24 (now 40x20).  Q Quit`, cut to the width, so it stays one row. Only `q` and Ctrl-C work, with their meaning on that screen.
   The full screen comes back when the terminal grows.
 - A resize repaints the screen at once. Each screen waits in one `select()` on
   the terminal and on signal-hook's self-pipe, wakes for a key, SIGWINCH,

@@ -151,13 +151,52 @@ pub fn restore_terminal() {
     let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &mode);
 }
 
-/// The one line a screen shows instead of itself on a terminal smaller than 80x24.
+/// The one row a screen shows instead of itself on a terminal smaller than 80x24: the full
+/// wording where it fits, else a shorter form, cut to the width.
 pub fn too_small() -> Option<String> {
     let size = termios::tcgetwinsize(io::stderr()).ok()?;
-    let (columns, rows) = (size.ws_col, size.ws_row);
-    (columns < MINIMUM_COLUMNS || rows < MINIMUM_ROWS).then(|| {
-        format!(
-            "Make the window at least {MINIMUM_COLUMNS}x{MINIMUM_ROWS} (now {columns}x{rows}).  Q Quit"
-        )
+    too_small_line(size.ws_col, size.ws_row)
+}
+
+fn too_small_line(columns: u16, rows: u16) -> Option<String> {
+    if columns >= MINIMUM_COLUMNS && rows >= MINIMUM_ROWS {
+        return None;
+    }
+    let minimum = format!("{MINIMUM_COLUMNS}x{MINIMUM_ROWS}");
+    let now = format!("(now {columns}x{rows}).  Q Quit");
+    let full = format!("Make the window at least {minimum} {now}");
+    let short = format!("Need {minimum} {now}");
+    let width = usize::from(columns);
+    Some(if full.len() <= width {
+        full
+    } else {
+        short.chars().take(width).collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_too_small_line_keeps_the_full_wording_where_it_fits_and_one_row_where_it_does_not() {
+        let cases = [
+            (
+                79,
+                24,
+                "Make the window at least 80x24 (now 79x24).  Q Quit",
+            ),
+            (
+                70,
+                20,
+                "Make the window at least 80x24 (now 70x20).  Q Quit",
+            ),
+            (40, 20, "Need 80x24 (now 40x20).  Q Quit"),
+            (20, 20, "Need 80x24 (now 20x2"),
+        ];
+        for (columns, rows, line) in cases {
+            assert_eq!(too_small_line(columns, rows).as_deref(), Some(line));
+        }
+        assert_eq!(too_small_line(80, 24), None);
+    }
 }
