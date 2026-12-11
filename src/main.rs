@@ -71,7 +71,7 @@ use target::containers::{Containers, Runtime};
 use target::git_tmp::GitTmp;
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
-use target::{Completion, Detail, FreedTotal, LeftOut, PlanTotal, Target, View};
+use target::{Completion, Detail, FreedTotal, PlanTotal, Printed, Target, View};
 use term::Decision;
 
 const SUCCEEDED: u8 = 0;
@@ -547,10 +547,8 @@ impl Run<'_> {
         for target in &self.targets {
             screen.print(&*target.listing(view))?;
         }
-        screen.print(&LeftOut {
-            names: &self.left_out,
-            width: view.width,
-        })?;
+        let left_out = target::left_out(&self.left_out, view.width);
+        screen.print(&Printed(left_out.into_iter().collect(), view))?;
         screen.print(&PlanTotal(target::run_total(
             self.targets.iter().map(|target| target.planned_size()),
         )))
@@ -592,25 +590,16 @@ impl Run<'_> {
             target::run_total(self.targets.iter().map(|target| target.planned_size())),
             with_questions,
         );
-        let plans_at = |width, detail| {
-            let view = View {
-                width,
-                detail,
-                ..view
-            };
-            let mut plans: Vec<Box<dyn Render + '_>> = self
-                .targets
+        let sections_at = |view: View| {
+            let left_out = target::left_out(&self.left_out, view.width);
+            self.targets
                 .iter()
-                .map(|target| target.listing(view))
-                .collect();
-            plans.push(Box::new(LeftOut {
-                names: &self.left_out,
-                width,
-            }));
-            plans
+                .map(|target| target.sections(view))
+                .chain([left_out.into_iter().collect()])
+                .collect()
         };
         let mut plan_view =
-            plan_view::PlanView::open(screen.decisions().1, title, questions, plans_at)?;
+            plan_view::PlanView::open(screen.decisions().1, title, questions, view, sections_at)?;
         let asked = prompt::ask_every(&mut self.targets, &mut plan_view, &mut prompt::System);
         drop(plan_view);
         asked

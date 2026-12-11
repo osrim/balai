@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 
 use super::entries::{self, Batch, Noun, Removal};
 use super::paths::unchanged_since;
-use super::{Detail, Target, View};
+use super::{Detail, Heading, Section, Target, View};
 use crate::display::{self, plural};
 use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, End, Phase, Progress};
@@ -167,13 +167,31 @@ impl Target for GitTmp<'_> {
         progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
 
-    fn listing(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Listing {
-            tmp: self,
-            width: view.width,
-            dry_run: view.dry_run,
-            lists_items: view.detail != Detail::Short,
-        })
+    fn sections(&self, view: View) -> Vec<Section<'_>> {
+        let mut sections = Vec::new();
+        if !self.files.is_empty() {
+            let lists_items = view.detail != Detail::Short;
+            sections.push(Section::new(
+                self.noun.removal(self.files.len(), self.total()),
+                move |f, decision| match lists_items {
+                    true => self.write_repositories(f, decision),
+                    false => Ok(()),
+                },
+            ));
+        }
+        if !self.skipped_checks.is_empty() {
+            sections.push(Section::new(Heading::Plain, |f, decision| {
+                plan::write_skipped_checks(
+                    f,
+                    decision,
+                    &self.skipped_checks,
+                    self.home,
+                    self.config,
+                )
+            }));
+        }
+        sections.extend(entries::failed_section(&self.failures, self.home));
+        sections
     }
 
     fn dry_run_work(&self) -> Vec<String> {
@@ -299,67 +317,38 @@ fn temporary_files(folder: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
     read().context("can't read the folder")
 }
 
-/// The plan's section for git's temporary files, one row per repository, and the failures.
-struct Listing<'a> {
-    tmp: &'a GitTmp<'a>,
-    width: usize,
-    dry_run: bool,
-    /// Lists each item under its heading.
-    lists_items: bool,
-}
-
-impl Render for Listing<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let tmp = self.tmp;
-        if !tmp.files.is_empty() {
-            writeln!(f)?;
-            plan::write_action(
-                f,
-                decision,
-                (self.width, self.dry_run),
-                &format!("Remove {}", tmp.noun.count(tmp.files.len())),
-                &tmp.total().to_string(),
-            )?;
-        }
-        if !tmp.files.is_empty() && self.lists_items {
-            let rows = tmp.per_repository();
-            let repositories: Vec<&Path> = rows.iter().map(|(repo, _, _)| *repo).collect();
-            let cells: Vec<(String, String, String)> = rows
+impl GitTmp<'_> {
+    /// One row per repository: its files and their size.
+    fn write_repositories(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let rows = self.per_repository();
+        let repositories: Vec<&Path> = rows.iter().map(|(repo, _, _)| *repo).collect();
+        let cells: Vec<(String, String, String)> = rows
+            .iter()
+            .map(|(repo, count, size)| {
+                (
+                    display::repository(repo, &repositories, self.home),
+                    plural(*count, "file", "files"),
+                    size.to_string(),
+                )
+            })
+            .collect();
+        let widest = |cell: fn(&(String, String, String)) -> &String| {
+            cells
                 .iter()
-                .map(|(repo, count, size)| {
-                    (
-                        display::repository(repo, &repositories, tmp.home),
-                        plural(*count, "file", "files"),
-                        size.to_string(),
-                    )
-                })
-                .collect();
-            let widest = |cell: fn(&(String, String, String)) -> &String| {
-                cells
-                    .iter()
-                    .map(|row| cell(row).chars().count())
-                    .max()
-                    .unwrap_or(0)
-            };
-            let repository_width = widest(|row| &row.0);
-            let count_width = widest(|row| &row.1);
-            let size_width = widest(|row| &row.2);
-            let repo_style = decision.style(style::REPO);
-            for (repository, count, size) in &cells {
-                writeln!(
-                    f,
-                    "  {repo_style}{repository:<repository_width$}{repo_style:#}  \
+                .map(|row| cell(row).chars().count())
+                .max()
+                .unwrap_or(0)
+        };
+        let repository_width = widest(|row| &row.0);
+        let count_width = widest(|row| &row.1);
+        let size_width = widest(|row| &row.2);
+        let repo_style = decision.style(style::REPO);
+        for (repository, count, size) in &cells {
+            writeln!(
+                f,
+                "  {repo_style}{repository:<repository_width$}{repo_style:#}  \
 {count:<count_width$}  {size:>size_width$}"
-                )?;
-            }
-        }
-        if !tmp.skipped_checks.is_empty() {
-            writeln!(f)?;
-            plan::write_skipped_checks(f, decision, &tmp.skipped_checks, tmp.home, tmp.config)?;
-        }
-        if !tmp.failures.is_empty() {
-            writeln!(f)?;
-            entries::failed(&tmp.failures, &[], tmp.home).render(f, decision)?;
+            )?;
         }
         Ok(())
     }

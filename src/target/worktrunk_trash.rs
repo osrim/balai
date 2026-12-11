@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 
 use super::entries::{self, Batch, Noun, Removal};
-use super::{Detail, Target, View};
+use super::{Detail, Heading, Section, Target, View};
 use crate::display;
 use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, End, Phase, Progress};
@@ -140,13 +140,31 @@ impl Target for WorktrunkTrash<'_> {
         progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
 
-    fn listing(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Listing {
-            trash: self,
-            width: view.width,
-            dry_run: view.dry_run,
-            lists_items: view.detail != Detail::Short,
-        })
+    fn sections(&self, view: View) -> Vec<Section<'_>> {
+        let mut sections = Vec::new();
+        if !self.entries.is_empty() {
+            let lists_items = view.detail != Detail::Short;
+            sections.push(Section::new(
+                self.noun.removal(self.entries.len(), self.total()),
+                move |f, decision| match lists_items {
+                    true => self.write_entries(f, decision),
+                    false => Ok(()),
+                },
+            ));
+        }
+        if !self.skipped_checks.is_empty() {
+            sections.push(Section::new(Heading::Plain, |f, decision| {
+                plan::write_skipped_checks(
+                    f,
+                    decision,
+                    &self.skipped_checks,
+                    self.home,
+                    self.config,
+                )
+            }));
+        }
+        sections.extend(entries::failed_section(&self.failures, self.home));
+        sections
     }
 
     fn dry_run_work(&self) -> Vec<String> {
@@ -267,71 +285,36 @@ fn staging_time(name: &OsStr) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::from_secs(seconds.parse().ok()?))
 }
 
-/// The plan's section for the trash, and the trash folders balai couldn't read.
-struct Listing<'a> {
-    trash: &'a WorktrunkTrash<'a>,
-    width: usize,
-    dry_run: bool,
-    /// Lists each item under its heading.
-    lists_items: bool,
-}
-
-impl Render for Listing<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let trash = self.trash;
-        if !trash.entries.is_empty() {
-            writeln!(f)?;
-            plan::write_action(
+impl WorktrunkTrash<'_> {
+    /// One row per entry: its repository, its name and its size.
+    fn write_entries(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let repositories = self.repository_names();
+        let names: Vec<String> = self
+            .entries
+            .iter()
+            .map(WorktrunkTrash::entry_name)
+            .collect();
+        let sizes: Vec<String> = self
+            .entries
+            .iter()
+            .map(|entry| entry.size.to_string())
+            .collect();
+        let widest = |column: &[String]| {
+            column
+                .iter()
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0)
+        };
+        let (repository_width, name_width, size_width) =
+            (widest(&repositories), widest(&names), widest(&sizes));
+        let repo_style = decision.style(style::REPO);
+        for ((repository, name), size) in repositories.iter().zip(&names).zip(&sizes) {
+            writeln!(
                 f,
-                decision,
-                (self.width, self.dry_run),
-                &format!("Remove {}", trash.noun.count(trash.entries.len())),
-                &trash.total().to_string(),
-            )?;
-        }
-        if !trash.entries.is_empty() && self.lists_items {
-            let repositories = trash.repository_names();
-            let names: Vec<String> = trash
-                .entries
-                .iter()
-                .map(WorktrunkTrash::entry_name)
-                .collect();
-            let sizes: Vec<String> = trash
-                .entries
-                .iter()
-                .map(|entry| entry.size.to_string())
-                .collect();
-            let widest = |column: &[String]| {
-                column
-                    .iter()
-                    .map(|cell| cell.chars().count())
-                    .max()
-                    .unwrap_or(0)
-            };
-            let (repository_width, name_width, size_width) =
-                (widest(&repositories), widest(&names), widest(&sizes));
-            let repo_style = decision.style(style::REPO);
-            for ((repository, name), size) in repositories.iter().zip(&names).zip(&sizes) {
-                writeln!(
-                    f,
-                    "  {repo_style}{repository:<repository_width$}{repo_style:#}  \
+                "  {repo_style}{repository:<repository_width$}{repo_style:#}  \
 {name:<name_width$}  {size:>size_width$}"
-                )?;
-            }
-        }
-        if !trash.skipped_checks.is_empty() {
-            writeln!(f)?;
-            plan::write_skipped_checks(
-                f,
-                decision,
-                &trash.skipped_checks,
-                trash.home,
-                trash.config,
             )?;
-        }
-        if !trash.failures.is_empty() {
-            writeln!(f)?;
-            entries::failed(&trash.failures, &[], trash.home).render(f, decision)?;
         }
         Ok(())
     }

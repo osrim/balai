@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 
 use super::entries::{self, Batch, Noun, Removal};
-use super::{Detail, Target, View};
+use super::{Detail, Heading, Section, Target, View};
 use crate::config::PathTarget;
 use crate::detached;
 use crate::display;
@@ -195,13 +195,30 @@ impl Target for Paths<'_> {
         progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
 
-    fn listing(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Listing {
-            paths: self,
-            width: view.width,
-            dry_run: view.dry_run,
-            lists_items: view.detail != Detail::Short,
-        })
+    fn sections(&self, view: View) -> Vec<Section<'_>> {
+        let lists_items = view.detail != Detail::Short;
+        let mut sections = Vec::new();
+        if !self.candidates.is_empty() {
+            sections.push(Section::new(
+                self.noun.removal(self.candidates.len(), self.total()),
+                move |f, _| match lists_items {
+                    true => self.write_candidates(f),
+                    false => Ok(()),
+                },
+            ));
+        }
+        if !self.skipped.is_empty() && lists_items {
+            sections.push(Section::new(Heading::Plain, move |f, decision| {
+                self.write_skipped(f, decision, view.width)
+            }));
+        }
+        if let Some(Err(error)) = &self.working_folders {
+            sections.push(Section::new(Heading::Plain, move |f, decision| {
+                self.write_unlisted_working_folders(f, decision, error)
+            }));
+        }
+        sections.extend(entries::failed_section(&self.failures, self.home));
+        sections
     }
 
     fn dry_run_work(&self) -> Vec<String> {
@@ -386,92 +403,78 @@ pub(super) fn unchanged_since(path: &Path, cutoff: SystemTime) -> bool {
     unchanged().unwrap_or(false)
 }
 
-/// The plan's sections for one path target: what it removes, what it skips, and the folders
-/// balai couldn't read.
-struct Listing<'a> {
-    paths: &'a Paths<'a>,
-    width: usize,
-    dry_run: bool,
-    /// Lists each item under its heading.
-    lists_items: bool,
-}
-
-impl Render for Listing<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let paths = self.paths;
-        if !paths.candidates.is_empty() {
-            writeln!(f)?;
-            plan::write_action(
-                f,
-                decision,
-                (self.width, self.dry_run),
-                &format!("Remove {}", paths.noun.count(paths.candidates.len())),
-                &paths.total().to_string(),
-            )?;
-        }
-        if !paths.candidates.is_empty() && self.lists_items {
-            let rows: Vec<(String, String)> = paths
-                .candidates
-                .iter()
-                .map(|candidate| {
-                    (
-                        display::folder(&candidate.path, paths.home),
-                        candidate.size.to_string(),
-                    )
-                })
-                .collect();
-            let folder_width = widest(rows.iter().map(|(folder, _)| folder));
-            let size_width = widest(rows.iter().map(|(_, size)| size));
-            for (folder, size) in &rows {
-                writeln!(f, "  {folder:<folder_width$}  {size:>size_width$}")?;
-            }
-        }
-        if !paths.skipped.is_empty() && self.lists_items {
-            writeln!(f)?;
-            plan::write_heading(
-                f,
-                decision,
-                self.width,
-                (style::SKIP_MARK, style::MUTED),
-                &format!("Leave {} alone", paths.noun.count(paths.skipped.len())),
-                "",
-            )?;
-            let folders: Vec<String> = paths
-                .skipped
-                .iter()
-                .map(|skipped| display::folder(&skipped.path, paths.home))
-                .collect();
-            let folder_width = widest(folders.iter());
-            let muted = decision.style(style::MUTED);
-            for (folder, skipped) in folders.iter().zip(&paths.skipped) {
-                let reason = display::escaped(&skipped.reason);
-                writeln!(f, "  {folder:<folder_width$}  {muted}{reason}{muted:#}")?;
-            }
-        }
-        if let Some(Err(error)) = &paths.working_folders {
-            writeln!(f)?;
-            let heading = decision.style(style::HEADING);
-            writeln!(f, "{heading}Couldn't check{heading:#}")?;
-            let error = display::escaped(&format!("{error:#}"));
-            writeln!(
-                f,
-                "  {}: can't list the working folders: {error}",
-                paths.name
-            )?;
-            plan::write_hint(
-                f,
-                decision,
-                &format!(
-                    "check that lsof runs, or set enabled = false in [targets.{}]",
-                    paths.name
-                ),
-            )?;
-        }
-        if !paths.failures.is_empty() {
-            writeln!(f)?;
-            entries::failed(&paths.failures, &[], paths.home).render(f, decision)?;
+impl Paths<'_> {
+    /// One row per candidate: its path and its size.
+    fn write_candidates(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rows: Vec<(String, String)> = self
+            .candidates
+            .iter()
+            .map(|candidate| {
+                (
+                    display::folder(&candidate.path, self.home),
+                    candidate.size.to_string(),
+                )
+            })
+            .collect();
+        let folder_width = widest(rows.iter().map(|(folder, _)| folder));
+        let size_width = widest(rows.iter().map(|(_, size)| size));
+        for (folder, size) in &rows {
+            writeln!(f, "  {folder:<folder_width$}  {size:>size_width$}")?;
         }
         Ok(())
+    }
+
+    /// The paths the target leaves alone, each with its reason.
+    fn write_skipped(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        decision: Decision,
+        width: usize,
+    ) -> fmt::Result {
+        plan::write_heading(
+            f,
+            decision,
+            width,
+            (style::SKIP_MARK, style::MUTED),
+            &format!("Leave {} alone", self.noun.count(self.skipped.len())),
+            "",
+        )?;
+        let folders: Vec<String> = self
+            .skipped
+            .iter()
+            .map(|skipped| display::folder(&skipped.path, self.home))
+            .collect();
+        let folder_width = widest(folders.iter());
+        let muted = decision.style(style::MUTED);
+        for (folder, skipped) in folders.iter().zip(&self.skipped) {
+            let reason = display::escaped(&skipped.reason);
+            writeln!(f, "  {folder:<folder_width$}  {muted}{reason}{muted:#}")?;
+        }
+        Ok(())
+    }
+
+    fn write_unlisted_working_folders(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        decision: Decision,
+        error: &anyhow::Error,
+    ) -> fmt::Result {
+        let heading = decision.style(style::HEADING);
+        writeln!(f, "{heading}Couldn't check{heading:#}")?;
+        let error = display::escaped(&format!("{error:#}"));
+        writeln!(
+            f,
+            "  {}: can't list the working folders: {error}",
+            self.name
+        )?;
+        plan::write_hint(
+            f,
+            decision,
+            &format!(
+                "check that lsof runs, or set enabled = false in [targets.{}]",
+                self.name
+            ),
+        )
     }
 }
 

@@ -15,7 +15,7 @@ use crate::merged::{self, PullRequestSkip, UncheckedOrigin};
 use crate::scope::Scope;
 use crate::screen::Render;
 use crate::size::Size;
-use crate::target::{Detail, command};
+use crate::target::{Action, Detail, Heading, Section, Verb, command};
 use anstyle::Style;
 use console::measure_text_width;
 
@@ -515,6 +515,36 @@ impl Plan {
         (!clauses.is_empty()).then(|| display::sentence_case(&join_and(&clauses)))
     }
 
+    /// What a yes to the merged question does, as the plan's heading says it; `None` when the
+    /// plan has no such question.
+    fn removal(&self) -> Option<Action> {
+        let stale = self.repositories_with_stale_records();
+        let in_stale = format!("in {}", plural(stale.len(), "repository", "repositories"));
+        if self.to_remove.is_empty() {
+            return (!stale.is_empty()).then(|| Action {
+                verb: Verb::CleanUp,
+                object: format!("git's records of deleted worktrees {in_stale}"),
+                size: None,
+                more: Vec::new(),
+            });
+        }
+        let total: Size = self.to_remove.iter().map(|candidate| candidate.size).sum();
+        let mut more: Vec<String> = self
+            .their_branches(true)
+            .map(|branches| format!("and {branches}"))
+            .into_iter()
+            .collect();
+        if !stale.is_empty() {
+            more.push(format!("tidies git's records {in_stale}"));
+        }
+        Some(Action {
+            verb: Verb::Remove,
+            object: count(self.to_remove.len(), "merged worktree"),
+            size: Some(total.to_string()),
+            more,
+        })
+    }
+
     fn reviews_size(&self) -> Size {
         self.reviews
             .iter()
@@ -577,6 +607,7 @@ impl fmt::Display for Plan {
 }
 
 /// The plan as balai prints it on stdout.
+#[derive(Clone, Copy)]
 pub struct Listing<'a> {
     pub plan: &'a Plan,
     pub home: &'a Path,
@@ -626,88 +657,72 @@ struct Tag {
     label: String,
 }
 
-impl Render for Listing<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+impl<'a> Listing<'a> {
+    /// The plan in sections: its title, the merged worktrees, the reviews, the worktrees it
+    /// leaves alone or doesn't show, and the checks and steps that failed.
+    pub fn sections(self) -> Vec<Section<'a>> {
         let plan = self.plan;
-        let has_rows =
-            plan.remove_heading().is_some() || !plan.reviews.is_empty() || !plan.skipped.is_empty();
-        self.write_title(f, decision, has_rows)?;
-        let mut sections = Sections { started: true };
-        if plan.remove_heading().is_some() {
-            sections.start(f)?;
-            self.write_remove(f, decision)?;
+        let removal = plan.removal();
+        let has_rows = removal.is_some() || !plan.reviews.is_empty() || !plan.skipped.is_empty();
+        let scope = plan.scope.as_ref().filter(|_| has_rows);
+        let mut sections = Vec::new();
+        if !self.plan_view || scope.is_some() {
+            sections.push(Section::new(Heading::Title, move |f, decision| {
+                self.write_title(f, decision, scope)
+            }));
         }
-        if !plan.reviews.is_empty() && self.detail == Detail::Short {
-            sections.start(f)?;
-            self.write_reviews_line(f, decision)?;
-        } else if !plan.reviews.is_empty() {
-            sections.start(f)?;
-            write_heading(
-                f,
-                decision,
-                self.width,
-                (style::QUESTION_MARK, style::WARN),
-                &format!("Decide on {}", count(plan.reviews.len(), "worktree")),
-                &plan.reviews_size().to_string(),
-            )?;
-            let rows: Vec<Row> = plan
-                .reviews
-                .iter()
-                .map(|review| {
-                    self.row(
-                        &review.candidate.identity,
-                        Some(review.tag()),
-                        Some(review.candidate.size),
-                        review.detail(),
-                    )
-                })
-                .collect();
-            self.write_rows(f, decision, &rows)?;
+        if let Some(removal) = removal {
+            sections.push(Section::new(
+                Heading::Action(removal),
+                move |f, decision| self.write_removals(f, decision),
+            ));
+        }
+        if !plan.reviews.is_empty() {
+            let reviews = Heading::Reviews {
+                count: plan.reviews.len(),
+                size: plan.reviews_size(),
+            };
+            sections.push(Section::new(reviews, move |f, decision| {
+                self.write_reviews(f, decision)
+            }));
         }
         if self.detail == Detail::Verbose && !plan.skipped.is_empty() {
-            sections.start(f)?;
-            write_heading(
-                f,
-                decision,
-                self.width,
-                (style::SKIP_MARK, style::MUTED),
-                &format!("Leave {} alone", count(plan.skipped.len(), "worktree")),
-                "",
-            )?;
-            let rows: Vec<Row> = plan
-                .skipped
-                .iter()
-                .map(|skipped| self.row(&skipped.identity, None, None, skipped.reason.clone()))
-                .collect();
-            self.write_rows(f, decision, &rows)?;
+            sections.push(Section::new(Heading::Plain, move |f, decision| {
+                self.write_left_alone(f, decision)
+            }));
         }
         if !has_rows {
-            sections.start(f)?;
-            self.write_nothing_to_clean(f)?;
+            sections.push(Section::new(Heading::Plain, move |f, _| {
+                self.write_nothing_to_clean(f)
+            }));
         } else if let Some(not_listed) = self.not_listed() {
-            sections.start(f)?;
-            let muted = decision.style(style::MUTED);
-            for line in display::wrap(&not_listed, self.width) {
-                writeln!(f, "{muted}{line}{muted:#}")?;
-            }
+            sections.push(Section::new(Heading::Plain, move |f, decision| {
+                let muted = decision.style(style::MUTED);
+                for line in display::wrap(&not_listed, self.width) {
+                    writeln!(f, "{muted}{line}{muted:#}")?;
+                }
+                Ok(())
+            }));
         }
         if !plan.skipped_checks.is_empty() {
-            sections.start(f)?;
-            write_skipped_checks(f, decision, &plan.skipped_checks, self.home, self.config)?;
+            sections.push(Section::new(Heading::Plain, move |f, decision| {
+                write_skipped_checks(f, decision, &plan.skipped_checks, self.home, self.config)
+            }));
         }
         if plan.has_failed_steps() {
-            sections.start(f)?;
-            let failed = Failed {
-                unanswered: &plan.unanswered,
-                default_branches: &plan.default_branches,
-                failures: &plan.failures,
-                then: &[],
-                repositories: &plan.repositories(),
-                home: self.home,
-            };
-            failed.render(f, decision)?;
+            sections.push(Section::new(Heading::Plain, move |f, decision| {
+                let failed = Failed {
+                    unanswered: &plan.unanswered,
+                    default_branches: &plan.default_branches,
+                    failures: &plan.failures,
+                    then: &[],
+                    repositories: &plan.repositories(),
+                    home: self.home,
+                };
+                failed.render(f, decision)
+            }));
         }
-        Ok(())
+        sections
     }
 }
 
@@ -751,29 +766,6 @@ pub fn write_skipped_checks(
 
 /// A section's first line: its mark, its bold heading, and faint details after it.
 /// Details that don't fit after the heading go on the lines under it.
-/// The heading of a section that removes or runs something, which a dry run words as what it
-/// would do.
-pub fn write_action(
-    f: &mut fmt::Formatter<'_>,
-    decision: Decision,
-    (width, dry_run): (usize, bool),
-    heading: &str,
-    details: &str,
-) -> fmt::Result {
-    let heading = match heading.split_at_checked(1) {
-        Some((first, rest)) if dry_run => format!("Would {}{rest}", first.to_lowercase()),
-        _ => heading.to_owned(),
-    };
-    write_heading(
-        f,
-        decision,
-        width,
-        (style::DONE_MARK, style::DONE),
-        &heading,
-        details,
-    )
-}
-
 pub fn write_heading(
     f: &mut fmt::Formatter<'_>,
     decision: Decision,
@@ -1039,22 +1031,6 @@ impl Failed<'_> {
     }
 }
 
-/// Writes the blank line between sections.
-#[derive(Default)]
-struct Sections {
-    started: bool,
-}
-
-impl Sections {
-    fn start(&mut self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.started {
-            writeln!(f)?;
-        }
-        self.started = true;
-        Ok(())
-    }
-}
-
 impl Listing<'_> {
     /// The selected repositories as their repository lines name them, told apart from each other too.
     fn scope_names(&self, scope: &Scope) -> Vec<String> {
@@ -1071,11 +1047,12 @@ impl Listing<'_> {
         display::repository(repo, &self.plan.repositories(), self.home)
     }
 
+    /// The plan's title outside the plan view, then the repositories `scope` limits it to.
     fn write_title(
         &self,
         f: &mut fmt::Formatter<'_>,
         decision: Decision,
-        has_rows: bool,
+        scope: Option<&Scope>,
     ) -> fmt::Result {
         let title = decision.style(style::TITLE);
         let muted = decision.style(style::MUTED);
@@ -1086,9 +1063,7 @@ impl Listing<'_> {
             }
             writeln!(f)?;
         }
-        if let Some(scope) = &self.plan.scope
-            && has_rows
-        {
+        if let Some(scope) = scope {
             let lead = format!(
                 "Only {} of {}:",
                 scope.selected.len(),
@@ -1103,33 +1078,10 @@ impl Listing<'_> {
         Ok(())
     }
 
-    /// The merged worktrees and stale records; the short plan sums them up.
-    fn write_remove(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+    /// The merged worktrees and stale records under their heading, which is all the short plan
+    /// shows of them.
+    fn write_removals(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let plan = self.plan;
-        let stale = plan.repositories_with_stale_records();
-        let in_stale = format!("in {}", plural(stale.len(), "repository", "repositories"));
-        let mut details = Vec::new();
-        let heading = if plan.to_remove.is_empty() {
-            format!("Clean up git's records of deleted worktrees {in_stale}")
-        } else {
-            let total: Size = plan.to_remove.iter().map(|candidate| candidate.size).sum();
-            details.push(total.to_string());
-            details.extend(
-                plan.their_branches(true)
-                    .map(|branches| format!("and {branches}")),
-            );
-            if !stale.is_empty() {
-                details.push(format!("tidies git's records {in_stale}"));
-            }
-            format!("Remove {}", count(plan.to_remove.len(), "merged worktree"))
-        };
-        write_action(
-            f,
-            decision,
-            (self.width, self.dry_run),
-            &heading,
-            &details.join(" · "),
-        )?;
         if self.detail == Detail::Short {
             return Ok(());
         }
@@ -1149,7 +1101,7 @@ impl Listing<'_> {
             let repo_style = decision.style(style::REPO);
             let muted = decision.style(style::MUTED);
             writeln!(f, "  Records of deleted worktrees")?;
-            for repo in stale {
+            for repo in plan.repositories_with_stale_records() {
                 writeln!(f, "    {repo_style}{}{repo_style:#}", self.repository(repo))?;
                 for record in plan
                     .records_to_prune
@@ -1164,18 +1116,42 @@ impl Listing<'_> {
         Ok(())
     }
 
-    /// `? 21 worktrees need your decision  4.2 GB`: the reviews as one line.
-    fn write_reviews_line(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let reviews = self.plan.reviews.len();
-        let need = if reviews == 1 { "needs" } else { "need" };
+    /// Each review under the reviews heading, which is all the short plan shows of them.
+    fn write_reviews(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        if self.detail == Detail::Short {
+            return Ok(());
+        }
+        let rows: Vec<Row> = self
+            .plan
+            .reviews
+            .iter()
+            .map(|review| {
+                self.row(
+                    &review.candidate.identity,
+                    Some(review.tag()),
+                    Some(review.candidate.size),
+                    review.detail(),
+                )
+            })
+            .collect();
+        self.write_rows(f, decision, &rows)
+    }
+
+    fn write_left_alone(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let skipped = &self.plan.skipped;
         write_heading(
             f,
             decision,
             self.width,
-            (style::QUESTION_MARK, style::WARN),
-            &format!("{} {need} your decision", count(reviews, "worktree")),
-            &self.plan.reviews_size().to_string(),
-        )
+            (style::SKIP_MARK, style::MUTED),
+            &format!("Leave {} alone", count(skipped.len(), "worktree")),
+            "",
+        )?;
+        let rows: Vec<Row> = skipped
+            .iter()
+            .map(|skipped| self.row(&skipped.identity, None, None, skipped.reason.clone()))
+            .collect();
+        self.write_rows(f, decision, &rows)
     }
 
     fn row(
@@ -1411,6 +1387,7 @@ mod tests {
     use super::*;
     use crate::gh::State;
     use crate::screen::Styled;
+    use crate::target::{Printed, View};
     use crate::test_support::{
         Fixture, STYLED, UNICODE_PLAIN, assert_snapshot, scan_folder, sgr_codes, strip,
     };
@@ -1418,6 +1395,18 @@ mod tests {
 
     const HOME: &str = "/Users/dev";
     const CONFIG: &str = "/Users/dev/.config/balai/config.toml";
+
+    impl Render for Listing<'_> {
+        fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+            let view = View {
+                width: self.width,
+                dry_run: self.dry_run,
+                detail: self.detail,
+                plan_view: self.plan_view,
+            };
+            Printed(self.sections(), view).render(f, decision)
+        }
+    }
 
     fn identity(repo: &str, branch: Option<&str>, path: &str) -> Identity {
         Identity {

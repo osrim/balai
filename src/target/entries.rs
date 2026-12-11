@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use super::{Action, Heading, Section, Verb};
 use crate::display::{self, plural};
 use crate::plan::{Failed, FailedSection, Failure, Step};
 use crate::progress::{End, Phase};
@@ -34,6 +35,16 @@ impl Noun {
 
     pub fn count(&self, n: usize) -> String {
         plural(n, &self.one, &self.many)
+    }
+
+    /// The heading of the section that removes `n` of them, which weigh `total`.
+    pub fn removal(&self, n: usize, total: Size) -> Heading {
+        Heading::Action(Action {
+            verb: Verb::Remove,
+            object: self.count(n),
+            size: Some(total.to_string()),
+            more: Vec::new(),
+        })
     }
 }
 
@@ -209,6 +220,15 @@ pub fn failed<'a>(failures: &'a [Failure], then: &'a [Failure], home: &'a Path) 
 }
 
 static EMPTY: BTreeMap<PathBuf, String> = BTreeMap::new();
+
+/// The plan's Failed section for `failures`; none without a failed step.
+pub fn failed_section<'a>(failures: &'a [Failure], home: &'a Path) -> Option<Section<'a>> {
+    (!failures.is_empty()).then(|| {
+        Section::new(Heading::Plain, move |f, decision| {
+            failed(failures, &[], home).render(f, decision)
+        })
+    })
+}
 
 pub struct Outcome<'a> {
     removal: &'a Removal,

@@ -9,15 +9,17 @@ pub mod worktrunk_trash;
 use std::fmt;
 use std::ops::Add;
 
+use anstyle::Style;
 use anyhow::Result;
 
 use crate::display::{self, join_and};
+use crate::plan;
 use crate::progress::Progress;
-use crate::prompt::{Applying, Launch, Prompt};
+use crate::prompt::{Applying, Launch, Prompt, Question};
 use crate::run_record::LeftBehind;
 use crate::screen::Render;
 use crate::size::Size;
-use crate::style;
+use crate::style::{self, Glyph};
 use crate::term::Decision;
 
 /// How the run prints each target's plan and outcome.
@@ -52,8 +54,13 @@ pub trait Target {
     fn in_repositories(&self) -> bool;
     /// Finds the candidates and measures their sizes.
     fn plan(&mut self, progress: &dyn Progress);
+    /// The plan in sections, in the order balai prints them. A section a question asks about
+    /// has the same heading at every width and detail.
+    fn sections(&self, view: View) -> Vec<Section<'_>>;
     /// The plan as balai prints it on stdout.
-    fn listing(&self, view: View) -> Box<dyn Render + '_>;
+    fn listing(&self, view: View) -> Box<dyn Render + '_> {
+        Box::new(Printed(self.sections(view), view))
+    }
     /// What `balai clean` would do with the plan, as clauses of the note after a dry run's
     /// listing; empty when it would do nothing.
     fn dry_run_work(&self) -> Vec<String>;
@@ -79,6 +86,179 @@ pub trait Target {
     fn has_failed_steps(&self) -> bool;
     /// What the run record keeps of the target after the questions.
     fn left_behind(&self) -> LeftBehind;
+}
+
+/// A part of a target's plan: its heading, and the lines under it.
+pub struct Section<'a> {
+    pub heading: Heading,
+    body: Box<Body<'a>>,
+}
+
+type Body<'a> = dyn Fn(&mut fmt::Formatter<'_>, Decision) -> fmt::Result + 'a;
+
+/// A section's first line, and what the questions ask about the section.
+// shortcut: a question finds its section by the heading's kind: a second of a kind is never marked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heading {
+    /// The body holds the plan's first lines, which no blank line comes before.
+    Title,
+    /// The body holds every line, and no question asks about them.
+    Plain,
+    /// What a yes to the target's `Prompt::confirm` removes or runs.
+    Action(Action),
+    /// The reviews, which the target asks about one at a time with `Prompt::choose` and
+    /// `Prompt::confirm_delete`.
+    Reviews { count: usize, size: Size },
+}
+
+/// What a target removes or runs after a yes, such as `Remove 4 merged worktrees`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    pub verb: Verb,
+    /// What the verb acts on, such as `4 merged worktrees` or `brew autoremove`.
+    pub object: String,
+    /// The size after the heading and after a yes, or why there is none yet.
+    pub size: Option<String>,
+    /// What follows the size in the plan alone, such as `and their 4 branches`.
+    pub more: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Remove,
+    CleanUp,
+    Run,
+    Prune,
+}
+
+impl Verb {
+    fn word(self) -> &'static str {
+        match self {
+            Verb::Remove => "remove",
+            Verb::CleanUp => "clean up",
+            Verb::Run => "run",
+            Verb::Prune => "prune",
+        }
+    }
+}
+
+impl Action {
+    /// What a yes does, as the plan view says it once answered.
+    pub fn accepted(&self) -> String {
+        format!("Will {} {}", self.verb.word(), self.object)
+    }
+
+    /// What a no does, as the plan view says it once answered.
+    pub fn declined(&self) -> String {
+        match self.verb {
+            Verb::Remove => format!("Will keep {}", self.object),
+            verb => format!("Won't {} {}", verb.word(), self.object),
+        }
+    }
+
+    /// The heading in the plan, which a dry run words as what it would do.
+    fn planned(&self, dry_run: bool) -> String {
+        let verb = self.verb.word();
+        if dry_run {
+            format!("Would {verb} {}", self.object)
+        } else {
+            format!("{} {}", display::sentence_case(verb), self.object)
+        }
+    }
+}
+
+impl Heading {
+    /// Whether `question` asks about the section under this heading.
+    pub fn is_asked_by(&self, question: Question) -> bool {
+        match self {
+            Heading::Title | Heading::Plain => false,
+            Heading::Action(_) => matches!(question, Question::Confirm(_)),
+            Heading::Reviews { .. } => {
+                matches!(question, Question::Choose(..) | Question::ConfirmDelete(_))
+            }
+        }
+    }
+}
+
+impl<'a> Section<'a> {
+    pub fn new(
+        heading: Heading,
+        body: impl Fn(&mut fmt::Formatter<'_>, Decision) -> fmt::Result + 'a,
+    ) -> Self {
+        Self {
+            heading,
+            body: Box::new(body),
+        }
+    }
+
+    /// The section as the plan prints it at `view`, with `mark` in place of its heading's own.
+    pub fn lines(&self, view: View, mark: Option<(Glyph, Style)>) -> impl Render + '_ {
+        SectionLines {
+            section: self,
+            view,
+            mark,
+        }
+    }
+}
+
+struct SectionLines<'a> {
+    section: &'a Section<'a>,
+    view: View,
+    mark: Option<(Glyph, Style)>,
+}
+
+impl Render for SectionLines<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let view = self.view;
+        let (mark, heading, details) = match &self.section.heading {
+            Heading::Title | Heading::Plain => return (self.section.body)(f, decision),
+            Heading::Action(action) => {
+                let details = action.size.iter().chain(&action.more);
+                (
+                    (style::DONE_MARK, style::DONE),
+                    action.planned(view.dry_run),
+                    details.map(String::as_str).collect::<Vec<_>>().join(" · "),
+                )
+            }
+            Heading::Reviews { count, size } => {
+                let worktrees = display::count(*count, "worktree");
+                let heading = match view.detail {
+                    Detail::Short if *count == 1 => format!("{worktrees} needs your decision"),
+                    Detail::Short => format!("{worktrees} need your decision"),
+                    Detail::Items | Detail::Verbose => format!("Decide on {worktrees}"),
+                };
+                (
+                    (style::QUESTION_MARK, style::WARN),
+                    heading,
+                    size.to_string(),
+                )
+            }
+        };
+        plan::write_heading(
+            f,
+            decision,
+            view.width,
+            self.mark.unwrap_or(mark),
+            &heading,
+            &details,
+        )?;
+        (self.section.body)(f, decision)
+    }
+}
+
+/// Sections as the plan prints them at a view: each after a blank line, but the title.
+pub struct Printed<'a>(pub Vec<Section<'a>>, pub View);
+
+impl Render for Printed<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        for section in &self.0 {
+            if section.heading != Heading::Title {
+                writeln!(f)?;
+            }
+            section.lines(self.1, None).render(f, decision)?;
+        }
+        Ok(())
+    }
 }
 
 /// The targets a run plans, and the names of those `--repo` left out: with `limited`, every
@@ -192,26 +372,19 @@ impl Render for FreedTotal {
     }
 }
 
-/// The plan's line that names the targets `--repo` left out; empty when it left out none.
-pub struct LeftOut<'a> {
-    pub names: &'a [String],
-    pub width: usize,
-}
-
-impl Render for LeftOut<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        if self.names.is_empty() {
-            return Ok(());
-        }
-        let muted = decision.style(style::MUTED);
-        writeln!(f)?;
-        let names: Vec<String> = self.names.iter().map(|name| whole(name)).collect();
-        let line = format!("Not run with --repo: {}.", join_and(&names));
-        for line in display::wrap(&line, self.width) {
-            writeln!(f, "{muted}{line}{muted:#}")?;
-        }
-        Ok(())
-    }
+/// The plan's section that names the targets `--repo` left out; none when it left out none.
+pub fn left_out(names: &[String], width: usize) -> Option<Section<'_>> {
+    (!names.is_empty()).then(|| {
+        Section::new(Heading::Plain, move |f, decision| {
+            let muted = decision.style(style::MUTED);
+            let names: Vec<String> = names.iter().map(|name| whole(name)).collect();
+            let line = format!("Not run with --repo: {}.", join_and(&names));
+            for line in display::wrap(&line, width) {
+                writeln!(f, "{muted}{line}{muted:#}")?;
+            }
+            Ok(())
+        })
+    })
 }
 
 #[cfg(test)]
@@ -250,8 +423,8 @@ mod tests {
             0
         }
 
-        fn listing(&self, _: View) -> Box<dyn Render + '_> {
-            Box::new(String::new())
+        fn sections(&self, _: View) -> Vec<Section<'_>> {
+            Vec::new()
         }
 
         fn dry_run_work(&self) -> Vec<String> {
@@ -311,7 +484,123 @@ mod tests {
     }
 
     fn line(names: &[String], width: usize) -> String {
-        Styled::new(&LeftOut { names, width }, Decision::PLAIN).to_string()
+        render(&Printed(left_out(names, width).into_iter().collect(), VIEW))
+    }
+
+    const VIEW: View = View {
+        width: 80,
+        dry_run: false,
+        detail: Detail::Short,
+        plan_view: false,
+    };
+
+    fn logs() -> Action {
+        Action {
+            verb: Verb::Remove,
+            object: "2 T3 Code logs".to_owned(),
+            size: Some("1.2 kB".to_owned()),
+            more: vec!["and their folder".to_owned()],
+        }
+    }
+
+    fn brew() -> Action {
+        Action {
+            verb: Verb::Run,
+            object: "brew autoremove".to_owned(),
+            size: Some("size unknown until it runs".to_owned()),
+            more: Vec::new(),
+        }
+    }
+
+    fn sections() -> Vec<Section<'static>> {
+        vec![
+            Section::new(Heading::Title, |f, _| writeln!(f, "Clean")),
+            Section::new(Heading::Action(logs()), |f, _| writeln!(f, "  ~/logs/a")),
+            Section::new(
+                Heading::Reviews {
+                    count: 1,
+                    size: exact(2_000),
+                },
+                |_, _| Ok(()),
+            ),
+            Section::new(Heading::Plain, |f, _| writeln!(f, "Couldn't check")),
+        ]
+    }
+
+    #[test]
+    fn the_plan_prints_each_section_after_a_blank_line_with_its_heading_over_its_body() {
+        assert_eq!(
+            render(&Printed(sections(), VIEW)),
+            "Clean\n\
+             \n\
+             + Remove 2 T3 Code logs  1.2 kB · and their folder\n  ~/logs/a\n\
+             \n\
+             ? 1 worktree needs your decision  2.0 kB\n\
+             \n\
+             Couldn't check\n"
+        );
+    }
+
+    #[test]
+    fn a_dry_run_words_an_action_as_what_it_would_do() {
+        let view = View {
+            dry_run: true,
+            ..VIEW
+        };
+        let sections = vec![Section::new(Heading::Action(brew()), |_, _| Ok(()))];
+
+        assert_eq!(
+            render(&Printed(sections, view)),
+            "\n+ Would run brew autoremove  size unknown until it runs\n"
+        );
+    }
+
+    #[test]
+    fn the_reviews_heading_past_the_short_plan_says_decide() {
+        let view = View {
+            detail: Detail::Items,
+            ..VIEW
+        };
+        let reviews = Heading::Reviews {
+            count: 5,
+            size: exact(2_000),
+        };
+        let sections = vec![Section::new(reviews, |f, _| writeln!(f, "  app  work"))];
+
+        assert_eq!(
+            render(&Printed(sections, view)),
+            "\n? Decide on 5 worktrees  2.0 kB\n  app  work\n"
+        );
+    }
+
+    #[test]
+    fn a_section_takes_another_mark_in_place_of_its_own() {
+        let section = Section::new(Heading::Action(brew()), |_, _| Ok(()));
+        let marker = (style::SELECTED_MARK, style::SELECTED);
+
+        assert_eq!(
+            render(&section.lines(VIEW, Some(marker))),
+            "> Run brew autoremove  size unknown until it runs\n"
+        );
+    }
+
+    #[test]
+    fn an_action_says_what_a_yes_and_a_no_do() {
+        let stale = Action {
+            verb: Verb::CleanUp,
+            object: "git's records of deleted worktrees in 2 repositories".to_owned(),
+            size: None,
+            more: Vec::new(),
+        };
+
+        assert_eq!(logs().accepted(), "Will remove 2 T3 Code logs");
+        assert_eq!(logs().declined(), "Will keep 2 T3 Code logs");
+        assert_eq!(brew().accepted(), "Will run brew autoremove");
+        assert_eq!(brew().declined(), "Won't run brew autoremove");
+        assert_eq!(
+            stale.declined(),
+            "Won't clean up git's records of deleted worktrees in 2 repositories"
+        );
     }
 
     #[test]
