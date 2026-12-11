@@ -303,23 +303,58 @@ fn clean_typed_directly_starts_at_the_cursor_and_clears_nothing() {
     assert!(!ended.output.contains("\x1b[H"), "{:?}", ended.output);
 }
 
-const TOO_SMALL: &str = "Make the window at least 80x24 (now 70x20).  Q Quit";
+const TOO_SMALL: &str = "Make the window at least 52x12 (now 52x10).  Q Quit";
 
-/// Opens the home screen without colour, shrinks the terminal to 70x20, and waits for the line
-/// that asks for a bigger window.
+/// Opens the home screen without colour, shrinks the terminal to 52x10, where the screen wraps
+/// to 12 rows, and waits for the line that asks for a bigger window.
 fn shrunk_home(fixture: &Fixture, vars: &[(&str, &str)]) -> pty::Session {
     let pty = Pty::open();
     let mut command = home_on(fixture, &pty);
     command.env("NO_COLOR", "1").envs(vars.iter().copied());
     let mut session = pty.spawn(command);
     session.wait_for_frame(QUIT_HINT);
-    session.set_size(70, 20);
+    session.set_size(52, 10);
     session.wait_for_frame(TOO_SMALL);
     session
 }
 
 #[test]
-fn below_80x24_one_line_asks_for_a_bigger_window_and_growing_brings_the_home_screen_back() {
+fn at_40_columns_the_home_screen_wraps_the_tagline_status_and_descriptions_to_the_width() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+
+    session.wait_for_frame(QUIT_HINT);
+    session.set_columns(40);
+    session.wait_for_frame(QUIT_HINT);
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    assert_snapshot("home-34-40-columns.txt", &screen(&ended));
+}
+
+#[test]
+fn narrower_than_40_columns_the_short_line_names_the_rows_the_screen_needs_at_40() {
+    let fixture = Fixture::new();
+    let pty = Pty::open();
+    let mut command = home_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+    session.wait_for_frame(QUIT_HINT);
+
+    session.set_columns(36);
+    session.wait_for_frame("Need 40x15 (now 36x24).  Q Quit");
+    session.send("q");
+    let ended = session.finish();
+
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+}
+
+#[test]
+fn too_short_for_the_screen_one_line_asks_for_a_bigger_window_and_growing_brings_it_back() {
     let fixture = Fixture::new();
     let mut session = shrunk_home(&fixture, &[]);
 
@@ -342,7 +377,7 @@ fn the_too_small_line_is_ascii_without_colour_at_the_top_left() {
         let mut session = pty.spawn(command);
         session.wait_for_frame(QUIT_HINT);
         let before = session.written();
-        session.set_size(70, 20);
+        session.set_size(52, 10);
         session.wait_for_frame(TOO_SMALL);
         let drawn = session.output_since(before);
         session.send("q");

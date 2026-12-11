@@ -5,16 +5,16 @@ use console::{Key, measure_text_width, strip_ansi_codes, truncate_str};
 use rustix::termios::{self, QueueSelector};
 
 use crate::display;
-use crate::keys::{self, Event, Keys};
+use crate::keys::{self, Event, Keys, NARROWEST, WIDEST};
 use crate::prompt::{Answer, Ask, Choice, Question, Reply};
 use crate::question::{self, Field, List, Pressed};
 use crate::review::DELETE_QUESTION;
-use crate::screen::{Render, Styled};
+use crate::screen::{Reflow, Render, Styled};
 use crate::style::{self, Glyph};
 use crate::term::Decision;
 
-/// The plan view draws every line within this many columns, the narrowest it opens in.
-pub const WIDTH: usize = 80;
+/// The shortest a review's worktree is cut to before the header takes a second row.
+const SHORTEST_WORKTREE: usize = 12;
 
 const TO_THE_TOP: &str = "\x1b[H";
 const ERASE_BELOW: &str = "\x1b[J";
@@ -67,11 +67,29 @@ pub struct PlanView {
     pass: Pass,
     /// The first body line in sight.
     top: usize,
+    /// The columns the last frame laid out at.
+    width: usize,
+}
+
+/// Lines laid out at each width the view can take, from `NARROWEST` to `WIDEST` columns.
+#[derive(Default)]
+struct Reflowed(Vec<Vec<String>>);
+
+impl Reflowed {
+    fn new(lines_at: impl Fn(usize) -> Vec<String>) -> Self {
+        Self((NARROWEST..=WIDEST).map(lines_at).collect())
+    }
+
+    fn at(&self, width: usize) -> &[String] {
+        self.0
+            .get(width.clamp(NARROWEST, WIDEST) - NARROWEST)
+            .map_or(&[], Vec::as_slice)
+    }
 }
 
 /// A run of plan lines between blank lines.
 struct Section {
-    lines: Vec<String>,
+    lines: Reflowed,
     /// Set when the section lists what a question asks about.
     heading: Option<Heading>,
     state: State,
@@ -103,8 +121,8 @@ struct Pass {
     answered: usize,
     deleting: usize,
     /// The review's header and card, which replace the plan.
-    review: Option<(String, Vec<String>)>,
-    notes: Vec<String>,
+    review: Option<(String, Reflowed)>,
+    notes: Vec<Reflowed>,
 }
 
 /// The rows under the body. On a terminal too short for every row, the notes and the question
@@ -124,20 +142,27 @@ struct Body {
 }
 
 impl PlanView {
-    /// Opens the view on the alternate screen over each target's plan, as `plans` render it at
-    /// `WIDTH` columns.
-    pub fn open(
+    /// Opens the view on the alternate screen over each target's plan, as `plans` render them
+    /// at each width the view can take.
+    pub fn open<'a>(
         decision: Decision,
         title: String,
         questions: usize,
-        plans: &[Box<dyn Render + '_>],
+        plans: impl Fn(usize) -> Vec<Box<dyn Render + 'a>>,
     ) -> io::Result<Self> {
         let keys = Keys::open()?;
         termios::tcflush(io::stdin(), QueueSelector::IFlush)?;
         keys::enter_alternate_screen()?;
-        let targets = plans
-            .iter()
-            .map(|plan| sections(&Styled::new(&**plan, decision).to_string(), decision))
+        let texts: Vec<Vec<String>> = (NARROWEST..=WIDEST)
+            .map(|width| {
+                plans(width)
+                    .iter()
+                    .map(|plan| Styled::new(&**plan, decision).to_string())
+                    .collect()
+            })
+            .collect();
+        let targets = (0..texts[0].len())
+            .map(|target| sections(|width| &texts[width - NARROWEST][target], decision))
             .collect();
         Ok(Self {
             keys,
@@ -147,6 +172,7 @@ impl PlanView {
             targets,
             pass: Pass::default(),
             top: 0,
+            width: keys::layout_width(),
         })
     }
 
@@ -222,10 +248,13 @@ impl PlanView {
         }
     }
 
-    /// The review's card, or the plan with each answered section folded.
-    fn body(&self) -> Body {
+    /// The review's card, or the plan with each answered section folded, at `width` columns.
+    fn body(&self, width: usize) -> Body {
         if let Some((_, card)) = &self.pass.review {
-            let lines: Vec<String> = [String::new()].into_iter().chain(card.clone()).collect();
+            let lines: Vec<String> = [String::new()]
+                .into_iter()
+                .chain(card.at(width).iter().cloned())
+                .collect();
             return Body {
                 lines,
                 focus_from: 0,
@@ -259,7 +288,7 @@ impl PlanView {
                     }
                     folded_from = Some(body.lines.len() - 1);
                 }
-                body.lines.push(line);
+                body.lines.extend(rows(&line, width));
                 continue;
             }
             if separate {
@@ -267,12 +296,12 @@ impl PlanView {
             }
             let start = body.lines.len() - 1;
             if self.pass.current == Some(at) {
-                body.lines.extend(section.marked(self.decision));
+                body.lines.extend(section.marked(self.decision, width));
                 body.current_from = start;
                 body.focus_from = folded_from.unwrap_or(start);
                 body.focus_to = body.lines.len();
             } else {
-                body.lines.extend(section.lines.iter().cloned());
+                body.lines.extend(section.lines.at(width).iter().cloned());
             }
             folded_from = None;
         }
@@ -282,7 +311,7 @@ impl PlanView {
     /// Brings the current section into sight, with the folded lines above it when they fit, or
     /// the question when it scrolls with the body.
     fn focus(&mut self, footer: &Footer) {
-        let body = self.body();
+        let body = self.body(self.width);
         let height = self.body_height(footer);
         self.top = if !footer.scrolled.is_empty() {
             body.lines.len() + 1
@@ -295,15 +324,27 @@ impl PlanView {
 
     /// The rows between the header's rule and the rule above the footer.
     fn body_height(&self, footer: &Footer) -> usize {
-        usize::from(keys::size().1).saturating_sub(3 + footer.fixed.len())
+        usize::from(keys::size().1).saturating_sub(self.header().len() + 2 + footer.fixed.len())
+    }
+
+    /// The rows the view needs: the header, the rules, the choices and the hint, and one body
+    /// row.
+    fn rows_needed(&self, choices: &List<Answer>) -> usize {
+        self.header().len() + 2 + choices.rows(self.decision).len() + self.hint().len() + 1
     }
 
     fn footer(&self, question: &str, choices: &List<Answer>) -> Footer {
-        let mut asked = self.pass.notes.clone();
-        asked.extend(question_rows(question));
+        let mut asked: Vec<String> = self
+            .pass
+            .notes
+            .iter()
+            .flat_map(|note| note.at(self.width).iter().cloned())
+            .collect();
+        asked.extend(question_rows(question, self.width));
         let mut fixed = choices.rows(self.decision);
-        fixed.push(self.hint());
-        let fits_with_a_body_row = 3 + asked.len() + fixed.len() < usize::from(keys::size().1);
+        fixed.extend(self.hint());
+        let around = self.header().len() + 2;
+        let fits_with_a_body_row = around + asked.len() + fixed.len() < usize::from(keys::size().1);
         if fits_with_a_body_row {
             asked.extend(fixed);
             return Footer {
@@ -317,27 +358,36 @@ impl PlanView {
         }
     }
 
-    /// The header on one line: a worktree too long to fit is cut, as the card names it in full.
-    fn header(&self) -> String {
+    /// The header with the question count on its right, or under it when the title doesn't fit
+    /// beside it. A review's worktree is cut to fit, as the card names it in full.
+    fn header(&self) -> Vec<String> {
         let strong = self.decision.style(style::HEADING);
         let number = (self.pass.answered + 1).min(self.questions);
         let right = format!("question {number} of {}", self.questions);
-        let left = match &self.pass.review {
-            Some((heading, _)) => {
-                let (review, worktree) = heading.split_once(GAP).unwrap_or((heading, ""));
-                let room = WIDTH.saturating_sub(
-                    measure_text_width(review) + 2 * GAP.len() + measure_text_width(&right),
-                );
-                let worktree = truncate_str(worktree, room, self.decision.glyph(ELLIPSIS));
-                format!("{strong}{review}{strong:#}{GAP}{worktree}")
-            }
-            None => {
-                let (clean, rest) = self.title.split_once(GAP).unwrap_or((&self.title, ""));
-                format!("{strong}{clean}{strong:#}{GAP}{rest}")
-            }
+        let (name, rest) = match &self.pass.review {
+            Some((heading, _)) => heading.split_once(GAP).unwrap_or((heading, "")),
+            None => self.title.split_once(GAP).unwrap_or((&self.title, "")),
         };
-        let padding = WIDTH.saturating_sub(measure_text_width(&left) + right.len());
-        format!("{left}{:padding$}{right}", "")
+        let beside = self
+            .width
+            .saturating_sub(measure_text_width(name) + 2 * GAP.len() + measure_text_width(&right));
+        let cut_to_fit = self.pass.review.is_some() && beside >= SHORTEST_WORKTREE;
+        let one_row = measure_text_width(rest) <= beside || cut_to_fit;
+        let room = if one_row {
+            beside
+        } else {
+            self.width
+                .saturating_sub(measure_text_width(name) + GAP.len())
+        };
+        let rest = truncate_str(rest, room, self.decision.glyph(ELLIPSIS));
+        let left = format!("{strong}{name}{strong:#}{GAP}{rest}");
+        if !one_row {
+            return vec![left, right];
+        }
+        let padding = self
+            .width
+            .saturating_sub(measure_text_width(&left) + right.len());
+        vec![format!("{left}{:padding$}{right}", "")]
     }
 
     fn rule(&self, hidden: usize, glyph: Glyph) -> String {
@@ -347,36 +397,55 @@ impl PlanView {
         } else {
             String::new()
         };
-        let length = WIDTH - measure_text_width(&count);
+        let length = self.width.saturating_sub(measure_text_width(&count));
         let rule = self.decision.glyph(style::RULE).repeat(length);
         format!("{hint}{rule}{count}{hint:#}")
     }
 
-    fn hint(&self) -> String {
+    /// The keys, on as many rows as the width needs.
+    fn hint(&self) -> Vec<String> {
         let decision = self.decision;
         let hint = decision.style(style::HINT);
-        format!(
-            "{hint}{}  |  Enter  |  {} Scroll  |  {} Back  |  Q Quit{hint:#}",
-            decision.glyph(MOVE_KEYS),
-            decision.glyph(SCROLL_KEYS),
-            decision.glyph(BACK_KEY),
-        )
+        let keys = [
+            decision.glyph(MOVE_KEYS).to_owned(),
+            "Enter".to_owned(),
+            format!("{} Scroll", decision.glyph(SCROLL_KEYS)),
+            format!("{} Back", decision.glyph(BACK_KEY)),
+            "Q Quit".to_owned(),
+        ];
+        let mut rows: Vec<String> = Vec::new();
+        for key in keys {
+            match rows.last_mut() {
+                Some(row)
+                    if measure_text_width(row) + 5 + measure_text_width(&key) <= self.width =>
+                {
+                    row.push_str("  |  ");
+                    row.push_str(&key);
+                }
+                _ => rows.push(key),
+            }
+        }
+        rows.into_iter()
+            .map(|row| format!("{hint}{row}{hint:#}"))
+            .collect()
     }
 
     /// The whole frame, at most as many lines as the terminal has rows.
     fn frame(&mut self, question: &str, choices: &List<Answer>) -> String {
         let footer = self.footer(question, choices);
         let height = self.body_height(&footer);
-        let mut body = self.body().lines;
+        let mut body = self.body(self.width).lines;
         if !footer.scrolled.is_empty() {
             body.push(String::new());
             body.extend(footer.scrolled);
         }
         self.top = self.top.min(body.len().saturating_sub(height));
         let below = body.len().saturating_sub(self.top + height);
-        let mut lines = vec![self.header(), self.rule(self.top, HIDDEN_ABOVE)];
+        let mut lines = self.header();
+        lines.push(self.rule(self.top, HIDDEN_ABOVE));
+        let above = lines.len();
         lines.extend(body.into_iter().skip(self.top).take(height));
-        lines.resize(2 + height, String::new());
+        lines.resize(above + height, String::new());
         lines.push(self.rule(below, HIDDEN_BELOW));
         lines.extend(footer.fixed);
         lines.join("\n")
@@ -401,7 +470,7 @@ impl PlanView {
 
 impl Ask for PlanView {
     fn width(&self) -> usize {
-        WIDTH
+        keys::layout_width()
     }
 
     fn restart(&mut self) {
@@ -417,17 +486,20 @@ impl Ask for PlanView {
         self.pass.asked_in_target = 0;
     }
 
-    fn review(&mut self, heading: &str, card: &dyn Render) {
-        let card = Styled::new(card, self.decision).to_string();
-        let lines = rows(&card).collect();
+    fn review(&mut self, heading: &str, card: &dyn Reflow) {
+        let lines = Reflowed::new(|width| {
+            let card = Styled::new(&*card.at(width), self.decision).to_string();
+            rows(&card, width).collect()
+        });
         self.pass.review = Some((heading.to_owned(), lines));
     }
 
-    fn note(&mut self, value: &dyn Render) {
-        let note = Styled::new(value, self.decision).to_string();
-        self.pass
-            .notes
-            .extend(rows(&note).filter(|line| !line.is_empty()));
+    fn note(&mut self, value: &dyn Reflow) {
+        let lines = Reflowed::new(|width| {
+            let note = Styled::new(&*value.at(width), self.decision).to_string();
+            rows(&note, width).filter(|line| !line.is_empty()).collect()
+        });
+        self.pass.notes.push(lines);
     }
 
     fn replay(&mut self, question: Question, answer: Answer) {
@@ -453,9 +525,15 @@ impl Ask for PlanView {
             choices = choices.highlighting(index);
         }
         let text = question.text().to_owned();
+        self.width = keys::layout_width();
         self.focus(&self.footer(&text, &choices));
         let reply = loop {
-            let too_small = keys::too_small();
+            let width = keys::layout_width();
+            if width != self.width {
+                self.width = width;
+                self.focus(&self.footer(&text, &choices));
+            }
+            let too_small = keys::too_small(self.rows_needed(&choices));
             let drawn = match &too_small {
                 Some(line) => line.clone(),
                 None => self.frame(&text, &choices),
@@ -534,10 +612,10 @@ impl Section {
         }
     }
 
-    /// The section with the marker in place of its sigil.
-    fn marked(&self, decision: Decision) -> Vec<String> {
+    /// The section at `width` columns, with the marker in place of its sigil.
+    fn marked(&self, decision: Decision, width: usize) -> Vec<String> {
         let marker = decision.style(style::SELECTED.bold());
-        let mut lines = self.lines.clone();
+        let mut lines = self.lines.at(width).to_vec();
         if let Some(first) = lines.first_mut()
             && let Some(after_sigil) = first.find(' ')
         {
@@ -551,20 +629,29 @@ impl Section {
     }
 }
 
-/// A target's plan cut at blank lines; a section whose first line starts with the done or
-/// question sigil lists what a question asks about.
-fn sections(plan: &str, decision: Decision) -> Vec<Section> {
+/// A target's plan, as `plan_at` renders it at a width, cut at blank lines; a section whose
+/// first line starts with the done or question sigil lists what a question asks about.
+fn sections<'a>(plan_at: impl Fn(usize) -> &'a str, decision: Decision) -> Vec<Section> {
     let sigils = [
         decision.glyph(style::DONE_MARK),
         decision.glyph(style::QUESTION_MARK),
     ];
-    plan.split("\n\n")
-        .map(|text| text.trim_matches('\n'))
-        .filter(|text| !text.is_empty())
-        .map(|text| {
-            let lines: Vec<String> = rows(text).collect();
+    let cut = |width: usize| -> Vec<Vec<String>> {
+        plan_at(width)
+            .split("\n\n")
+            .map(|text| text.trim_matches('\n'))
+            .filter(|text| !text.is_empty())
+            .map(|text| rows(text, width).collect())
+            .collect()
+    };
+    let by_width: Vec<Vec<Vec<String>>> = (NARROWEST..=WIDEST).map(cut).collect();
+    let widest = &by_width[WIDEST - NARROWEST];
+    widest
+        .iter()
+        .enumerate()
+        .map(|(index, section)| {
             let plain = |at: usize| {
-                lines
+                section
                     .get(at)
                     .map(|line| strip_ansi_codes(line).into_owned())
             };
@@ -573,6 +660,12 @@ fn sections(plan: &str, decision: Decision) -> Vec<Section> {
                 .iter()
                 .find_map(|sigil| first.strip_prefix(sigil)?.strip_prefix(' '))
                 .map(|text| heading(text, plain(1).as_deref()));
+            let lines = Reflowed::new(|width| {
+                by_width[width - NARROWEST]
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_default()
+            });
             Section {
                 lines,
                 heading,
@@ -582,23 +675,23 @@ fn sections(plan: &str, decision: Decision) -> Vec<Section> {
         .collect()
 }
 
-/// The lines of `text` as the frame's rows: a line wider than the view loses its styling to
-/// break where the terminal would wrap it.
-fn rows(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.lines().flat_map(|line| {
-        if measure_text_width(line) <= WIDTH {
+/// The lines of `text` as the frame's rows at `width` columns: a line wider than that loses its
+/// styling to break where the terminal would wrap it.
+fn rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
+    text.lines().flat_map(move |line| {
+        if measure_text_width(line) <= width {
             vec![line.to_owned()]
         } else {
-            display::split_to_width(&strip_ansi_codes(line), WIDTH)
+            display::split_to_width(&strip_ansi_codes(line), width)
         }
     })
 }
 
-/// The question's lines as the frame's rows, with a word wider than the view broken.
-fn question_rows(question: &str) -> Vec<String> {
-    question::asked_lines(question, WIDTH)
+/// The question's lines as the frame's rows at `width` columns, with a wider word broken.
+fn question_rows(question: &str, width: usize) -> Vec<String> {
+    question::asked_lines(question, width)
         .iter()
-        .flat_map(|line| rows(line))
+        .flat_map(|line| rows(line, width))
         .collect()
 }
 

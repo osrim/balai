@@ -22,7 +22,7 @@ use crate::prompt::{
     self, Answer, Applying, Ask, Asked, Choice, Interrupted, Launch, LaunchError, Prompt, Question,
 };
 use crate::removal::{Report, Summary};
-use crate::screen::{Render, Styled};
+use crate::screen::{Reflow, Render, Styled};
 use crate::target::Target;
 use crate::term::Decision;
 use crate::worktrees;
@@ -137,14 +137,14 @@ impl Prompt for Script {
         self.width
     }
 
-    fn review(&mut self, heading: &str, card: &dyn Render) {
+    fn review(&mut self, heading: &str, card: &dyn Reflow) {
         self.shown.push_str(&format!("\n{heading}\n"));
         Prompt::note(self, card);
     }
 
-    fn note(&mut self, value: &dyn Render) {
+    fn note(&mut self, value: &dyn Reflow) {
         self.shown
-            .push_str(&Styled::new(value, Decision::PLAIN).to_string());
+            .push_str(&Styled::new(&*value.at(self.width), Decision::PLAIN).to_string());
     }
 
     fn confirm(&mut self, question: &str) -> Result<bool> {
@@ -200,11 +200,11 @@ impl Ask for Script {
 
     fn start_target(&mut self) {}
 
-    fn review(&mut self, heading: &str, card: &dyn Render) {
+    fn review(&mut self, heading: &str, card: &dyn Reflow) {
         Prompt::review(self, heading, card);
     }
 
-    fn note(&mut self, value: &dyn Render) {
+    fn note(&mut self, value: &dyn Reflow) {
         Prompt::note(self, value);
     }
 

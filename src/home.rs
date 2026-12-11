@@ -7,9 +7,9 @@ use console::{Key, measure_text_width};
 
 use crate::cli::CleanArgs;
 use crate::config;
+use crate::display;
 use crate::keys::{self, Event, Keys};
 use crate::notice::{self, Notice, Status};
-use crate::plan_view::WIDTH;
 use crate::screen::Screen;
 use crate::setup;
 use crate::style::{self, Glyph};
@@ -98,11 +98,10 @@ fn choose(
     let mut keys = Keys::open()?;
     let mut selected = 0;
     loop {
-        let too_small = keys::too_small();
+        let lines = frame(keys::layout_width(), selected, decision, notice, status);
+        let too_small = keys::too_small(lines.len());
         let err = screen.err()?;
-        let drawn = too_small
-            .clone()
-            .unwrap_or_else(|| frame(selected, decision, notice, status));
+        let drawn = too_small.clone().unwrap_or_else(|| lines.join("\n"));
         write!(err, "{TO_THE_TOP}{ERASE_BELOW}{drawn}")?;
         err.flush()?;
         let Event::Key(key) = keys.next()? else {
@@ -142,9 +141,20 @@ const MOVE_KEYS: Glyph = Glyph {
     ascii: "up/down",
 };
 
-/// The home screen with the status line, the notice and the entry at `selected` marked, without a
-/// trailing newline.
-fn frame(selected: usize, decision: Decision, notice: Option<&Notice>, status: &Status) -> String {
+const LAST_CLEAN: &str = "Last clean";
+const AUTOMATIC: &str = "Automatic";
+/// The columns before an entry's description: the mark, the number and the name.
+const DESCRIPTION_COLUMN: usize = 15;
+
+/// The home screen's rows at `width` columns, with the status line, the notice and the entry at
+/// `selected` marked.
+fn frame(
+    width: usize,
+    selected: usize,
+    decision: Decision,
+    notice: Option<&Notice>,
+    status: &Status,
+) -> Vec<String> {
     let paint = |role: Style, text: &str| {
         let style = decision.style(role);
         format!("{style}{text}{style:#}")
@@ -154,18 +164,49 @@ fn frame(selected: usize, decision: Decision, notice: Option<&Notice>, status: &
         paint(style::OPEN.bold(), "balai"),
         paint(style::HINT, env!("CARGO_PKG_VERSION"))
     );
-    let padding = WIDTH.saturating_sub(measure_text_width(&name) + TAGLINE.len());
-    let mut lines = vec![
-        format!("{name}{:padding$}{}", "", paint(style::DONE, TAGLINE)),
-        paint(style::HINT, &decision.glyph(style::RULE).repeat(WIDTH)),
-        format!(
-            "{}  {:<28}  {}  {}",
-            paint(style::HINT, "Last clean"),
-            status.last_clean,
-            paint(style::HINT, "Automatic"),
+    let mut lines = Vec::new();
+    let beside = measure_text_width(&name) + 2 + TAGLINE.len();
+    if beside <= width {
+        let padding = width - measure_text_width(&name) - TAGLINE.len();
+        lines.push(format!(
+            "{name}{:padding$}{}",
+            "",
+            paint(style::DONE, TAGLINE)
+        ));
+    } else {
+        lines.push(name);
+        lines.extend(
+            display::wrap(TAGLINE, width)
+                .iter()
+                .map(|line| paint(style::DONE, line)),
+        );
+    }
+    lines.push(paint(
+        style::HINT,
+        &decision.glyph(style::RULE).repeat(width),
+    ));
+    let last_clean = format!(
+        "{}  {:<28}",
+        paint(style::HINT, LAST_CLEAN),
+        status.last_clean
+    );
+    let automatic = format!("{}  {}", paint(style::HINT, AUTOMATIC), status.automatic);
+    let one_line = format!("{last_clean}  {automatic}");
+    if measure_text_width(&one_line) <= width {
+        lines.push(one_line);
+    } else {
+        let label_width = LAST_CLEAN.len();
+        lines.push(format!(
+            "{}  {}",
+            paint(style::HINT, LAST_CLEAN),
+            status.last_clean
+        ));
+        lines.push(format!(
+            "{}  {}",
+            paint(style::HINT, &format!("{AUTOMATIC:<label_width$}")),
             status.automatic
-        ),
-    ];
+        ));
+    }
     lines.push(String::new());
     if let Some(notice) = notice {
         let role = if notice.warning {
@@ -173,19 +214,37 @@ fn frame(selected: usize, decision: Decision, notice: Option<&Notice>, status: &
         } else {
             Style::new()
         };
-        lines.push(paint(role, &notice.text));
+        lines.extend(
+            display::wrap(&notice.text, width)
+                .iter()
+                .map(|line| paint(role, line)),
+        );
         lines.push(String::new());
     }
     for (index, entry) in ENTRIES.iter().enumerate() {
-        let label = format!("{}  {:<9} {}", index + 1, entry.name, entry.description);
-        lines.push(if index == selected {
-            paint(
-                style::SELECTED,
-                &format!("{} {label}", decision.glyph(SELECTED_MARK)),
-            )
+        let mark = if index == selected {
+            decision.glyph(SELECTED_MARK)
         } else {
-            format!("  {label}")
-        });
+            " "
+        };
+        let head = format!("{mark} {}  {:<9} ", index + 1, entry.name);
+        let room = width.saturating_sub(DESCRIPTION_COLUMN);
+        let rows = display::wrap(entry.description, room)
+            .into_iter()
+            .enumerate()
+            .map(|(row, text)| {
+                let lead = if row == 0 {
+                    head.clone()
+                } else {
+                    " ".repeat(DESCRIPTION_COLUMN)
+                };
+                format!("{lead}{text}")
+            });
+        if index == selected {
+            lines.extend(rows.map(|row| paint(style::SELECTED, &row)));
+        } else {
+            lines.extend(rows);
+        }
     }
     lines.push(String::new());
     lines.push(paint(
@@ -196,5 +255,5 @@ fn frame(selected: usize, decision: Decision, notice: Option<&Notice>, status: &
             ENTRIES.len()
         ),
     ));
-    lines.join("\n")
+    lines
 }

@@ -13,7 +13,7 @@ use crate::git;
 use crate::plan::{Failure, Plan, Review, Step};
 use crate::prompt::{Applying, Choice, Launch, LaunchError, Prompt};
 use crate::removal::{self, Summary};
-use crate::screen::Render;
+use crate::screen::{Reflow, Render};
 use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
@@ -304,7 +304,7 @@ fn delete(
     Ok(Some(Answer::Delete(losses)))
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Change {
     state: &'static str,
     path: String,
@@ -325,6 +325,7 @@ fn changes(status: &[u8]) -> Vec<Change> {
         .collect()
 }
 
+#[derive(Clone)]
 struct Heading {
     number: usize,
     total: usize,
@@ -344,6 +345,7 @@ impl fmt::Display for Heading {
     }
 }
 
+#[derive(Clone)]
 struct Card {
     heading: Heading,
     folder: String,
@@ -418,6 +420,7 @@ fn card(
     Ok(card)
 }
 
+#[derive(Clone)]
 struct Commit {
     hash: String,
     subject: String,
@@ -460,6 +463,15 @@ fn pull_request(pull_request: &PullRequest) -> String {
     match pull_request.number() {
         Some(number) => format!("#{number} {state}, {url}"),
         None => format!("{state}, {url}"),
+    }
+}
+
+impl Reflow for Card {
+    fn at(&self, width: usize) -> Box<dyn Render + '_> {
+        Box::new(Self {
+            width,
+            ..self.clone()
+        })
     }
 }
 
@@ -563,6 +575,7 @@ fn file_rows<'a>(
     Ok(())
 }
 
+#[derive(Clone)]
 struct Deleting<'a> {
     folder: &'a str,
     uncommitted: usize,
@@ -571,6 +584,15 @@ struct Deleting<'a> {
     submodules: bool,
     branch: Option<&'a str>,
     width: usize,
+}
+
+impl Reflow for Deleting<'_> {
+    fn at(&self, width: usize) -> Box<dyn Render + '_> {
+        Box::new(Self {
+            width,
+            ..self.clone()
+        })
+    }
 }
 
 impl Render for Deleting<'_> {
@@ -635,6 +657,12 @@ struct DeleteEnded<'a> {
     result: Result<Size, String>,
 }
 
+impl Reflow for DeleteEnded<'_> {
+    fn at(&self, _: usize) -> Box<dyn Render + '_> {
+        Box::new(self)
+    }
+}
+
 impl Render for DeleteEnded<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let Self {
@@ -666,6 +694,12 @@ impl Render for DeleteEnded<'_> {
 struct OpenFailed<'a> {
     target: &'a str,
     error: &'a LaunchError,
+}
+
+impl Reflow for OpenFailed<'_> {
+    fn at(&self, _: usize) -> Box<dyn Render + '_> {
+        Box::new(self)
+    }
 }
 
 impl Render for OpenFailed<'_> {
@@ -1987,11 +2021,11 @@ uncommitted file, for good. Keeps the branch.\n"
             Prompt::width(&self.script)
         }
 
-        fn review(&mut self, heading: &str, card: &dyn Render) {
+        fn review(&mut self, heading: &str, card: &dyn Reflow) {
             Prompt::review(&mut self.script, heading, card);
         }
 
-        fn note(&mut self, value: &dyn Render) {
+        fn note(&mut self, value: &dyn Reflow) {
             Prompt::note(&mut self.script, value);
         }
 

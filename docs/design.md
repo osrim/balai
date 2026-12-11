@@ -548,13 +548,22 @@ balai draws three screens, as [Mole](https://github.com/tw93/Mole) does: the
 home screen, the plan view and the setup screen. See
 [ADR 0005](adr/0005-draw-the-interface-by-hand.md).
 
-- Every screen needs a terminal of at least 80x24, and every line fits 80
-  columns, with ASCII glyphs and without colour too. Below that size, a screen
-  shows one line at the top left,
-  `Make the window at least 80x24 (now 70x20).  Q Quit`, with an ASCII `x`
-  and no colour. Narrower than that line, it reads
-  `Need 80x24 (now 40x20).  Q Quit`, cut to the width, so it stays one row. Only `q` and Ctrl-C work, with their meaning on that screen.
-  The full screen comes back when the terminal grows.
+- Every screen lays out at the terminal's width, from 40 to 80 columns, with
+  ASCII glyphs and without colour too. A wider terminal gets the 80-column
+  layout. Below 80 columns, text that doesn't fit wraps: the home screen's
+  tagline and status move to their own lines, and an entry's description
+  wraps under itself. The plan view wraps its plan, the review card, the
+  question and the hint, and its header puts the question count on a second
+  row. A resize wraps everything again at the new width.
+- A screen needs 40 columns, and the rows its layout takes at the current
+  width: the whole home screen, or the plan view's header, rules, choices,
+  hint and one body row. Below that, a screen shows one line at the top left,
+  `Make the window at least 52x12 (now 52x10).  Q Quit`, with an ASCII `x`
+  and no colour. The size it names is the layout width and the rows needed
+  at that width. Narrower than that line, it reads
+  `Need 40x15 (now 36x24).  Q Quit`, cut to the width, so it stays one row.
+  Only `q` and Ctrl-C work, with their meaning on that screen. The full
+  screen comes back when the terminal grows.
 - A resize repaints the screen at once. Each screen waits in one `select()` on
   the terminal and on signal-hook's self-pipe, wakes for a key, SIGWINCH,
   SIGTERM or SIGHUP, and reads a key only once a byte is ready.
