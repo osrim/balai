@@ -185,6 +185,11 @@ impl Session {
         rustix::process::kill_process(pid, signal).expect("signal the command");
     }
 
+    /// What the terminal shows now.
+    pub fn screen(&self) -> Screen {
+        screen_after(&self.output(), &self.resizes, self.columns, self.rows)
+    }
+
     pub fn finish(mut self) -> Ended {
         let started = Instant::now();
         let (status, exited) = loop {
@@ -202,14 +207,7 @@ impl Session {
         self.reader.join().expect("pty reader");
         let output = String::from_utf8(self.output.lock().expect("pty output").clone())
             .expect("UTF-8 output");
-        let mut screen = Screen::new(self.columns, self.rows);
-        let mut fed = 0;
-        for (at, columns, rows) in self.resizes {
-            screen.feed(&output[fed..at]);
-            screen.set_size(columns, rows);
-            fed = at;
-        }
-        screen.feed(&output[fed..]);
+        let screen = screen_after(&output, &self.resizes, self.columns, self.rows);
         Ended {
             status,
             exited,
@@ -291,6 +289,18 @@ pub fn assert_snapshot(name: &str, actual: &str) {
         "{} differs; run with UPDATE_SNAPSHOTS=1 to accept\n--- expected\n{expected}\n--- actual\n{actual}",
         path.display()
     );
+}
+
+fn screen_after(output: &str, resizes: &[(usize, u16, u16)], columns: u16, rows: u16) -> Screen {
+    let mut screen = Screen::new(columns, rows);
+    let mut fed = 0;
+    for &(at, columns, rows) in resizes {
+        screen.feed(&output[fed..at]);
+        screen.set_size(columns, rows);
+        fed = at;
+    }
+    screen.feed(&output[fed..]);
+    screen
 }
 
 fn set_size(controller: impl AsFd, columns: u16, rows: u16) {
