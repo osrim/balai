@@ -1,2 +1,2 @@
 error: the config at ~/.config/balai/config.toml doesn't say where to look (scan_folders)
-hint: run balai setup, or add scan_folders = ["~/projects"]
+hint: add the folders that hold your repositories: scan_folders = ["~/projects"]

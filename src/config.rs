@@ -277,7 +277,7 @@ pub fn read(path: &Path, home: &Path) -> Result<Config> {
     let Some(scan_folders) = file.scan_folders else {
         bail!(Hinted::new(
             format!("the config at {shown} doesn't say where to look (scan_folders)"),
-            r#"run balai setup, or add scan_folders = ["~/projects"]"#,
+            r#"add the folders that hold your repositories: scan_folders = ["~/projects"]"#,
         ));
     };
     let scan_folders = scan_folders

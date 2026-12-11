@@ -225,7 +225,7 @@ fn a_config_without_scan_folders_hints_at_the_key_instead_of_showing_toml() {
         lines,
         [
             "error: the config at ~/.config/balai/config.toml doesn't say where to look (scan_folders)",
-            "hint: run balai setup, or add scan_folders = [\"~/projects\"]",
+            "hint: add the folders that hold your repositories: scan_folders = [\"~/projects\"]",
         ]
     );
 }
@@ -424,7 +424,7 @@ fn a_setup_error_replaces_the_run_record_with_the_error_and_when_it_happened() {
         lines,
         [
             "error: the config at ~/.config/balai/config.toml doesn't say where to look (scan_folders)",
-            "hint: run balai setup, or add scan_folders = [\"~/projects\"]",
+            "hint: add the folders that hold your repositories: scan_folders = [\"~/projects\"]",
         ]
     );
     let text = fs::read_to_string(env.run_record()).expect("a run record");
