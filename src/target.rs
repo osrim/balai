@@ -57,8 +57,9 @@ pub trait Target {
     fn apply(&mut self, applying: &mut dyn Applying);
     /// What the run removed and kept, and the steps that failed, for stdout after the questions.
     fn outcome(&self, view: View) -> Box<dyn Render + '_>;
-    /// The plan's Failed section, after a blank line; nothing when no step of the plan failed.
-    fn plan_failures(&self) -> Box<dyn Render + '_>;
+    /// The Failed section of the plan and of the questions, after a blank line; nothing when
+    /// no such step failed.
+    fn failures_before_removal(&self) -> Box<dyn Render + '_>;
     /// The space the run freed, a lower bound when what it ran reports no size; `None` when it
     /// removed and ran nothing.
     fn freed(&self) -> Option<Size>;
@@ -195,7 +196,7 @@ mod tests {
             Box::new(String::new())
         }
 
-        fn plan_failures(&self) -> Box<dyn Render + '_> {
+        fn failures_before_removal(&self) -> Box<dyn Render + '_> {
             Box::new(String::new())
         }
 

@@ -242,7 +242,7 @@ impl Target for Paths<'_> {
         )
     }
 
-    fn plan_failures(&self) -> Box<dyn Render + '_> {
+    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
         Box::new(FailedSection(entries::failed(
             &self.failures,
             &[],

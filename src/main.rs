@@ -415,10 +415,10 @@ impl Run<'_> {
         asked
     }
 
-    /// After a quit, removes nothing: prints the plan's failed steps, then says so.
+    /// After a quit, removes nothing: prints the steps that failed so far, then says so.
     fn quit(&self, stopped: bool, screen: &mut Screen) -> anyhow::Result<u8> {
         for target in &self.targets {
-            screen.print(&*target.plan_failures())?;
+            screen.print(&*target.failures_before_removal())?;
         }
         screen.print(&"\nNothing removed.\n".to_owned())?;
         if stopped {

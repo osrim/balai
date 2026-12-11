@@ -748,3 +748,20 @@ fn a_command_question_with_a_word_wider_than_the_view_keeps_the_header_in_sight(
     assert!(lines[lines.len() - 1].contains(HINT), "{lines:#?}");
     ending_with(session, "q");
 }
+
+#[test]
+fn q_after_a_review_card_failed_to_read_prints_why_and_exits_1() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    let head = run(&mut git(&plan.review, &["rev-parse", "--git-path", "HEAD"]));
+    std::fs::write(plan.review.join(head.trim()), "not a ref\n").expect("break HEAD");
+    session.press(ESCAPE);
+
+    let ended = ending_with(session, "q");
+
+    let printed = scrollback(&ended);
+    assert_eq!(ended.status.code(), Some(1), "{printed}");
+    assert!(printed.starts_with("\nFailed\n  ✗ "), "{printed}");
+    assert!(printed.contains("work"), "{printed}");
+    assert!(printed.ends_with("\nNothing removed.\n"), "{printed}");
+}

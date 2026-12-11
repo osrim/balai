@@ -474,7 +474,7 @@ mod tests {
             Box::new(String::new())
         }
 
-        fn plan_failures(&self) -> Box<dyn Render + '_> {
+        fn failures_before_removal(&self) -> Box<dyn Render + '_> {
             Box::new(String::new())
         }
 

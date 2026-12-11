@@ -10,7 +10,7 @@ use super::{Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
-use crate::plan::{Failed, FailedSection, Listing, Plan};
+use crate::plan::{Failed, FailedSection, Failure, Listing, Plan};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
@@ -150,9 +150,10 @@ impl Target for Worktrees<'_> {
             .reduce(Add::add)
     }
 
-    fn plan_failures(&self) -> Box<dyn Render + '_> {
+    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
         Box::new(PlanFailures {
             plan: &self.plan,
+            asked: &self.summary.failures,
             home: self.home,
         })
     }
@@ -205,6 +206,8 @@ pub fn remove(
 
 struct PlanFailures<'a> {
     plan: &'a Plan,
+    /// The reads that failed while asking, such as a review's card.
+    asked: &'a [Failure],
     home: &'a Path,
 }
 
@@ -215,7 +218,7 @@ impl Render for PlanFailures<'_> {
             unanswered: &plan.unanswered,
             default_branches: &plan.default_branches,
             failures: &plan.failures,
-            then: &[],
+            then: self.asked,
             repositories: &plan.repositories(),
             home: self.home,
         })
