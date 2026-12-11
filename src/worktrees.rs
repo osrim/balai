@@ -71,7 +71,7 @@ pub fn plan(
     cutoff: SystemTime,
     home: &Path,
     fetch_deadline: Option<Duration>,
-    pull_requests: &mut dyn PullRequests,
+    pull_requests: Option<&mut dyn PullRequests>,
     progress: &dyn Progress,
 ) -> Plan {
     let Discovery {
@@ -106,7 +106,7 @@ fn plan_listings(
     cutoff: SystemTime,
     home: &Path,
     fetch_deadline: Option<Duration>,
-    pull_requests: &mut dyn PullRequests,
+    pull_requests: Option<&mut dyn PullRequests>,
     progress: &dyn Progress,
     plan: &mut Plan,
 ) {
@@ -1016,7 +1016,7 @@ mod tests {
             SystemTime::now() + Duration::from_secs(60),
             &fixture.home,
             Some(DEADLINE),
-            &mut GitHub::default(),
+            Some(&mut GitHub::default()),
             &Silent,
             &mut plan,
         );
@@ -1031,7 +1031,7 @@ mod tests {
             SystemTime::now() + Duration::from_secs(60),
             home,
             Some(DEADLINE),
-            &mut GitHub::default(),
+            Some(&mut GitHub::default()),
             &Silent,
         )
     }
@@ -1334,7 +1334,7 @@ mod tests {
             SystemTime::now() + Duration::from_secs(60),
             &fixture.home,
             Some(DEADLINE),
-            &mut &timeline,
+            Some(&mut &timeline),
             &timeline,
         );
 

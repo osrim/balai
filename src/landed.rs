@@ -43,7 +43,8 @@ pub struct Lookup<'a> {
 /// counts the worktrees whose pull request check it skipped, and collects the hosts that gave
 /// no answer. After one lookup without an answer, it starts no further lookup.
 pub struct Rule<'a> {
-    pull_requests: &'a mut dyn PullRequests,
+    /// `None` judges from local Git state alone, looking up no pull requests.
+    pull_requests: Option<&'a mut dyn PullRequests>,
     unavailable: Option<Option<gh::Unavailable>>,
     skipped: BTreeMap<PullRequestSkip, usize>,
     unanswered: Vec<Unanswered>,
@@ -84,7 +85,7 @@ pub struct Verdict {
 }
 
 impl<'a> Rule<'a> {
-    pub fn new(pull_requests: &'a mut dyn PullRequests) -> Self {
+    pub fn new(pull_requests: Option<&'a mut dyn PullRequests>) -> Self {
         Self {
             pull_requests,
             unavailable: None,
@@ -129,7 +130,9 @@ impl<'a> Rule<'a> {
     /// the answer, so it is ready before the first lookup. When no thread starts, the first lookup
     /// asks.
     pub fn ask_availability_during<T>(&mut self, work: impl FnOnce() -> T) -> T {
-        let pull_requests = &mut *self.pull_requests;
+        let Some(pull_requests) = self.pull_requests.as_deref_mut() else {
+            return work();
+        };
         let (output, answer) = thread::scope(|scope| {
             let asking = thread::Builder::new()
                 .spawn_scoped(scope, move || pull_requests.unavailable_reason())
@@ -190,9 +193,12 @@ impl<'a> Rule<'a> {
                 .iter()
                 .map(|_| Err(no_answer.clone().into()))
                 .collect(),
-            (Origin::GitHub(repository), None) if !lookups.is_empty() => {
-                self.pull_requests.pull_requests(repository, &lookups)
-            }
+            (Origin::GitHub(repository), None) if !lookups.is_empty() => self
+                .pull_requests
+                .as_deref_mut()
+                .map_or_else(Vec::new, |pull_requests| {
+                    pull_requests.pull_requests(repository, &lookups)
+                }),
             _ => Vec::new(),
         }
         .into_iter();
@@ -285,7 +291,9 @@ impl<'a> Rule<'a> {
         let Ok(branch) = branch else {
             return self.skip(PullRequestSkip::BranchNotUtf8);
         };
-        let pull_requests = &mut *self.pull_requests;
+        let Some(pull_requests) = self.pull_requests.as_deref_mut() else {
+            return PullRequestCheck::Skipped;
+        };
         if let Some(reason) = *self
             .unavailable
             .get_or_insert_with(|| pull_requests.unavailable_reason())
@@ -763,7 +771,7 @@ mod tests {
             .map(|worktree| fixture.identity(worktree))
             .collect();
         check_with(
-            &mut Rule::new(github),
+            &mut Rule::new(Some(github)),
             &fixture.repo,
             fetched(&fixture.repo),
             &identities,
@@ -1007,7 +1015,7 @@ mod tests {
         let unfetched = resolve_default_branch(&fixture.repo);
 
         let check = check_with(
-            &mut Rule::new(&mut GitHub::default()),
+            &mut Rule::new(Some(&mut GitHub::default())),
             &fixture.repo,
             unfetched,
             [&fixture.identity(&worktree)],
@@ -1314,7 +1322,7 @@ mod tests {
 
         let identity = fixture.identity(&worktree);
         let check = check_with(
-            &mut Rule::new(&mut github),
+            &mut Rule::new(Some(&mut github)),
             &fixture.repo,
             resolution,
             [&identity],
@@ -1351,7 +1359,7 @@ mod tests {
         let worktree = ahead(&fixture, "feature");
         let identities = [fixture.identity(&worktree)];
         let mut github = GitHub::silent();
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         let checks = [fetched(&fixture.repo), fetched(&fixture.repo)].map(|default_branch| {
             check_with(&mut rule, &fixture.repo, default_branch, &identities)
@@ -1400,7 +1408,7 @@ mod tests {
         let two = ahead(&fixture, "two");
         let landed_worktree = fixture.worktree("landed");
         let mut github = GitHub::unavailable(gh::Unavailable::NotFound);
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         let identities = [&one, &two, &landed_worktree].map(|path| fixture.identity(path));
         check_with(
@@ -1427,7 +1435,7 @@ mod tests {
         let one = fixture.identity(&ahead(&fixture, "one"));
         let two = fixture.identity(&ahead(&fixture, "two"));
         let mut github = GitHub::unavailable(gh::Unavailable::LoginUnconfirmed);
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         check_with(&mut rule, &fixture.repo, fetched(&fixture.repo), [&one]);
         check_with(&mut rule, &fixture.repo, fetched(&fixture.repo), [&two]);
@@ -1448,7 +1456,7 @@ mod tests {
         let fixture = Fixture::cloned("main");
         let worktree = fixture.identity(&ahead(&fixture, "feature"));
         let mut github = GitHub::default();
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         let check = check_with(
             &mut rule,
@@ -1475,7 +1483,7 @@ mod tests {
         let fixture = Fixture::new();
         let worktree = fixture.identity(&ahead(&fixture, "feature"));
         let mut github = GitHub::default();
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         check_with(
             &mut rule,
@@ -1512,7 +1520,7 @@ mod tests {
         );
         commit(&worktree, "work.txt", "work");
         let mut github = GitHub::default().with("detached", State::Merged, &head(&worktree));
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         let check = check_with(
             &mut rule,
@@ -1544,7 +1552,7 @@ mod tests {
         let worktree = fixture.non_utf8_worktree();
         commit(&worktree, "work.txt", "work");
         let mut github = GitHub::default();
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         let check = check_with(
             &mut rule,
@@ -1572,7 +1580,7 @@ mod tests {
         let worktree = fixture.non_utf8_worktree();
         commit(&worktree, "work.txt", "work");
         let mut github = GitHub::unavailable(gh::Unavailable::NotFound);
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         check_with(
             &mut rule,
@@ -1592,7 +1600,7 @@ mod tests {
         fixture.serve_origin_as_github();
         let worktree = fixture.non_utf8_worktree();
         let mut github = GitHub::default();
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         let check = check_with(
             &mut rule,
@@ -1615,7 +1623,7 @@ mod tests {
         let worktree = fixture.non_utf8_worktree();
         commit(&worktree, "work.txt", "work");
         let mut github = GitHub::default();
-        let mut rule = Rule::new(&mut github);
+        let mut rule = Rule::new(Some(&mut github));
 
         let check = check_with(
             &mut rule,

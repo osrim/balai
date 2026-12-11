@@ -292,6 +292,34 @@ fn holds_the_worktrees_without_fetching_when_they_dont_run_unattended() {
 }
 
 #[test]
+fn holds_the_worktrees_without_running_gh_when_they_dont_run_unattended() {
+    let fixture = Fixture::new();
+    let repo = fixture.github_repo("app");
+    let review = fixture.worktree(&repo, "work");
+    commit(&review, "work.txt");
+    age_worktree(&review);
+    fixture.gh(true, &[]);
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[targets.worktrees]\nunattended = false\n",
+        fixture.projects()
+    ));
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(!fixture.gh_log().exists(), "{stdout}");
+    let record = fixture.read_run_record();
+    let reviews = record["reviews"].as_array().expect("reviews");
+    assert_eq!(reviews.len(), 1, "{record}");
+}
+
+#[test]
 fn holds_a_command_target_without_a_dry_run_and_starts_no_program() {
     let fixture = Fixture::new();
     fixture.write_script("tool", "touch \"$HOME/ran\"\n");

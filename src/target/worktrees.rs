@@ -10,6 +10,7 @@ use super::{Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
+use crate::landed::PullRequests;
 use crate::plan::{Candidate, Failed, FailedSection, Failure, Listing, Plan, Step};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
@@ -28,6 +29,8 @@ pub struct Worktrees<'a> {
     scan_folders: &'a [ScanFolder],
     idle_days: u32,
     fetches: bool,
+    /// Looks up pull requests with gh; without it, judges from local Git state alone.
+    looks_up_pull_requests: bool,
     /// The config file balai read, which a scan folder hint names.
     config_path: &'a Path,
     home: &'a Path,
@@ -48,11 +51,13 @@ impl<'a> Worktrees<'a> {
         discovery: Discovery,
         unattended: bool,
     ) -> Self {
+        let worktrees = &config.targets.worktrees;
+        let runs = !unattended || worktrees.unattended;
         Self {
             scan_folders: &config.scan_folders,
-            idle_days: config.targets.worktrees.idle_days,
-            fetches: !unattended
-                || config.targets.worktrees.unattended && config.targets.worktrees.unattended_fetch,
+            idle_days: worktrees.idle_days,
+            fetches: runs && (!unattended || worktrees.unattended_fetch),
+            looks_up_pull_requests: runs,
             config_path,
             home,
             discovery,
@@ -84,7 +89,8 @@ impl Target for Worktrees<'_> {
             cutoff,
             self.home,
             self.fetches.then_some(deadline),
-            &mut gh::Cli { deadline },
+            self.looks_up_pull_requests
+                .then_some(&mut gh::Cli { deadline } as &mut dyn PullRequests),
             progress,
         );
     }
