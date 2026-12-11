@@ -125,12 +125,17 @@ fn typed(fixture: &Fixture, args: &[&str]) -> Ended {
 }
 
 #[test]
-fn escape_and_ctrl_c_quit_with_0_and_leave_the_home_screen_above_the_prompt() {
+fn escape_quits_with_0_and_ctrl_c_with_130_and_both_leave_the_home_screen_above_the_prompt() {
     let fixture = Fixture::new();
-    for key in [ESCAPE, CTRL_C] {
+    for (key, code) in [(ESCAPE, 0), (CTRL_C, 130)] {
         let ended = press_on_home(&fixture, &[("NO_COLOR", "1")], &[key]);
 
-        assert_eq!(ended.status.code(), Some(0), "{key:?}: {}", screen(&ended));
+        assert_eq!(
+            ended.status.code(),
+            Some(code),
+            "{key:?}: {}",
+            screen(&ended)
+        );
         assert_snapshot("home-34.txt", &screen(&ended));
     }
 }
@@ -546,9 +551,9 @@ fn the_too_small_line_is_ascii_without_colour_at_the_top_left() {
 }
 
 #[test]
-fn on_the_too_small_line_only_q_and_ctrl_c_work_and_quit_with_0() {
+fn on_the_too_small_line_only_q_and_ctrl_c_work_and_quit_with_0_and_130() {
     let fixture = Fixture::new();
-    for quit in ["q", CTRL_C] {
+    for (quit, code) in [("q", 0), (CTRL_C, 130)] {
         let mut session = shrunk_home(&fixture, &[]);
         for key in [ENTER, ESCAPE, "1", "2", DOWN] {
             session.press(key);
@@ -556,7 +561,12 @@ fn on_the_too_small_line_only_q_and_ctrl_c_work_and_quit_with_0() {
         session.send(quit);
         let ended = session.finish();
 
-        assert_eq!(ended.status.code(), Some(0), "{quit:?}: {}", screen(&ended));
+        assert_eq!(
+            ended.status.code(),
+            Some(code),
+            "{quit:?}: {}",
+            screen(&ended)
+        );
         assert_eq!(ended.screen.lines(), [TOO_SMALL], "{quit:?}");
     }
 }

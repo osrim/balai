@@ -478,7 +478,7 @@ inferred and needs a source before it's built.
   command started from the home screen gives its own code.
   - `0`: the run finished, found nothing to do, or you quit. Answering no,
     keeping a review, and a skipped check don't change the code. Quitting the
-    home screen with `q`, Esc or Ctrl-C gives 0 too, and so does an
+    home screen with `q` or Esc gives 0 too, and so does an
     automatic run that finds the lock held: it says so and removes nothing.
   - `1`: a step failed, such as a failed fetch, a fetch or `gh` call that
     didn't answer in time, or a removal that balai refused. balai also exits
@@ -490,8 +490,8 @@ inferred and needs a source before it's built.
     so does bare `balai` without a terminal.
   - `2`: the arguments are wrong, or a `--repo` value matches no repository.
     balai stops before any fetch.
-  - `130`: you pressed Ctrl-C in the plan view, in setup, or at a question of
-    the weekly check. It takes precedence over 1.
+  - `130`: you pressed Ctrl-C on the home screen, in the plan view, in setup,
+    or at a question of the weekly check. It takes precedence over 1.
 - Quitting the plan view removes nothing. balai leaves the view, drops the
   answers given so far, prints the plan's failed steps, then
   `Nothing removed.`. Ctrl-C adds `Stopped.` and exits with 130. `q` exits
@@ -641,8 +641,8 @@ home screen, the plan view and the setup screen. See
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes
   `up/down`. Without colour, the `>` alone marks the selection.
 - ↑↓ move the selection, Enter starts the selected entry, and `1` and `2`
-  start an entry directly. `q`, Esc and Ctrl-C quit and print nothing. `j` and
-  `k` do nothing.
+  start an entry directly. `q`, Esc and Ctrl-C quit and print nothing, Ctrl-C
+  with 130. `j` and `k` do nothing.
 - The home screen has no Dry run entry: Clean removes nothing until every
   question in the plan view is answered, and `q` leaves it with nothing
   removed. `balai clean --dry-run` stays for scripts and the schedule.

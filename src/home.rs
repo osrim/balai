@@ -66,9 +66,16 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         let status = notice::status(&home);
         let chosen = choose(screen, decision, notice.as_ref(), &status)?;
         let err = screen.err()?;
-        let Some(entry) = chosen else {
-            writeln!(err)?;
-            return Ok(SUCCEEDED);
+        let entry = match chosen {
+            Chosen::Entry(entry) => entry,
+            Chosen::Quit => {
+                writeln!(err)?;
+                return Ok(SUCCEEDED);
+            }
+            Chosen::Stopped => {
+                writeln!(err)?;
+                return Ok(STOPPED_BY_CTRL_C);
+            }
         };
         write!(err, "{TO_THE_TOP}{ERASE_BELOW}")?;
         match entry.starts {
@@ -128,12 +135,18 @@ fn wait(screen: &mut Screen, decision: Decision, details: String) -> Result<Key>
     }
 }
 
+enum Chosen {
+    Entry(&'static Entry),
+    Quit,
+    Stopped,
+}
+
 fn choose(
     screen: &mut Screen,
     decision: Decision,
     notice: Option<&Notice>,
     status: &Status,
-) -> Result<Option<&'static Entry>> {
+) -> Result<Chosen> {
     let mut keys = Keys::open()?;
     let mut selected = 0;
     loop {
@@ -147,23 +160,25 @@ fn choose(
             continue;
         };
         if too_small.is_some() {
-            if matches!(key, Key::Char('q') | Key::CtrlC) {
-                return Ok(None);
+            match key {
+                Key::Char('q') => return Ok(Chosen::Quit),
+                Key::CtrlC => return Ok(Chosen::Stopped),
+                _ => continue,
             }
-            continue;
         }
         match key {
             Key::ArrowUp => selected = selected.saturating_sub(1),
             Key::ArrowDown => selected = (selected + 1).min(ENTRIES.len() - 1),
-            Key::Enter => return Ok(Some(&ENTRIES[selected])),
-            Key::Char('q') | Key::Escape | Key::CtrlC => return Ok(None),
+            Key::Enter => return Ok(Chosen::Entry(&ENTRIES[selected])),
+            Key::Char('q') | Key::Escape => return Ok(Chosen::Quit),
+            Key::CtrlC => return Ok(Chosen::Stopped),
             Key::Char(digit) => {
                 let entry = digit
                     .to_digit(10)
                     .and_then(|number| usize::try_from(number).ok()?.checked_sub(1))
                     .and_then(|index| ENTRIES.get(index));
-                if entry.is_some() {
-                    return Ok(entry);
+                if let Some(entry) = entry {
+                    return Ok(Chosen::Entry(entry));
                 }
             }
             _ => {}
