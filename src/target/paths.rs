@@ -1,20 +1,25 @@
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 
 use super::entries::{self, Batch, Noun, Removal};
 use super::{Target, View};
 use crate::config::PathTarget;
+use crate::detached;
 use crate::display;
 use crate::glob;
 use crate::plan::{self, Failure, Step};
 use crate::progress::{self, Phase, Progress};
 use crate::prompt::{Launch, Prompt};
-use crate::safety;
+use crate::safety::{self, Allowed, Tmp};
 use crate::screen::Render;
 use crate::size::{self, Size};
 use crate::style;
@@ -31,6 +36,9 @@ pub struct Paths<'a> {
     noun: Noun,
     /// A match is old when nothing in it changed since this time, fixed before the plan.
     cutoff: SystemTime,
+    tmp: Tmp,
+    /// What `lsof` listed, asked once when a match first lands in `tmp`.
+    working_folders: Option<Result<Vec<PathBuf>>>,
     candidates: Vec<Candidate>,
     skipped: Vec<Skipped>,
     /// Folders on the way to a match that balai couldn't read.
@@ -44,7 +52,7 @@ struct Candidate {
     size: Size,
 }
 
-/// A match the `$HOME` guard refuses, which stays whatever its age.
+/// A match the safety rule refuses, which stays whatever its age.
 #[derive(Debug)]
 struct Skipped {
     path: PathBuf,
@@ -65,6 +73,8 @@ impl<'a> Paths<'a> {
             cutoff: SystemTime::now()
                 .checked_sub(target.older_than)
                 .unwrap_or(UNIX_EPOCH),
+            tmp: Tmp::system(),
+            working_folders: None,
             candidates: Vec::new(),
             skipped: Vec::new(),
             failures: Vec::new(),
@@ -117,23 +127,46 @@ impl Target for Paths<'_> {
     fn plan(&mut self, progress: &dyn Progress) {
         let (cutoff, target) = (self.cutoff, self.target);
         for path in self.matches() {
-            if let Err(refusal) = inside_home(&path, self.home) {
-                self.skipped.push(Skipped {
-                    path,
-                    reason: format!("{refusal:#}"),
-                });
-            } else if of_type(target, &path)
-                && unchanged_since(&path, cutoff)
-                && !self
+            let allowed = match safety::removable_match(&path, self.home, &self.tmp) {
+                Ok(allowed) => allowed,
+                Err(refusal) => {
+                    self.skipped.push(Skipped {
+                        path,
+                        reason: format!("{refusal:#}"),
+                    });
+                    continue;
+                }
+            };
+            if !of_type(target, &path)
+                || !unchanged_since(&path, cutoff)
+                || self
                     .candidates
                     .last()
                     .is_some_and(|outer| path.starts_with(&outer.path))
             {
-                self.candidates.push(Candidate {
-                    path,
-                    size: Size::ZERO,
-                });
+                continue;
             }
+            // shortcut: the working folders are read once, so a process that moves in after the plan isn't seen.
+            if let Allowed::InsideTmp { entry } = allowed {
+                let uid = self.tmp.uid;
+                match self
+                    .working_folders
+                    .get_or_insert_with(|| working_folders(uid))
+                {
+                    Ok(folders) if folders.iter().any(|folder| folder.starts_with(&entry)) => {
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        self.candidates.clear();
+                        return;
+                    }
+                }
+            }
+            self.candidates.push(Candidate {
+                path,
+                size: Size::ZERO,
+            });
         }
         if self.candidates.is_empty() {
             return;
@@ -168,9 +201,9 @@ impl Target for Paths<'_> {
     }
 
     fn apply(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let (cutoff, home, target) = (self.cutoff, self.home, self.target);
+        let (cutoff, home, target, tmp) = (self.cutoff, self.home, self.target, &self.tmp);
         let recheck = |path: &Path| -> Result<bool> {
-            inside_home(path, home)?;
+            safety::removable_match(path, home, tmp)?;
             Ok(of_type(target, path) && unchanged_since(path, cutoff))
         };
         let batch = Batch {
@@ -183,6 +216,7 @@ impl Target for Paths<'_> {
             activity: REMOVING,
             items: self.items(),
             home: self.home,
+            tmp: Some(tmp),
             recheck: &recheck,
         };
         self.removal.ask(prompt, batch)
@@ -205,17 +239,81 @@ impl Target for Paths<'_> {
     }
 }
 
-/// The `$HOME` guard for a match: what it resolves to and the folder that holds it both stay
-/// inside home.
-fn inside_home(path: &Path, home: &Path) -> Result<()> {
-    safety::removable(path, home)?;
-    safety::removable_entry(path, home)?;
-    Ok(())
+/// The working folders of the user's running processes, from one `lsof` call.
+fn working_folders(uid: u32) -> Result<Vec<PathBuf>> {
+    let mut lsof = Command::new("/usr/sbin/lsof");
+    lsof.args(["-a", "-d", "cwd", "-u", &uid.to_string(), "-Fn"]);
+    let Some(output) =
+        detached::run(&mut lsof, detached::deadline(), || false).context("can't run lsof")?
+    else {
+        bail!(
+            "lsof got no answer within {}",
+            detached::seconds(detached::deadline())
+        );
+    };
+    if !output.status.success() {
+        bail!(
+            "lsof exited with {}",
+            output
+                .status
+                .code()
+                .map_or_else(|| "a signal".to_owned(), |code| format!("code {code}"))
+        );
+    }
+    Ok(output
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"n"))
+        .flat_map(names)
+        .collect())
 }
 
-/// Whether `path` is of the type the target removes, read without following a symlink.
+/// The paths an `lsof` name field may print; `^` stays as is, so a caret form may be literal.
+fn names(field: &[u8]) -> Vec<PathBuf> {
+    let mut names = vec![unescaped(field, false)];
+    let with_controls = unescaped(field, true);
+    if with_controls != names[0] {
+        names.push(with_controls);
+    }
+    names
+}
+
+/// `field` with lsof's escapes decoded: `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, `\xNN`, and with
+/// `carets`, `^@` to `^_` and `^?`.
+fn unescaped(field: &[u8], carets: bool) -> PathBuf {
+    let mut bytes = Vec::with_capacity(field.len());
+    let mut i = 0;
+    while i < field.len() {
+        let (byte, width) = match (field[i], field.get(i + 1).copied()) {
+            (b'\\', Some(b'x')) => field
+                .get(i + 2..i + 4)
+                .and_then(hex)
+                .map_or((b'\\', 1), |byte| (byte, 4)),
+            (b'\\', Some(b'\\')) => (b'\\', 2),
+            (b'\\', Some(b'b')) => (0x08, 2),
+            (b'\\', Some(b'f')) => (0x0c, 2),
+            (b'\\', Some(b'n')) => (b'\n', 2),
+            (b'\\', Some(b'r')) => (b'\r', 2),
+            (b'\\', Some(b't')) => (b'\t', 2),
+            (b'^', Some(control @ (b'@'..=b'_' | b'?'))) if carets => (control ^ 0x40, 2),
+            (byte, _) => (byte, 1),
+        };
+        bytes.push(byte);
+        i += width;
+    }
+    PathBuf::from(OsStr::from_bytes(&bytes))
+}
+
+fn hex(digits: &[u8]) -> Option<u8> {
+    u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+}
+
+/// Whether `path` is of the type the target removes, read without following a symlink; a socket,
+/// or a folder that holds one, never is.
 fn of_type(target: &PathTarget, path: &Path) -> bool {
-    !target.files_only || fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+    let typed = !target.files_only
+        || fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file());
+    typed && !safety::any_inside(path, &|_, file_type| file_type.is_socket()).unwrap_or(true)
 }
 
 /// Whether nothing at `path`, or anywhere inside it when it is a folder, changed since `cutoff`;
@@ -297,6 +395,25 @@ impl Render for Listing<'_> {
                 writeln!(f, "  {folder:<folder_width$}  {muted}{reason}{muted:#}")?;
             }
         }
+        if let Some(Err(error)) = &paths.working_folders {
+            writeln!(f)?;
+            let heading = decision.style(style::HEADING);
+            writeln!(f, "{heading}Skipped checks{heading:#}")?;
+            let error = display::escaped(&format!("{error:#}"));
+            writeln!(
+                f,
+                "  {}: can't list the working folders: {error}",
+                paths.name
+            )?;
+            plan::write_hint(
+                f,
+                decision,
+                &format!(
+                    "check that lsof runs, or set enabled = false in [targets.{}]",
+                    paths.name
+                ),
+            )?;
+        }
         if !paths.failures.is_empty() {
             writeln!(f)?;
             entries::failed(&paths.failures, paths.home).render(f, decision)?;
@@ -313,6 +430,7 @@ fn widest<'a>(column: impl Iterator<Item = &'a String>) -> usize {
 mod tests {
     use std::fs::File;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::net::UnixListener;
     use std::time::Duration;
 
     use super::*;
@@ -385,6 +503,175 @@ mod tests {
         let mut paths = Paths::new(target, &home.home);
         paths.plan(&Silent);
         paths
+    }
+
+    /// A target whose patterns sit in a stand-in for `/private/tmp`, inside `home.outside`.
+    fn tmp_target(home: &Home, patterns: &[&str]) -> (PathTarget, Tmp) {
+        let tmp = Tmp {
+            root: home.outside.join("tmp"),
+            uid: rustix::process::getuid().as_raw(),
+            tmpdir: None,
+        };
+        fs::create_dir_all(&tmp.root).unwrap();
+        let target = PathTarget {
+            name: "tmp".to_owned(),
+            patterns: patterns
+                .iter()
+                .map(|pattern| tmp.root.join(pattern))
+                .collect(),
+            older_than: DAY,
+            ..home.target(&[])
+        };
+        (target, tmp)
+    }
+
+    fn planned_in_tmp<'a>(
+        target: &'a PathTarget,
+        home: &'a Home,
+        tmp: &Tmp,
+        working_folders: Vec<PathBuf>,
+    ) -> Paths<'a> {
+        let mut paths = Paths::new(target, &home.home);
+        paths.tmp = tmp.clone();
+        paths.working_folders = Some(Ok(working_folders));
+        paths.plan(&Silent);
+        paths
+    }
+
+    fn old_folder(path: &Path) {
+        fs::create_dir_all(path).unwrap();
+        age_path(path, OLD);
+    }
+
+    #[test]
+    fn an_old_entry_in_tmp_that_the_user_owns_is_planned_and_removed() {
+        let home = Home::new();
+        let (target, tmp) = tmp_target(&home, &["*"]);
+        let entry = tmp.root.join("pytest-of-someone");
+        old_folder(&entry);
+        let mut paths = planned_in_tmp(&target, &home, &tmp, Vec::new());
+        assert_eq!(paths.candidates.len(), 1, "{:?}", paths.skipped);
+
+        let (_, applied) = apply(&mut paths, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert!(!entry.exists());
+        assert!(tmp.root.exists());
+    }
+
+    #[test]
+    fn an_entry_that_holds_a_working_folder_stays_and_its_idle_sibling_goes() {
+        let home = Home::new();
+        let (target, tmp) = tmp_target(&home, &["*", "claude-*/*/*"]);
+        let busy = tmp.root.join("claude-501/project/busy");
+        let idle = tmp.root.join("claude-501/project/idle");
+        old_folder(&busy.join("scratchpad"));
+        for folder in [&busy, &idle, &tmp.root.join("claude-501/project")] {
+            old_folder(folder);
+        }
+        age_path(&tmp.root.join("claude-501"), OLD);
+        let shell = tmp.root.join("claude-501/project/busy/scratchpad");
+
+        let paths = planned_in_tmp(&target, &home, &tmp, vec![shell]);
+
+        let planned: Vec<&Path> = paths.candidates.iter().map(|c| &*c.path).collect();
+        assert_eq!(planned, [&*idle]);
+    }
+
+    #[test]
+    fn an_entry_that_is_a_working_folder_stays() {
+        let home = Home::new();
+        let (target, tmp) = tmp_target(&home, &["*"]);
+        let entry = tmp.root.join("build");
+        old_folder(&entry);
+
+        let paths = planned_in_tmp(&target, &home, &tmp, vec![entry]);
+
+        assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+    }
+
+    #[test]
+    fn a_failed_working_folder_lookup_skips_the_target_as_a_skipped_check() {
+        let home = Home::new();
+        let (target, tmp) = tmp_target(&home, &["*"]);
+        old_folder(&tmp.root.join("build"));
+        let mut paths = Paths::new(&target, &home.home);
+        paths.tmp = tmp;
+        paths.working_folders = Some(Err(anyhow::anyhow!("lsof exited with code 1")));
+
+        paths.plan(&Silent);
+
+        assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+        assert_eq!(
+            render(&*paths.listing(VIEW)),
+            "\nSkipped checks\n  tmp: can't list the working folders: lsof exited with code 1\n    \
+             hint: check that lsof runs, or set enabled = false in [targets.tmp]\n"
+        );
+        assert!(!paths.has_failed_steps());
+    }
+
+    #[test]
+    fn a_target_with_no_match_in_tmp_asks_lsof_nothing() {
+        let home = Home::new();
+        home.file("logs/one.log", 10, OLD);
+        let target = home.target(&["logs/*"]);
+
+        let paths = planned(&target, &home);
+
+        assert!(paths.working_folders.is_none());
+        assert_eq!(paths.candidates.len(), 1);
+    }
+
+    #[test]
+    fn lsof_lists_the_working_folder_of_this_process() {
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+
+        let folders = working_folders(rustix::process::getuid().as_raw()).unwrap();
+
+        assert!(folders.contains(&here), "{here:?} not in {folders:?}");
+    }
+
+    #[test]
+    fn a_socket_is_never_matched() {
+        let home = Home::new();
+        let (target, tmp) = tmp_target(&home, &["*"]);
+        let target = PathTarget {
+            older_than: Duration::ZERO,
+            ..target
+        };
+        let _listener = UnixListener::bind(tmp.root.join("agent.sock")).unwrap();
+
+        let paths = planned_in_tmp(&target, &home, &tmp, Vec::new());
+
+        assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+    }
+
+    #[test]
+    fn a_folder_that_holds_a_socket_is_never_matched() {
+        let home = Home::new();
+        let (target, tmp) = tmp_target(&home, &["*"]);
+        let target = PathTarget {
+            older_than: Duration::ZERO,
+            ..target
+        };
+        fs::create_dir(tmp.root.join("tmux-501")).unwrap();
+        let _listener = UnixListener::bind(tmp.root.join("tmux-501/default")).unwrap();
+
+        let paths = planned_in_tmp(&target, &home, &tmp, Vec::new());
+
+        assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+    }
+
+    #[test]
+    fn a_name_from_lsof_is_unescaped() {
+        let decoded = |name: &[u8]| -> Vec<PathBuf> { names(name).into_iter().collect() };
+
+        assert_eq!(decoded(br"/t/caf\xc3\xa9"), [PathBuf::from("/t/café")]);
+        assert_eq!(decoded(br"/t/a\\b\tc"), [PathBuf::from("/t/a\\b\tc")]);
+        assert_eq!(
+            decoded(b"/t/c^@d"),
+            [PathBuf::from("/t/c^@d"), PathBuf::from("/t/c\0d")]
+        );
     }
 
     fn candidates(paths: &Paths, home: &Home) -> Vec<String> {

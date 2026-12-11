@@ -35,6 +35,7 @@ impl Env {
         command
             .env("HOME", self.home())
             .env("PATH", self.home().join("bin"))
+            .env("BALAI_TEST_TMP", self.home().join("tmp"))
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CLICOLOR_FORCE");
         command

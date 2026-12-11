@@ -1,8 +1,117 @@
+use std::env;
+use std::fs::{self, FileType};
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 pub const OUTSIDE_HOME: &str = "outside your home folder";
+pub const TMP: &str = "/private/tmp";
+
+/// `/private/tmp`, or `BALAI_TEST_TMP` in a debug build.
+pub fn tmp_root() -> PathBuf {
+    env::var_os("BALAI_TEST_TMP")
+        .filter(|_| cfg!(debug_assertions))
+        .map_or_else(|| PathBuf::from(TMP), PathBuf::from)
+}
+
+/// The folder outside home where a path target may remove the current user's entries.
+#[derive(Debug, Clone)]
+pub struct Tmp {
+    pub root: PathBuf,
+    pub uid: u32,
+    /// `$TMPDIR` resolved, which stays with the apps that keep live state there.
+    pub tmpdir: Option<PathBuf>,
+}
+
+impl Tmp {
+    pub fn system() -> Self {
+        Self {
+            root: tmp_root(),
+            uid: rustix::process::getuid().as_raw(),
+            tmpdir: env::var_os("TMPDIR").and_then(|tmpdir| Path::new(&tmpdir).canonicalize().ok()),
+        }
+    }
+
+    /// Whether `resolved` is an entry inside the folder; fails on the folder itself and on an
+    /// entry another user owns.
+    fn holds(&self, resolved: &Path) -> Result<bool> {
+        if resolved == self.root {
+            bail!("refused to remove {} itself", self.root.display());
+        }
+        if !resolved.starts_with(&self.root) {
+            return Ok(false);
+        }
+        let metadata = fs::symlink_metadata(resolved)
+            .with_context(|| format!("can't resolve {}", resolved.display()))?;
+        if metadata.uid() != self.uid {
+            bail!("refused to remove a path another user owns");
+        }
+        Ok(true)
+    }
+}
+
+/// Where a path target's match may be removed from.
+#[derive(Debug, PartialEq)]
+pub enum Allowed {
+    InsideHome,
+    /// `entry` is the match with the folder that holds it resolved.
+    InsideTmp {
+        entry: PathBuf,
+    },
+}
+
+/// The rule for a path target's match: what it resolves to and the folder that holds it both
+/// stay inside home, or inside `tmp` as entries the current user owns.
+pub fn removable_match(path: &Path, home: &Path, tmp: &Tmp) -> Result<Allowed> {
+    let resolved = path
+        .canonicalize()
+        .with_context(|| format!("can't resolve {}", path.display()))?;
+    if !tmp.holds(&resolved)? {
+        inside_home(resolved, home)?;
+    }
+    let entry = removable_entry(path, home, Some(tmp))?;
+    if !entry.starts_with(&tmp.root) {
+        return Ok(Allowed::InsideHome);
+    }
+    if tmp
+        .tmpdir
+        .as_ref()
+        .is_some_and(|tmpdir| entry.starts_with(tmpdir) || tmpdir.starts_with(&entry))
+    {
+        bail!("refused to remove $TMPDIR or a path in it");
+    }
+    let inside_a_checkout = entry
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != tmp.root)
+        .any(|folder| fs::symlink_metadata(folder.join(".git")).is_ok());
+    let holds_a_checkout = inside_a_checkout
+        || any_inside(&entry, &|found, _| found.ends_with(".git"))
+            .with_context(|| format!("can't read {}", entry.display()))?;
+    if holds_a_checkout {
+        bail!("refused to remove a git checkout {OUTSIDE_HOME}");
+    }
+    Ok(Allowed::InsideTmp { entry })
+}
+
+/// Whether `found` holds for `path` or, when it is a folder, for anything inside it, read
+/// without following a symlink.
+pub fn any_inside(path: &Path, found: &dyn Fn(&Path, FileType) -> bool) -> io::Result<bool> {
+    let file_type = fs::symlink_metadata(path)?.file_type();
+    if found(path, file_type) {
+        return Ok(true);
+    }
+    if file_type.is_dir() {
+        for entry in fs::read_dir(path)? {
+            if any_inside(&entry?.path(), found)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
 
 pub fn removable(path: &Path, home: &Path) -> Result<PathBuf> {
     let resolved = path
@@ -12,14 +121,23 @@ pub fn removable(path: &Path, home: &Path) -> Result<PathBuf> {
 }
 
 /// Resolves only the folder that holds `path`, so removing a symlink removes the link itself.
-pub fn removable_entry(path: &Path, home: &Path) -> Result<PathBuf> {
+/// With `tmp`, an entry the current user owns inside it may go too.
+pub fn removable_entry(path: &Path, home: &Path, tmp: Option<&Tmp>) -> Result<PathBuf> {
+    let entry = resolved_entry(path)?;
+    match tmp {
+        Some(tmp) if tmp.holds(&entry)? => Ok(entry),
+        _ => inside_home(entry, home),
+    }
+}
+
+fn resolved_entry(path: &Path) -> Result<PathBuf> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         bail!("can't resolve {}", path.display());
     };
     let folder = folder
         .canonicalize()
         .with_context(|| format!("can't resolve {}", path.display()))?;
-    inside_home(folder.join(name), home)
+    Ok(folder.join(name))
 }
 
 fn inside_home(resolved: PathBuf, home: &Path) -> Result<PathBuf> {
@@ -108,7 +226,7 @@ mod tests {
         let link = dirs.home.join("work/link");
         symlink(dirs.home.join("work/feature"), &link).unwrap();
 
-        assert_eq!(removable_entry(&link, &dirs.home).unwrap(), link);
+        assert_eq!(removable_entry(&link, &dirs.home, None).unwrap(), link);
     }
 
     #[test]
@@ -119,7 +237,7 @@ mod tests {
 
         let error = format!(
             "{:#}",
-            removable_entry(&dirs.home.join("elsewhere/entry"), &dirs.home).unwrap_err()
+            removable_entry(&dirs.home.join("elsewhere/entry"), &dirs.home, None).unwrap_err()
         );
 
         assert!(error.contains("outside your home folder"), "{error}");
@@ -131,10 +249,142 @@ mod tests {
 
         let error = format!(
             "{:#}",
-            removable_entry(&dirs.home.join("work/.."), &dirs.home).unwrap_err()
+            removable_entry(&dirs.home.join("work/.."), &dirs.home, None).unwrap_err()
         );
 
         assert!(error.contains("can't resolve"), "{error}");
+    }
+
+    fn tmp(dirs: &Dirs) -> Tmp {
+        let root = dirs.outside.join("tmp");
+        fs::create_dir_all(&root).unwrap();
+        Tmp {
+            root,
+            uid: rustix::process::getuid().as_raw(),
+            tmpdir: None,
+        }
+    }
+
+    fn match_refusal(path: &Path, dirs: &Dirs, tmp: &Tmp) -> String {
+        format!("{:#}", removable_match(path, &dirs.home, tmp).unwrap_err())
+    }
+
+    #[test]
+    fn a_match_inside_home_is_allowed_as_inside_home() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+
+        let allowed = removable_match(&dirs.home.join("work/feature"), &dirs.home, &tmp);
+
+        assert_eq!(allowed.unwrap(), Allowed::InsideHome);
+    }
+
+    #[test]
+    fn a_match_inside_tmp_that_the_user_owns_is_allowed() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+        let entry = tmp.root.join("claude-501/project/session");
+        fs::create_dir_all(&entry).unwrap();
+
+        let allowed = removable_match(&entry, &dirs.home, &tmp);
+
+        assert_eq!(allowed.unwrap(), Allowed::InsideTmp { entry });
+    }
+
+    #[test]
+    fn an_entry_in_tmp_that_holds_a_git_checkout_is_refused() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+        let entry = tmp.root.join("agent");
+        fs::create_dir_all(entry.join("worktree")).unwrap();
+        fs::write(entry.join("worktree/.git"), "gitdir: /elsewhere\n").unwrap();
+
+        let error = match_refusal(&entry, &dirs, &tmp);
+
+        assert!(error.contains("git checkout"), "{error}");
+    }
+
+    #[test]
+    fn a_match_inside_a_git_checkout_in_tmp_is_refused() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+        let checkout = tmp.root.join("agent/worktree");
+        fs::create_dir_all(checkout.join("results")).unwrap();
+        fs::write(checkout.join(".git"), "gitdir: /elsewhere\n").unwrap();
+
+        let error = match_refusal(&checkout.join("results"), &dirs, &tmp);
+
+        assert!(error.contains("git checkout"), "{error}");
+    }
+
+    #[test]
+    fn tmpdir_an_entry_that_holds_it_and_an_entry_inside_it_are_refused() {
+        let dirs = dirs();
+        let mut tmp = tmp(&dirs);
+        let tmpdir = tmp.root.join("short/tmpdir");
+        fs::create_dir_all(tmpdir.join("cache")).unwrap();
+        tmp.tmpdir = Some(tmpdir.clone());
+
+        for path in [&tmpdir, &tmp.root.join("short"), &tmpdir.join("cache")] {
+            let error = match_refusal(path, &dirs, &tmp);
+
+            assert!(error.contains("$TMPDIR"), "{error}");
+        }
+    }
+
+    #[test]
+    fn tmp_itself_is_refused() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+
+        let error = match_refusal(&tmp.root, &dirs, &tmp);
+
+        assert!(error.contains("refused to remove"), "{error}");
+        assert!(error.contains("itself"), "{error}");
+    }
+
+    #[test]
+    fn a_match_inside_tmp_that_another_user_owns_is_refused() {
+        let dirs = dirs();
+        let mut tmp = tmp(&dirs);
+        let entry = tmp.root.join("theirs");
+        fs::create_dir(&entry).unwrap();
+        tmp.uid += 1;
+
+        let error = match_refusal(&entry, &dirs, &tmp);
+
+        assert!(error.contains("another user owns"), "{error}");
+    }
+
+    #[test]
+    fn a_symlink_in_tmp_that_resolves_outside_home_and_tmp_is_refused() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+        let link = tmp.root.join("link");
+        symlink(&dirs.outside, &link).unwrap();
+
+        let error = match_refusal(&link, &dirs, &tmp);
+
+        assert!(error.contains("outside your home folder"), "{error}");
+    }
+
+    #[test]
+    fn a_match_outside_home_and_tmp_is_refused() {
+        let dirs = dirs();
+        let tmp = tmp(&dirs);
+
+        let error = match_refusal(&dirs.outside, &dirs, &tmp);
+
+        assert!(error.contains("outside your home folder"), "{error}");
+    }
+
+    #[test]
+    fn the_worktree_rule_takes_no_tmp_exception() {
+        let dirs = dirs();
+        let entry = tmp(&dirs).root.join("worktree");
+        fs::create_dir(&entry).unwrap();
+
+        assert!(refusal(&entry, &dirs.home).contains("outside your home folder"));
     }
 
     #[test]

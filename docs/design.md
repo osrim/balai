@@ -170,9 +170,9 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
 - Each target has its own table, `[targets.<name>]`. `enabled = false` turns
   the target off. A built-in target's table uses the target's name, such as
   `[targets.worktrunk-trash]`. Every table takes `unattended`, which defaults
-  to `true` for the built-in targets except `containers`, and to `false` for
-  `containers` and for every target a user adds. An unattended run runs only
-  the targets where it is `true`. The worktrees table also takes `idle_days`
+  to `true` for the built-in targets except `containers` and `tmp`, and to
+  `false` for `containers`, `tmp` and every target a user adds. An unattended
+  run runs only the targets where it is `true`. The worktrees table also takes `idle_days`
   and `unattended_fetch`, which defaults to `false`, and the Worktrunk trash,
   git temporary files and container tables also take `enabled`. A user's table for a built-in target overrides
   only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
@@ -271,7 +271,8 @@ inferred and needs a source before it's built.
   to the last file of a folder, changed within that age. balai lists a match
   inside another old match once, as part of it. `type = "file"` limits the
   target to regular files: the plan leaves out a match of another type, such
-  as a folder or a symlink. Without `type`, a match of any type goes.
+  as a folder or a symlink. Without `type`, a match of any type goes, except a
+  socket or a folder that holds one, which no path target matches.
 - Two path targets are built in and on by default: `codex-tmp` removes
   Codex's temporary checkouts, `~/.codex/.tmp/git-*`, and `t3-logs` removes
   the log files in T3 Code's logs folder, `~/.t3/userdata/logs/*`, and in its
@@ -287,13 +288,16 @@ inferred and needs a source before it's built.
   unattended by default. It removes what agents and test runners leave in
   `/private/tmp` after 1 day: its entries, `/private/tmp/*`, and each Claude
   Code session folder, `/private/tmp/claude-*/*/*`, since the `claude-<uid>`
-  folder stays fresh while any session runs. It never matches a socket, and it
+  folder stays fresh while any session runs. It never matches a socket or a
+  folder that holds one, and it
   skips an entry that a running process of the current user has as its
-  working folder, which one `lsof -a -d cwd -u <uid>` call lists. When that
-  call fails, balai skips the target and reports a skipped check. macOS
+  working folder, or that holds such a folder, from the folders one
+  `lsof -a -d cwd -u <uid>` call lists. When that call fails, balai skips
+  the target and reports a skipped check. macOS
   deletes these files after 3 days or on restart; the target shortens the
   wait. `$TMPDIR` stays with macOS, because running apps keep live state
-  there.
+  there. An unattended run reads the `$TMPDIR` launchd gives it, not one
+  that only a shell sets.
 - A command target's `command` and optional `dry_run` are argument lists that
   balai runs without a shell. They run from the home folder, whatever folder
   balai started in, so an unattended run plans the same as an interactive one.
@@ -773,7 +777,9 @@ its prompt on the normal screen.
   files wherever they can write, such as `brew autoremove` in
   `/opt/homebrew`, or inside a VM. One exception: a path target may remove
   an entry inside `/private/tmp` that the current user owns, but never
-  `/private/tmp` itself. Worktrees get no such exception.
+  `/private/tmp` itself, nor an entry that is, holds, or sits inside a git
+  checkout, nor `$TMPDIR`, an entry that holds it, or an entry inside it.
+  Worktrees get no such exception.
   balai checks a worktree against this rule twice. When it builds the plan,
   it lists a clean landed worktree outside `$HOME` as skipped, which keeps
   exit code 0. Right before each removal, including a review's Delete, it
