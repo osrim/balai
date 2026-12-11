@@ -5,6 +5,7 @@ use std::iter;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use anstyle::Style;
 use anyhow::{Context, Result, bail};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
@@ -56,13 +57,18 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     let path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     let shown = display::folder(&path, &home);
     let text = read_text(&path)?;
+    let decision = screen.decisions().1;
     let config = if path.exists() {
         config::read(&path, &home)?
     } else {
+        let about = format!(
+            "A few questions, then you're set. Nothing is removed here.\n\
+             Answers are saved to {shown}"
+        );
         screen.show(&format!(
-            "Welcome to balai\n\
-             A few questions, then you're set. Nothing is removed here.\n\
-             Answers are saved to {shown}\n\n"
+            "{}\n{}\n\n",
+            painted("Welcome to balai", style::HEADING, decision),
+            painted(&about, style::MUTED, decision)
         ))?;
         config::defaults(&home)
     };
@@ -72,7 +78,8 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     let answers = match ask(&mut terminal, &config, &document, &home, current_schedule) {
         Ok(answers) => answers,
         Err(error) if error.is::<Left>() || error.is::<Interrupted>() => {
-            terminal.screen.show(&"Nothing saved.\n".to_owned())?;
+            let nothing = painted("Nothing saved.", style::MUTED, decision);
+            terminal.screen.show(&format!("{nothing}\n"))?;
             return Ok(if error.is::<Left>() {
                 SUCCEEDED
             } else {
@@ -90,19 +97,33 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     }
     fs::write(&path, document.to_string()).with_context(|| format!("can't write {shown}"))?;
     weekly_check::write_date(&home)?;
-    terminal.screen.show(&format!("\nSaved to {shown}\n"))?;
+    let saved = painted(&format!("Saved to {shown}"), style::DONE, decision);
+    terminal.screen.show(&format!("\n{saved}\n"))?;
     match (answers.schedule, current_schedule) {
         (Some(schedule), _) => schedule::turn_on(&home, schedule)?,
         (None, Some(_)) => schedule::turn_off(&home)?,
         (None, None) => {}
     }
-    let dry_run = if answers.schedule.is_some() {
-        "See what the automatic run would remove: balai clean --unattended --dry-run"
+    let (dry_run, command) = if answers.schedule.is_some() {
+        (
+            "See what the automatic run would remove:",
+            "balai clean --unattended --dry-run",
+        )
     } else {
-        "See what Clean would remove: balai clean --dry-run"
+        ("See what Clean would remove:", "balai clean --dry-run")
     };
-    terminal.screen.show(&format!("{dry_run}\n"))?;
+    let command = painted(command, style::COMMAND, decision);
+    terminal.screen.show(&format!("{dry_run} {command}\n"))?;
     Ok(SUCCEEDED)
+}
+
+/// Each line of `text` in `role`, so a line read alone keeps its colour.
+fn painted(text: &str, role: Style, decision: Decision) -> String {
+    let role = decision.style(role);
+    text.lines()
+        .map(|line| format!("{role}{line}{role:#}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The config's text, empty when there is no config yet.
@@ -219,6 +240,8 @@ fn ask_schedule(terminal: &mut Terminal, current: Option<Schedule>) -> Result<Op
     let mut time = current.map_or(Time::NOON, |schedule| schedule.time);
     let mut days = current.map(|schedule| schedule.days);
     let lines = display::wrap(SCHEDULE_EXPLANATION, terminal.width()).join("\n");
+    let decision = terminal.screen.decisions().1;
+    let lines = painted(&lines, style::MUTED, decision);
     terminal.screen.show(&format!("\n{lines}\n"))?;
     loop {
         let on = |days| ScheduleChoice::On(Schedule { days, time });
@@ -261,10 +284,13 @@ fn ask_time(terminal: &mut Terminal) -> Result<Option<Time>> {
         if let Some(time) = Time::parse(typed) {
             return Ok(Some(time));
         }
-        terminal.screen.show(&format!(
-            "{} isn't a time. Type it as HH:MM, such as 09:30\n",
+        let refused = format!(
+            "{} isn't a time. Type it as HH:MM, such as 09:30",
             display::escaped(typed)
-        ))?;
+        );
+        let decision = terminal.screen.decisions().1;
+        let refused = painted(&refused, style::WARN, decision);
+        terminal.screen.show(&format!("{refused}\n"))?;
     }
 }
 
@@ -385,13 +411,15 @@ fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(Strin
 }
 
 fn ask_fetch(terminal: &mut Terminal, config: &Config) -> Result<bool> {
-    let mut explanation = vec![FETCH_EXPLANATION];
+    let mut explanation = vec![(FETCH_EXPLANATION, style::MUTED)];
     if env::var_os("SSH_AUTH_SOCK").is_some_and(|socket| !is_launchds(Path::new(&socket))) {
-        explanation.push(SHELL_AGENT_WARNING);
+        explanation.push((SHELL_AGENT_WARNING, style::WARN));
     }
     let width = terminal.width();
-    for paragraph in explanation {
+    let decision = terminal.screen.decisions().1;
+    for (paragraph, role) in explanation {
         let lines = display::wrap(paragraph, width).join("\n");
+        let lines = painted(&lines, role, decision);
         terminal.screen.show(&format!("\n{lines}\n"))?;
     }
     let fetch = if config.targets.worktrees.unattended_fetch {
@@ -516,6 +544,7 @@ fn scan_folder_rows(
 
 /// The checklist rows, in columns: the folder, the change, the sources and the repositories.
 fn folder_rows(rows: &[Row], decision: Decision) -> Vec<question::Row> {
+    let muted = decision.style(style::MUTED);
     let columns: Vec<[String; 4]> = rows
         .iter()
         .map(|row| {
@@ -524,7 +553,9 @@ fn folder_rows(rows: &[Row], decision: Decision) -> Vec<question::Row> {
                 row.change(decision),
                 row.sources(),
                 row.repositories
-                    .map(|repositories| display::count(repositories, "repo"))
+                    .map(|repositories| {
+                        format!("{muted}{}{muted:#}", display::count(repositories, "repo"))
+                    })
                     .unwrap_or_default(),
             ]
         })
@@ -572,39 +603,17 @@ impl Row {
 
     /// The line about the row while it has `mark`.
     fn about(&self, mark: Mark) -> String {
-        let (depth, state) = match (&self.origin, mark) {
-            (Origin::Configured { .. }, Mark::Unchecked) => (
-                None,
-                Some("Unchecked, balai stops looking here.".to_owned()),
-            ),
+        let depth = match (&self.origin, mark) {
+            (Origin::Configured { .. } | Origin::Typed(_), Mark::Unchecked) => None,
             (
                 Origin::Configured {
                     raise: Some(raise), ..
                 },
                 Mark::Checked,
-            ) => (Some(raise.change.depth()), None),
-            (
-                Origin::Configured {
-                    depth,
-                    raise: Some(_),
-                    ..
-                },
-                Mark::Kept,
-            ) => (
-                Some(*depth),
-                Some(format!(
-                    "Stays at {}, balai asks again next week.",
-                    display::count(depth.get() as usize, "level")
-                )),
-            ),
-            (Origin::Configured { depth, .. }, _) => (Some(*depth), None),
-            (Origin::Suggested(suggested), Mark::Checked) => (Some(suggested.change.depth()), None),
-            (Origin::Suggested(suggested), _) => (
-                Some(suggested.change.depth()),
-                Some("Unchecked, balai asks again next week.".to_owned()),
-            ),
-            (Origin::Typed(_), Mark::Checked) => (Some(NonZeroU32::MIN), None),
-            (Origin::Typed(_), _) => (None, Some("Unchecked, not added.".to_owned())),
+            ) => Some(raise.change.depth()),
+            (Origin::Configured { depth, .. }, _) => Some(*depth),
+            (Origin::Suggested(suggested), _) => Some(suggested.change.depth()),
+            (Origin::Typed(_), _) => Some(NonZeroU32::MIN),
         };
         let sources = self
             .suggested()
@@ -629,14 +638,10 @@ impl Row {
         .into_iter()
         .flatten()
         .collect();
-        let about = if parts.is_empty() {
+        if parts.is_empty() {
             format!("{}.", self.shown)
         } else {
             format!("{}: {}.", self.shown, parts.join(", "))
-        };
-        match state {
-            Some(state) => format!("{about} {state}"),
-            None => about,
         }
     }
 }
@@ -1277,6 +1282,17 @@ mod tests {
     }
 
     #[test]
+    fn with_colour_a_row_dims_its_repository_count() {
+        let rows = [configured("~/code", None, 3)];
+        let muted = style::MUTED;
+
+        assert_eq!(
+            folder_rows(&rows, crate::test_support::STYLED)[0].text,
+            format!("~/code  {muted}3 repos{muted:#}")
+        );
+    }
+
+    #[test]
     fn the_line_about_a_row_names_its_sources_repositories_depth_and_state() {
         let raised = configured(
             "~/worktrees",
@@ -1311,14 +1327,12 @@ mod tests {
             ],
             [
                 "~/worktrees: used by Conductor, 2 repos, looks 2 levels deep.",
-                "~/worktrees: used by Conductor, 2 repos, looks 1 level deep. Stays at 1 level, \
-                 balai asks again next week.",
-                "~/worktrees: used by Conductor, 2 repos. Unchecked, balai stops looking here.",
+                "~/worktrees: used by Conductor, 2 repos, looks 1 level deep.",
+                "~/worktrees: used by Conductor, 2 repos.",
                 "~/code: 3 repos, looks 1 level deep.",
-                "~/code: 3 repos. Unchecked, balai stops looking here.",
+                "~/code: 3 repos.",
                 "~/.windsurf/worktrees: used by Windsurf, 14 repos, looks 2 levels deep.",
-                "~/.windsurf/worktrees: used by Windsurf, 14 repos, looks 2 levels deep. \
-                 Unchecked, balai asks again next week.",
+                "~/.windsurf/worktrees: used by Windsurf, 14 repos, looks 2 levels deep.",
             ]
         );
     }

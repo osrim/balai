@@ -43,6 +43,7 @@ mod test_support;
 
 use std::env;
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::mem;
 use std::path::Path;
@@ -56,21 +57,21 @@ use console::{Key, Term};
 use discovery::FailedRead;
 use error::{Hinted, Report};
 use plan::{DryRunFooter, Plan, SkippedCheck};
-use progress::{Phase, Progress};
+use progress::{End, Phase, Progress};
 use prompt::{Applying, Asked, Interrupted, Left};
 use question::{Field, Pressed};
 use run_log::RunLog;
 use run_record::{LeftBehind, Record, SetupError};
 use rustix::termios::{self, QueueSelector};
 use scope::NoMatch;
-use screen::{Render, Screen};
+use screen::{Render, Screen, Styled};
 use size::Size;
 use target::command::{Cleanup, Deadlines};
 use target::containers::{Containers, Runtime};
 use target::git_tmp::GitTmp;
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
-use target::{Completion, FreedTotal, LeftOut, PlanTotal, Target, View};
+use target::{Completion, Detail, FreedTotal, LeftOut, PlanTotal, Target, View};
 use term::Decision;
 
 const SUCCEEDED: u8 = 0;
@@ -87,7 +88,7 @@ fn main() -> ExitCode {
     let (stdout, stderr) = screen.decisions();
     let ran = match cli::parse(stdout, stderr).command {
         None => home::run(&env, &mut screen),
-        Some(Command::Clean(args)) => clean(&args, &env, &mut screen),
+        Some(Command::Clean(args)) => clean(&args, &env, &mut screen).map(Cleaned::code),
         Some(Command::Setup) => setup::run(&env, &mut screen),
         Some(Command::Completion { shell }) => print_completion(shell),
     };
@@ -103,8 +104,30 @@ fn print_completion(shell: cli::Shell) -> anyhow::Result<u8> {
     Ok(SUCCEEDED)
 }
 
-fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<u8> {
+/// How `balai clean` ended, which decides where a run started from the home screen goes next.
+enum Cleaned {
+    /// Left the plan view with `q`, so nothing was removed.
+    Quit(u8),
+    /// Removed what it could and printed the summary; `details` is the summary as `--verbose`
+    /// prints it.
+    Summarized { code: u8, details: String },
+    /// Ended before a summary, or ran dry.
+    Ended(u8),
+}
+
+impl Cleaned {
+    fn code(self) -> u8 {
+        match self {
+            Self::Quit(code) | Self::Summarized { code, .. } | Self::Ended(code) => code,
+        }
+    }
+}
+
+fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Result<Cleaned> {
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
+    if args.unattended {
+        screen.leave_no_rows();
+    }
     let home = env::home_dir().context("can't find your home folder")?;
     let lock = if args.dry_run {
         None
@@ -115,9 +138,9 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
                 screen.show(&format!("{held}\n"))?;
                 if let Err(failed) = RunLog::one_line(&home, &held) {
                     screen.show(&failed)?;
-                    return Ok(FAILED);
+                    return Ok(Cleaned::Ended(FAILED));
                 }
-                return Ok(SUCCEEDED);
+                return Ok(Cleaned::Ended(SUCCEEDED));
             }
             bail!(lock::held());
         };
@@ -153,7 +176,9 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         if args.repos.is_empty() && discovers && weekly_check::is_due(&home, SystemTime::now()) {
             let mut terminal = Terminal { screen, env };
             match weekly_check::run(&mut terminal, &mut config, &config_path, &home) {
-                Err(error) if error.is::<Interrupted>() => return Ok(STOPPED_BY_CTRL_C),
+                Err(error) if error.is::<Interrupted>() => {
+                    return Ok(Cleaned::Ended(STOPPED_BY_CTRL_C));
+                }
                 checked => failed_reads = checked?,
             }
         }
@@ -166,13 +191,19 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let view = View {
         width: env.width(stdout_columns),
         dry_run: args.dry_run,
-        verbose: args.verbose,
+        detail: if args.verbose {
+            Detail::Verbose
+        } else if args.unattended && !args.dry_run {
+            Detail::Items
+        } else {
+            Detail::Short
+        },
         plan_view: false,
     };
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
         let width = env.width(stderr_columns());
         screen.show_fatal(&Report(&no_match.error(&config.scan_folders, &home, width)))?;
-        anyhow::Ok(WRONG_ARGUMENTS)
+        anyhow::Ok(Cleaned::Ended(WRONG_ARGUMENTS))
     };
     let planner = Planner {
         config: &config,
@@ -198,10 +229,10 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             work: &work,
             repos: &args.repos,
             unattended: args.unattended,
-            verbose: view.verbose,
+            verbose: view.detail == Detail::Verbose,
             width: view.width,
         })?;
-        return Ok(exit_code(!run.has_failed_steps()));
+        return Ok(Cleaned::Ended(exit_code(!run.has_failed_steps())));
     }
     let mut run = match planner.plan(env, screen) {
         Ok(run) => run,
@@ -220,7 +251,8 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
         };
         match run.ask_in_plan_view(view, questions, screen)? {
             Asked::Answered => {}
-            asked => return run.quit(asked == Asked::Stopped, screen),
+            Asked::Quit => return Ok(Cleaned::Quit(run.quit(false, screen)?)),
+            Asked::Stopped => return Ok(Cleaned::Ended(run.quit(true, screen)?)),
         }
     }
     let view = View {
@@ -231,14 +263,22 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     for target in &mut run.targets {
         target.apply(&mut terminal);
     }
-    if questions > 0 {
-        screen.print(&Completion(run.has_failed_steps()))?;
-    }
-    for target in &run.targets {
-        screen.print(&*target.outcome(view))?;
-    }
     let freed = target::run_total(run.targets.iter().map(|target| target.freed()));
-    screen.print(&FreedTotal(freed))?;
+    let summary = Summary {
+        targets: &run.targets,
+        view,
+        completion: (questions > 0).then(|| run.has_failed_steps()),
+        freed,
+    };
+    screen.print(&summary)?;
+    let full = Summary {
+        view: View {
+            detail: Detail::Verbose,
+            ..view
+        },
+        ..summary
+    };
+    let details = Styled::new(&full, screen.decisions().0).to_string();
     let mut left_behind = run.left_behind()?;
     // shortcut: a log write that fails after the record, such as the exit code's, misses it.
     left_behind.extend(screen.log_failed_step().map(|step| LeftBehind {
@@ -258,7 +298,31 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             display::folder(&run_record::path(&home), &home)
         )
     })?;
-    Ok(exit_code(!run.has_failed_steps()))
+    Ok(Cleaned::Summarized {
+        code: exit_code(!run.has_failed_steps()),
+        details,
+    })
+}
+
+/// The end of a run: the heading when it asked questions, each target's outcome, and the total.
+struct Summary<'a, 'b> {
+    targets: &'a [Box<dyn Target + 'b>],
+    view: View,
+    /// Whether a step failed, when the run asked questions and so heads its summary.
+    completion: Option<bool>,
+    freed: Option<Size>,
+}
+
+impl Render for Summary<'_, '_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        if let Some(failed) = self.completion {
+            Completion(failed).render(f, decision)?;
+        }
+        for target in self.targets {
+            target.outcome(self.view).render(f, decision)?;
+        }
+        FreedTotal(self.freed).render(f, decision)
+    }
 }
 
 /// A command that asks questions, and what it says when it has no terminal to ask in.
@@ -361,6 +425,11 @@ impl<'a> Planner<'a> {
             .collect();
         screen.start_progress(env, Phase::Discovery { scan_folders });
         let mut discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
+        screen.progress().end(End::Done(format!(
+            "Found {} in {}",
+            display::plural(discovery.repositories.len(), "repository", "repositories"),
+            display::count(self.config.scan_folders.len(), "scan folder")
+        )));
         discovery.found.skipped_checks.splice(
             0..0,
             self.failed_reads
@@ -523,8 +592,12 @@ impl Run<'_> {
             target::run_total(self.targets.iter().map(|target| target.planned_size())),
             with_questions,
         );
-        let plans_at = |width| {
-            let view = View { width, ..view };
+        let plans_at = |width, detail| {
+            let view = View {
+                width,
+                detail,
+                ..view
+            };
             let mut plans: Vec<Box<dyn Render + '_>> = self
                 .targets
                 .iter()
@@ -581,6 +654,10 @@ impl Applying for Terminal<'_> {
 
     fn records_to_terminal(&self) -> bool {
         self.screen.stdout_is_terminal()
+    }
+
+    fn leaves_rows(&self) -> bool {
+        self.screen.leaves_rows(self.env)
     }
 
     fn start_progress(&mut self, phase: Phase) {

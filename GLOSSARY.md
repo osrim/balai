@@ -103,8 +103,8 @@ _Avoid_: state, status, history
 ### Interface
 
 **Home screen**:
-What `balai` with no command opens: it starts Clean, Dry run or Setup. Errors
-and `--help` call it the menu.
+What `balai` with no command opens: it starts Clean or Setup, and a run started
+there comes back to it. Errors and `--help` call it the menu.
 _Avoid_: dashboard, launcher
 
 **First run**:

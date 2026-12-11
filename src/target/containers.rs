@@ -8,10 +8,10 @@ use anyhow::{Context, Result, anyhow};
 
 use super::command::{self, Deadlines};
 use super::entries;
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::display::{self, join_and, plural};
 use crate::plan::{self, FailedSection, Failure, Step};
-use crate::progress::{Phase, Progress};
+use crate::progress::{End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::{Held, LeftBehind};
 use crate::screen::Render;
@@ -418,6 +418,25 @@ impl<'a> Containers<'a> {
             .collect()
     }
 
+    /// The row pruning leaves: the runtimes pruned and the space they reported freeing.
+    fn row(&self, freed: &[(&str, Option<Size>)], failed: usize) -> End {
+        let names: Vec<String> = freed.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let size = freed.iter().filter_map(|(_, size)| *size).reduce(Add::add);
+        let pruned = match (names.is_empty(), size) {
+            (true, _) => None,
+            (false, Some(size)) => Some(format!("Pruned {} · {size}", join_and(&names))),
+            (false, None) => Some(format!("Pruned {}", join_and(&names))),
+        };
+        match (pruned, failed) {
+            (Some(pruned), 0) => End::Done(pruned),
+            (Some(pruned), failed) => End::Failed(format!("{pruned} · {failed} failed")),
+            (None, _) => End::Failed(format!(
+                "Couldn't prune {}",
+                join_and(&self.names_with_work())
+            )),
+        }
+    }
+
     fn question(&self) -> String {
         let count = |kind| {
             self.with_work()
@@ -508,6 +527,18 @@ impl Target for Containers<'_> {
             }
             progress.finished(index);
         }
+        progress.end(if !self.plan_failures.is_empty() {
+            End::Failed("Containers · check failed".to_owned())
+        } else if self.planned.is_empty() {
+            End::Skipped("Containers · skipped, Docker and Podman aren't running".to_owned())
+        } else {
+            let names: Vec<String> = self
+                .planned
+                .iter()
+                .map(|planned| planned.runtime.name().to_owned())
+                .collect();
+            End::Done(format!("Checked {} containers", join_and(&names)))
+        });
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -515,6 +546,7 @@ impl Target for Containers<'_> {
             containers: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -558,6 +590,7 @@ impl Target for Containers<'_> {
             }
             applying.progress().finished(index);
         }
+        applying.progress().end(self.row(&freed, failures.len()));
         self.ran = Ran::Pruned { freed, failures };
     }
 
@@ -639,28 +672,52 @@ struct Listing<'a> {
     containers: &'a Containers<'a>,
     width: usize,
     dry_run: bool,
+    /// Lists each item under its heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let containers = self.containers;
-        for planned in containers.with_work() {
+        let with_work: Vec<&Planned> = containers.with_work().collect();
+        if !with_work.is_empty() {
             writeln!(f)?;
             plan::write_action(
                 f,
                 decision,
                 (self.width, self.dry_run),
-                &format!("Prune {}", planned.runtime.name()),
+                &format!("Prune {}", join_and(&containers.names_with_work())),
                 "size unknown until it runs",
             )?;
-            let kind_width = planned
-                .candidates
+        }
+        if self.lists_items {
+            let runtime_width = match with_work.as_slice() {
+                [_, _, ..] => with_work
+                    .iter()
+                    .map(|planned| planned.runtime.name().len() + 2)
+                    .max()
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            let kind_width = with_work
                 .iter()
+                .flat_map(|planned| &planned.candidates)
                 .map(|candidate| candidate.kind.len())
                 .max()
                 .unwrap_or(0);
-            for candidate in &planned.candidates {
-                writeln!(f, "  {:<kind_width$}  {}", candidate.kind, candidate.name)?;
+            for planned in &with_work {
+                let runtime = if runtime_width > 0 {
+                    planned.runtime.name()
+                } else {
+                    ""
+                };
+                for candidate in &planned.candidates {
+                    writeln!(
+                        f,
+                        "  {runtime:<runtime_width$}{:<kind_width$}  {}",
+                        candidate.kind, candidate.name
+                    )?;
+                }
             }
         }
         if containers.planned.is_empty() && containers.plan_failures.is_empty() {
@@ -741,12 +798,12 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
     const DEADLINES: Deadlines = Deadlines {
@@ -912,6 +969,33 @@ mod tests {
     }
 
     #[test]
+    fn one_section_lists_every_runtime_the_question_covers() {
+        let fakes = Fakes::new();
+        let podman = lists(
+            "",
+            &[(
+                "container ls --all",
+                &[format!("p1\t{OLD}\t\tpod_net\tpod-web-1")],
+            )],
+        );
+        let containers = planned(vec![
+            fakes.runtime(Kind::Docker, &docker_lists("colima")),
+            fakes.runtime(Kind::Podman, &podman),
+        ]);
+
+        assert_eq!(
+            render(&*containers.listing(VIEW)),
+            "\n+ Prune Docker and Podman  size unknown until it runs\n  \
+             Docker  container  old-web-1\n  \
+             Docker  container  never-started\n  \
+             Docker  image      redis:7.0, redis:7\n  \
+             Docker  image      ddd012345678\n  \
+             Docker  network    old_default\n  \
+             Podman  container  pod-web-1\n"
+        );
+    }
+
+    #[test]
     fn docker_before_engine_25_has_its_images_compared_by_creation_time() {
         let fakes = Fakes::new();
         let cases = format!(
@@ -956,6 +1040,10 @@ mod tests {
         let (script, applied) = apply(&mut containers, vec![Reply::Yes]);
 
         applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Done("Pruned Docker · 1.2 GB")"#)
+        );
         assert_eq!(
             script.questions,
             ["Remove 2 stopped containers and their data, 2 images and 1 network from Docker?"]
@@ -1074,6 +1162,40 @@ mod tests {
     }
 
     #[test]
+    fn planning_leaves_one_row_for_the_runtimes_it_checked() {
+        let stopped = "  *) echo 'Cannot connect to the Docker daemon' >&2; exit 1 ;;";
+        let failing = "  info*) echo colima ;;\n  \
+                       'container ls'*) echo 'permission denied' >&2; exit 1 ;;";
+        let cases = [
+            (
+                docker_lists("colima"),
+                r#"Done("Checked Docker containers")"#,
+            ),
+            (
+                stopped.to_owned(),
+                r#"Skipped("Containers · skipped, Docker and Podman aren't running")"#,
+            ),
+            (failing.to_owned(), r#"Failed("Containers · check failed")"#),
+        ];
+        for (cases, row) in cases {
+            let fakes = Fakes::new();
+            let runtime = fakes.runtime(Kind::Docker, &cases);
+            let recorder = Recorder::default();
+            let mut containers = Containers::with_cutoff(
+                vec![runtime],
+                Path::new("/Users/someone"),
+                DEADLINES,
+                CUTOFF,
+            );
+
+            containers.plan(&recorder);
+
+            let events = recorder.events();
+            assert_eq!(events.last().map(String::as_str), Some(row), "{events:?}");
+        }
+    }
+
+    #[test]
     fn no_runtime_running_is_a_skipped_check() {
         let fakes = Fakes::new();
         let stopped = "  *) echo 'Cannot connect to the Docker daemon' >&2; exit 1 ;;";
@@ -1133,9 +1255,13 @@ mod tests {
         );
         let mut containers = planned(vec![fakes.runtime(Kind::Docker, &cases)]);
 
-        let (_, applied) = apply(&mut containers, vec![Reply::Yes]);
+        let (script, applied) = apply(&mut containers, vec![Reply::Yes]);
 
         applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Failed("Pruned Docker · 1.5 MB · 1 failed")"#)
+        );
         assert!(
             fakes
                 .calls()

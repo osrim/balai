@@ -105,11 +105,13 @@ fn answer(mut session: Session, answers: &[(&str, &str)]) -> Ended {
 }
 
 /// The non-blank lines left on the terminal after the view closed.
+/// The scrollback after the planning rows, which `tests/progress.rs` covers.
 fn scrollback(ended: &Ended) -> Vec<String> {
     ended
         .screen
         .lines()
         .into_iter()
+        .skip_while(|line| line.starts_with(['✓', '◎', '✗']))
         .filter(|line| !line.is_empty())
         .collect()
 }
@@ -130,7 +132,7 @@ fn slow_removal() -> (Worktrees, Pty, Command) {
 }
 
 #[test]
-fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_outcome_line() {
+fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_row() {
     let (worktrees, pty, command) = slow_removal();
     let mut session = open(pty, command);
 
@@ -147,13 +149,14 @@ fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_outcome_line() 
     let live = ended.output.find(REMOVING).expect("the live line");
     let starts = ended.output.find(REMOVE_STARTS).expect("the removal");
     assert!(live < starts, "{:?}", ended.output);
-    let removed = line_starting(&ended, "  ✓ removed  app  landed  ");
+    let removed = line_starting(&ended, "✓ Removed 1 merged worktree · ");
     assert!(removed.ends_with(" kB"), "{screen}");
     assert!(!screen.contains("Removing worktrees"), "{screen}");
+    assert!(!screen.contains("removed  app  landed"), "{screen}");
     assert!(
         ended
             .output
-            .contains("\x1b[32m✓\x1b[0m removed  app  landed"),
+            .contains("\x1b[32m✓\x1b[0m Removed 1 merged worktree · "),
         "{:?}",
         ended.output
     );
@@ -303,7 +306,7 @@ fn keys_typed_before_the_landed_question_do_not_answer_it() {
     session.send("\r");
     let ended = session.finish();
 
-    assert!(asked.contains("> n  No"), "{asked}");
+    assert!(asked.contains("➤ n  No"), "{asked}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert!(worktrees.landed().exists());
 }
@@ -351,16 +354,20 @@ fn y_confirms_the_landed_question_and_prunes_the_stale_record() {
     let below = scrollback(&ended);
     let screen = below.join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
-    assert!(below[0].contains("removed  app  landed  "), "{screen}");
-    assert_eq!(below[1], "Cleanup complete", "{screen}");
-    let freed = below[2]
+    assert_eq!(below[0], "Cleanup complete", "{screen}");
+    let freed = below[1]
         .strip_prefix("Removed 1 merged worktree. Freed ")
         .and_then(|rest| rest.strip_suffix('.'))
         .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
-        below[3..],
+        line_starting(&ended, "✓ Removed 1 merged worktree"),
+        format!("✓ Removed 1 merged worktree · {freed}"),
+        "{screen}"
+    );
+    assert_eq!(
+        below[2..],
         [
-            "Deleted 1 branch: app landed",
+            "Deleted 1 branch.",
             "Cleaned up git's records of 1 deleted worktree.",
             &format!("Freed {freed} in total."),
         ],
@@ -436,7 +443,7 @@ fn a_letter_the_card_lacks_and_an_uppercase_letter_leave_the_highlight_on_keep_i
     session.send("\r");
     let ended = session.finish();
 
-    assert!(moved.contains("> k  Keep it"), "{moved}");
+    assert!(moved.contains("➤ k  Keep it"), "{moved}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert!(worktrees.review().exists());
 }
@@ -482,6 +489,12 @@ fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
     let ended = answer(open(pty, command), &[("Worktree 1 of 2", DOWN)]);
 
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
+    assert_eq!(
+        ended.screen.lines().first().map(String::as_str),
+        Some("✓ Found 1 repository in 1 scan folder"),
+        "{:?}",
+        ended.output
+    );
     assert!(
         !ended.output.contains("Worktree 2 of 2"),
         "{:?}",
@@ -520,10 +533,10 @@ fn up_at_keep_it_stays_on_keep_it() {
     session.send("\r");
     let ended = session.finish();
 
-    assert!(moved.contains("> k  Keep it"), "{moved}");
+    assert!(moved.contains("➤ k  Keep it"), "{moved}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert!(
-        !ended.output.contains("Delete this worktree?"),
+        !console::strip_ansi_codes(&ended.output).contains("Delete this worktree?"),
         "{:?}",
         ended.output
     );
@@ -546,13 +559,13 @@ fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
     let ended = session.finish();
 
     assert!(delete_it.contains("? Delete this worktree?"), "{delete_it}");
-    assert!(delete_it.contains("> n  No"), "{delete_it}");
+    assert!(delete_it.contains("➤ n  No"), "{delete_it}");
     assert!(
         delete_it.contains("and its 1 uncommitted file, for good. Keeps the branch."),
         "{delete_it}"
     );
     assert!(asked_again.contains(REVIEW_QUESTION), "{asked_again}");
-    assert!(asked_again.contains("> k  Keep it"), "{asked_again}");
+    assert!(asked_again.contains("➤ k  Keep it"), "{asked_again}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert_eq!(
         scrollback(&ended),
@@ -635,7 +648,7 @@ fn ctrl_c_at_delete_it_stops_removes_nothing_and_restores_the_terminal() {
     session.send(CTRL_C);
     let ended = session.finish();
 
-    assert!(delete_it.contains("> y  Yes"), "{delete_it}");
+    assert!(delete_it.contains("➤ y  Yes"), "{delete_it}");
     assert_eq!(ended.status.code(), Some(130), "{:?}", ended.output);
     assert_eq!(scrollback(&ended), ["Nothing removed.", "Stopped."]);
     assert!(ended.screen.cursor_visible, "{:?}", ended.output);
@@ -1039,11 +1052,7 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
         .iter()
         .position(|line| line == "Ran brew autoremove")
         .unwrap_or_else(|| panic!("{screen}"));
-    assert_eq!(
-        summary[ran + 1..ran + 3],
-        ["  brew would clean", "  ==> Autoremoving 1 formula"],
-        "{screen}"
-    );
+    assert_eq!(summary[ran + 1], "Skipped mise prune --yes", "{screen}");
     assert_eq!(
         summary[summary.len() - 2..],
         ["Skipped mise prune --yes", "Freed at least 0 B in total."],
@@ -1128,19 +1137,19 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
         "{screen}"
     );
     let summary = scrollback(&ended);
-    assert!(
-        summary[0].starts_with("  ✓ removed  app  landed"),
-        "{screen}"
+    assert_eq!(
+        line_starting(&ended, "✓ Pruned"),
+        "✓ Pruned Docker · 1.2 GB"
     );
-    assert_eq!(summary[1], "Cleanup complete", "{screen}");
+    assert_eq!(summary[0], "Cleanup complete", "{screen}");
     assert!(
-        summary[2].starts_with("Removed 1 merged worktree. Freed "),
+        summary[1].starts_with("Removed 1 merged worktree. Freed "),
         "{screen}"
     );
     assert_eq!(
-        summary[3..],
+        summary[2..],
         [
-            "Deleted 1 branch: app landed",
+            "Deleted 1 branch.",
             "Kept 1 worktree in Worktrunk's trash.",
             "Pruned Docker. Freed 1.2 GB.",
             "Freed 1.2 GB in total.",

@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
@@ -104,8 +104,8 @@ impl Target for Worktrees<'_> {
             idle_days: self.idle_days,
             width: view.width,
             dry_run: view.dry_run,
-            verbose: view.verbose,
-            titled: !view.plan_view,
+            detail: view.detail,
+            plan_view: view.plan_view,
         })
     }
 
@@ -146,6 +146,7 @@ impl Target for Worktrees<'_> {
             worktrees: self,
             width: view.width,
             plan_view: view.plan_view,
+            detail: view.detail,
         })
     }
 
@@ -261,10 +262,17 @@ pub fn remove(
     applying: &mut dyn Applying,
     summary: &mut Summary,
 ) {
+    let removes =
+        (answers.remove_landed && !plan.to_remove.is_empty()) || answers.reviews.deletes();
+    let failed_before = summary.failures.len();
     if answers.remove_landed {
         removal::run(plan, home, applying, summary);
     }
     review::apply(plan, home, answers.reviews, applying, summary);
+    if removes {
+        let failed = summary.failures.len() - failed_before;
+        applying.progress().end(summary.row(failed));
+    }
 }
 
 struct PlanFailures<'a> {
@@ -293,6 +301,7 @@ struct Outcome<'a> {
     worktrees: &'a Worktrees<'a>,
     width: usize,
     plan_view: bool,
+    detail: Detail,
 }
 
 impl Render for Outcome<'_> {
@@ -309,6 +318,7 @@ impl Render for Outcome<'_> {
             repositories: &plan.repositories(),
             home,
             width: self.width,
+            detail: self.detail,
         }
         .render(f, decision)
     }

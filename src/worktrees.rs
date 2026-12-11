@@ -6,6 +6,7 @@ use std::mem;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
@@ -15,11 +16,12 @@ use crate::display;
 use crate::git;
 use crate::identity::{self, Identity};
 use crate::landed::{
-    self, Commits, Comparison, DefaultBranch, PullRequests, RepositoryCheck, Resolution, Verdict,
+    self, Commits, Comparison, DefaultBranch, PullRequestSkip, PullRequests, RepositoryCheck,
+    Resolution, Verdict,
 };
 use crate::plan::{Candidate, Failure, Plan, Review, Skipped, SkippedCheck, StaleRecord, Step};
 use crate::pool;
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 use crate::safety;
 use crate::scope::{self, NoMatch};
 use crate::size::{self, Size};
@@ -146,16 +148,19 @@ fn plan_listings(
     plan.gh_answer = landed_rule.gh_answer();
 }
 
-/// Starts a counted phase on the live line, unless it has nothing to count.
+/// Starts a counted phase on the live line, unless it has nothing to count, and returns the
+/// count.
 fn start_phase(
     progress: &dyn Progress,
     activity: &'static str,
     items: impl Iterator<Item = String>,
-) {
+) -> usize {
     let items: Vec<String> = items.collect();
-    if !items.is_empty() {
+    let count = items.len();
+    if count > 0 {
         progress.phase(Phase::Counted { activity, items });
     }
+    count
 }
 
 /// How the live line names a worktree: its repository and branch.
@@ -172,7 +177,7 @@ fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
         .chain(plan.reviews.iter().map(|review| &review.candidate))
         .map(|candidate| &candidate.identity)
         .collect();
-    start_phase(
+    let measured = start_phase(
         progress,
         progress::MEASURING,
         identities.iter().map(|identity| progress_item(identity)),
@@ -182,6 +187,10 @@ fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
         .map(|identity| identity.path.as_path())
         .collect();
     let sizes = size::measure_each(&paths, |item| progress.finished(item));
+    if measured > 0 {
+        let total: Size = sizes.iter().copied().sum();
+        progress.end(End::Done(format!("Measured sizes · {total}")));
+    }
     let candidates = plan
         .to_remove
         .iter_mut()
@@ -295,7 +304,7 @@ fn check_idle(
             Linked::Unchecked { identity, .. } => Some(progress_item(identity)),
             Linked::Settled(_) => None,
         });
-    start_phase(progress, progress::CHECKING, names);
+    let checked = start_phase(progress, progress::CHECKING, names);
     let mut repositories = Vec::new();
     let mut items = Vec::new();
     let mut unchecked = 0;
@@ -312,6 +321,7 @@ fn check_idle(
             items.push((item, linked));
         }
     }
+    let failed = AtomicUsize::new(0);
     let mut settled = pool::each(items, |(item, linked)| match linked {
         Linked::Settled(settled) => settled,
         Linked::Unchecked {
@@ -321,15 +331,32 @@ fn check_idle(
         } => {
             progress.started(item);
             let settled = settle_idle(identity, locked, outside, cutoff);
+            if matches!(settled, Settled::Fail(_)) {
+                failed.fetch_add(1, Ordering::Relaxed);
+            }
             progress.finished(item);
             settled
         }
     })
     .into_iter();
+    if checked > 0 {
+        progress.end(checking_row(checked, failed.into_inner()));
+    }
     repositories
         .into_iter()
         .map(|(path, found, linked)| Repository::new(path, found, settled.by_ref().take(linked)))
         .collect()
+}
+
+fn checking_row(checked: usize, failed: usize) -> End {
+    let worktrees = |n| display::count(n, "worktree");
+    match (checked - failed, failed) {
+        (checked, 0) => End::Done(format!("Checked {}", worktrees(checked))),
+        (0, failed) => End::Failed(format!("Couldn't check {}", worktrees(failed))),
+        (checked, failed) => {
+            End::Failed(format!("Checked {} · {failed} failed", worktrees(checked)))
+        }
+    }
 }
 
 /// A repository's idle worktrees, found before its default branch is fetched.
@@ -379,6 +406,8 @@ impl Repository {
 struct Compared {
     repositories: Vec<(Repository, Option<Comparison>)>,
     commits: Vec<Result<Commits>>,
+    /// The repositories with a GitHub origin, whose pull requests may need a lookup.
+    lookups: usize,
 }
 
 /// Checks the commits of every idle worktree, then starts the lookup phase.
@@ -410,10 +439,11 @@ fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Co
             .is_some_and(Comparison::has_github_origin);
         looks_up.then(|| display::folder_name(&repository.path))
     });
-    start_phase(progress, progress::LOOKING_UP, looked_up);
+    let lookups = start_phase(progress, progress::LOOKING_UP, looked_up);
     Compared {
         repositories: compared,
         commits,
+        lookups,
     }
 }
 
@@ -425,7 +455,7 @@ fn check_landing(
 ) -> Vec<(Repository, Option<RepositoryCheck>)> {
     let mut commits = compared.commits.into_iter();
     let mut lookups = 0;
-    compared
+    let checked = compared
         .repositories
         .into_iter()
         .map(|(repository, comparison)| {
@@ -446,7 +476,39 @@ fn check_landing(
             });
             (repository, check)
         })
-        .collect()
+        .collect();
+    if compared.lookups > 0 {
+        let looked_up = landed_rule.looked_up();
+        match landed_rule.gh_answer() {
+            Some(Err(unavailable)) => progress.end(End::Skipped(format!(
+                "Pull requests on GitHub · skipped, {}",
+                PullRequestSkip::Gh(unavailable).reason()
+            ))),
+            _ if looked_up > 0 => {
+                progress.end(lookups_row(looked_up, landed_rule.failed_lookups()));
+            }
+            _ => {}
+        }
+    }
+    checked
+}
+
+fn lookups_row(lookups: usize, failed: usize) -> End {
+    let repositories = |n| display::plural(n, "repository", "repositories");
+    match (lookups - failed, failed) {
+        (checked, 0) => End::Done(format!(
+            "Checked pull requests on GitHub for {}",
+            repositories(checked)
+        )),
+        (0, failed) => End::Failed(format!(
+            "Couldn't check pull requests on GitHub for {}",
+            repositories(failed)
+        )),
+        (checked, failed) => End::Failed(format!(
+            "Checked pull requests on GitHub for {} · {failed} failed",
+            repositories(checked)
+        )),
+    }
 }
 
 /// Judges every idle worktree from its verdict and the local checks that follow it, then adds
@@ -1207,6 +1269,7 @@ mod tests {
             "{plan:?}"
         );
         let mut events = recorder.events();
+        let measured = events.pop().unwrap_or_default();
         let sizes = events.split_off(events.len() - 2);
         let checks: Vec<String> = events.drain(1..5).collect();
         assert_eq!(
@@ -1217,16 +1280,97 @@ mod tests {
             events,
             [
                 r#"Checking worktrees ["app landed", "app work"]"#,
+                r#"Done("Checked 2 worktrees")"#,
                 r#"Fetching latest changes ["app"]"#,
                 "started 0",
                 "finished 0",
+                r#"Done("Fetched 1 repository")"#,
                 r#"Checking pull requests on GitHub ["app"]"#,
                 "started 0",
                 "finished 0",
+                r#"Done("Checked pull requests on GitHub for 1 repository")"#,
                 r#"Measuring sizes ["app landed", "app work"]"#,
             ]
         );
         assert_eq!(sorted(sizes), ["finished 0", "finished 1"]);
+        let total = plan.to_remove[0].size + plan.reviews[0].candidate.size;
+        assert_eq!(measured, format!(r#"Done("Measured sizes · {total}")"#));
+    }
+
+    #[test]
+    fn the_checking_row_fails_when_a_worktree_inspection_fails() {
+        let fixture = Fixture::new();
+        fixture.worktree("healthy");
+        let broken = fixture.worktree("broken");
+        fs::write(broken.join(".git"), "gitdir: /nowhere\n").unwrap();
+        let recorder = Recorder::default();
+
+        let plan = fixture.plan_reporting(&recorder);
+
+        assert_eq!(plan.failures.len(), 1, "{plan}");
+        let events = recorder.events();
+        assert!(
+            events.contains(&r#"Failed("Checked 1 worktree · 1 failed")"#.to_owned()),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn leaves_no_lookups_row_when_every_worktree_landed_without_a_lookup() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        fixture.worktree("landed");
+        let recorder = Recorder::default();
+
+        let plan = fixture.plan_reporting(&recorder);
+
+        assert_eq!(plan.to_remove.len(), 1, "{plan:?}");
+        let events = recorder.events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.contains("pull requests on GitHub for")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn the_lookups_row_fails_when_a_repository_lookup_failed() {
+        assert_eq!(
+            format!("{:?}", lookups_row(2, 0)),
+            r#"Done("Checked pull requests on GitHub for 2 repositories")"#
+        );
+        assert_eq!(
+            format!("{:?}", lookups_row(3, 1)),
+            r#"Failed("Checked pull requests on GitHub for 2 repositories · 1 failed")"#
+        );
+        assert_eq!(
+            format!("{:?}", lookups_row(1, 1)),
+            r#"Failed("Couldn't check pull requests on GitHub for 1 repository")"#
+        );
+    }
+
+    #[test]
+    fn lookups_without_gh_end_as_a_skipped_row_with_the_reason() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let recorder = Recorder::default();
+
+        fixture.plan_as(
+            DEADLINE,
+            &mut GitHub::unavailable(gh::Unavailable::NotFound),
+            &recorder,
+        );
+
+        let events = recorder.events();
+        assert!(
+            events.contains(
+                &r#"Skipped("Pull requests on GitHub · skipped, gh isn't installed")"#.to_owned()
+            ),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -1296,6 +1440,8 @@ mod tests {
                 self.record("fetch ended");
             }
         }
+
+        fn end(&self, _: progress::End) {}
     }
 
     impl PullRequests for &Timeline {

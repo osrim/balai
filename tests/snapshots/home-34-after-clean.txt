@@ -1,0 +1,8 @@
+balai <version>                                   Picking up after agents since 2026
+────────────────────────────────────────────────────────────────────────────────
+Last clean  today, no space freed         Automatic  off
+
+➤ 1  Clean     Remove merged worktrees and leftovers
+  2  Setup     Choose where to look and when to clean
+
+↑↓  |  Enter  |  1-2  |  Q Quit

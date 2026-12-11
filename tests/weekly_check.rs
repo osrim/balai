@@ -84,6 +84,7 @@ fn a_due_check_asks_about_a_tools_folder_and_a_yes_saves_it_and_plans_it_in_this
     session.send("y");
     session.send(ENTER);
     session.wait_for_frame(QUIT_HINT);
+    session.press("v");
     assert!(frame(&session).contains("feature"), "{}", frame(&session));
     session.send("q");
     let ended = session.finish();

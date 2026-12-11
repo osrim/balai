@@ -11,13 +11,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 
 use super::entries::{self, Batch, Noun, Removal};
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::config::PathTarget;
 use crate::detached;
 use crate::display;
 use crate::glob;
 use crate::plan::{self, FailedSection, Failure, Step};
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
 use crate::safety::{self, Allowed, Tmp};
@@ -191,6 +191,8 @@ impl Target for Paths<'_> {
         for (candidate, size) in self.candidates.iter_mut().zip(sizes) {
             candidate.size = size;
         }
+        let measured = self.noun.count(self.candidates.len());
+        progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -198,6 +200,7 @@ impl Target for Paths<'_> {
             paths: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -213,7 +216,7 @@ impl Target for Paths<'_> {
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let entries = self.candidates.len();
+        let entries = self.candidates.iter().map(|entry| &*entry.path);
         self.removal.ask(prompt, &self.noun, entries, self.total())
     }
 
@@ -229,6 +232,7 @@ impl Target for Paths<'_> {
                 .iter()
                 .map(|candidate| (&*candidate.path, candidate.size))
                 .collect(),
+            noun: &self.noun,
             activity: REMOVING,
             items: self.items(),
             home: self.home,
@@ -244,10 +248,12 @@ impl Target for Paths<'_> {
         } else {
             &[]
         };
-        Box::new(
-            self.removal
-                .outcome(&self.noun, plan_failures, self.home, view.width),
-        )
+        Box::new(self.removal.outcome(
+            &self.noun,
+            plan_failures,
+            self.home,
+            (view.width, view.detail == Detail::Verbose),
+        ))
     }
 
     fn failures_before_removal(&self) -> Box<dyn Render + '_> {
@@ -386,6 +392,8 @@ struct Listing<'a> {
     paths: &'a Paths<'a>,
     width: usize,
     dry_run: bool,
+    /// Lists each item under its heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
@@ -400,6 +408,8 @@ impl Render for Listing<'_> {
                 &format!("Remove {}", paths.noun.count(paths.candidates.len())),
                 &paths.total().to_string(),
             )?;
+        }
+        if !paths.candidates.is_empty() && self.lists_items {
             let rows: Vec<(String, String)> = paths
                 .candidates
                 .iter()
@@ -416,7 +426,7 @@ impl Render for Listing<'_> {
                 writeln!(f, "  {folder:<folder_width$}  {size:>size_width$}")?;
             }
         }
-        if !paths.skipped.is_empty() {
+        if !paths.skipped.is_empty() && self.lists_items {
             writeln!(f)?;
             plan::write_heading(
                 f,
@@ -479,12 +489,12 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -749,9 +759,18 @@ mod tests {
         home.file(".codex/.tmp/other/file", 10_000, OLD);
         age_path(&home.home.join(".codex/.tmp/other"), OLD);
         let target = home.target(&[".codex/.tmp/git-*"]);
+        let mut paths = Paths::new(&target, &home.home);
+        let recorder = Recorder::default();
 
-        let paths = planned(&target, &home);
+        paths.plan(&recorder);
 
+        assert_eq!(
+            recorder.events().last(),
+            Some(&format!(
+                r#"Done("Measured 1 Codex temporary checkout · {}")"#,
+                paths.total()
+            ))
+        );
         assert_eq!(candidates(&paths, &home), [".codex/.tmp/git-old"]);
         assert!(
             paths.candidates[0].size.bytes >= 10_000,
@@ -809,6 +828,44 @@ mod tests {
 
         applied.unwrap();
         assert!(!log.exists() && keep.exists());
+    }
+
+    #[test]
+    fn a_removal_ends_with_one_row_of_what_it_removed_and_freed() {
+        let home = Home::new();
+        home.file("logs/one.log", 1_000, OLD);
+        home.file("logs/two.log", 1_000, OLD);
+        let target = home.target(&["logs/*"]);
+        let mut paths = planned(&target, &home);
+
+        let (script, applied) = apply(&mut paths, vec![Reply::Yes]);
+
+        applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Done("Removed 2 Codex temporary checkouts · 8.2 kB")"#)
+        );
+    }
+
+    #[test]
+    fn a_removal_with_a_failed_entry_ends_with_a_failed_row_and_removes_the_rest() {
+        let home = Home::new();
+        home.file("logs/one.log", 1_000, OLD);
+        home.file("locked/two.log", 1_000, OLD);
+        let target = home.target(&["logs/*", "locked/*"]);
+        let mut paths = planned(&target, &home);
+        let locked = home.home.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let (script, applied) = apply(&mut paths, vec![Reply::Yes]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        applied.unwrap();
+        assert!(!home.home.join("logs/one.log").exists());
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Failed("Removed 1 Codex temporary checkout · 4.1 kB · 1 failed")"#)
+        );
     }
 
     #[test]
@@ -1001,6 +1058,32 @@ mod tests {
         );
         assert_eq!(paths.freed(), Some(total));
         assert!(!paths.has_failed_steps());
+    }
+
+    #[test]
+    fn the_verbose_summary_lists_each_path_removed_and_kept() {
+        let home = Home::new();
+        home.file("logs/one.log", 10, OLD);
+        let target = home.target(&["logs/*"]);
+        let verbose = View {
+            detail: Detail::Verbose,
+            ..VIEW
+        };
+        let mut removed = planned(&target, &home);
+        let mut kept = planned(&target, &home);
+
+        apply(&mut removed, vec![Reply::Yes]).1.unwrap();
+        apply(&mut kept, vec![Reply::No]).1.unwrap();
+
+        let total = removed.total();
+        assert_eq!(
+            render(&*removed.outcome(verbose)),
+            format!("\nRemoved 1 Codex temporary checkout. Freed {total}.\n  ~/logs/one.log\n")
+        );
+        assert_eq!(
+            render(&*kept.outcome(verbose)),
+            "\nKept 1 Codex temporary checkout.\n  ~/logs/one.log\n"
+        );
     }
 
     #[test]

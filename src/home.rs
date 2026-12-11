@@ -14,9 +14,9 @@ use crate::screen::Screen;
 use crate::setup;
 use crate::style::{self, Glyph};
 use crate::term::{self, Decision};
-use crate::{HOME, SUCCEEDED};
+use crate::{Cleaned, HOME, STOPPED_BY_CTRL_C, SUCCEEDED};
 
-const TAGLINE: &str = "Cleans up after git and your coding agents";
+const TAGLINE: &str = "Picking up after agents since 2026";
 const TO_THE_TOP: &str = "\x1b[H";
 const ERASE_BELOW: &str = "\x1b[J";
 
@@ -27,20 +27,15 @@ struct Entry {
 }
 
 enum Starts {
-    Clean { dry_run: bool },
+    Clean,
     Setup,
 }
 
-const ENTRIES: [Entry; 3] = [
+const ENTRIES: [Entry; 2] = [
     Entry {
         name: "Clean",
         description: "Remove merged worktrees and leftovers",
-        starts: Starts::Clean { dry_run: false },
-    },
-    Entry {
-        name: "Dry run",
-        description: "See what Clean would remove",
-        starts: Starts::Clean { dry_run: true },
+        starts: Starts::Clean,
     },
     Entry {
         name: "Setup",
@@ -50,8 +45,8 @@ const ENTRIES: [Entry; 3] = [
 ];
 
 /// Opens setup on a first run, stops on a config balai can't use, and otherwise opens the home
-/// screen at the top of the normal screen, then runs the entry chosen, or exits with 0 when the
-/// person quits.
+/// screen at the top of the normal screen and runs the entries chosen, coming back after each,
+/// until the person quits, a run ends with Ctrl-C, or `q` leaves a finished Clean.
 pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     crate::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
@@ -66,27 +61,92 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     }
     config::read(&config_path, &home)?;
     let decision = screen.decisions().1;
-    let notice = notice::read(&home);
-    let status = notice::status(&home);
-    let chosen = choose(screen, decision, notice.as_ref(), &status)?;
-    let err = screen.err()?;
-    let Some(entry) = chosen else {
-        writeln!(err)?;
-        return Ok(SUCCEEDED);
-    };
-    write!(err, "{TO_THE_TOP}{ERASE_BELOW}")?;
-    match entry.starts {
-        Starts::Clean { dry_run } => {
-            let args = CleanArgs {
-                dry_run,
-                verbose: false,
-                repos: Vec::new(),
-                unattended: false,
-            };
-            crate::clean(&args, env, screen)
+    loop {
+        let notice = notice::read(&home);
+        let status = notice::status(&home);
+        let chosen = choose(screen, decision, notice.as_ref(), &status)?;
+        let err = screen.err()?;
+        let entry = match chosen {
+            Chosen::Entry(entry) => entry,
+            Chosen::Quit => {
+                writeln!(err)?;
+                return Ok(SUCCEEDED);
+            }
+            Chosen::Stopped => {
+                writeln!(err)?;
+                return Ok(STOPPED_BY_CTRL_C);
+            }
+        };
+        write!(err, "{TO_THE_TOP}{ERASE_BELOW}")?;
+        match entry.starts {
+            Starts::Clean => match crate::clean(&CLEAN, env, screen)? {
+                Cleaned::Quit(_) => {}
+                Cleaned::Summarized { code, details } => match wait(screen, decision, details)? {
+                    Key::Enter => scroll_into_scrollback(screen)?,
+                    Key::CtrlC => return Ok(STOPPED_BY_CTRL_C),
+                    _ => return Ok(code),
+                },
+                Cleaned::Ended(code) => return Ok(code),
+            },
+            Starts::Setup => {
+                if setup::run(env, screen)? == STOPPED_BY_CTRL_C {
+                    return Ok(STOPPED_BY_CTRL_C);
+                }
+            }
         }
-        Starts::Setup => crate::setup::run(env, screen),
     }
+}
+
+/// Scrolls every visible row into the scrollback, so drawing home from the top keeps the run's
+/// output.
+fn scroll_into_scrollback(screen: &mut Screen) -> Result<()> {
+    let rows = usize::from(keys::size().1);
+    write!(screen.err()?, "{}", "\n".repeat(rows))?;
+    Ok(())
+}
+
+const CLEAN: CleanArgs = CleanArgs {
+    dry_run: false,
+    verbose: false,
+    repos: Vec::new(),
+    unattended: false,
+};
+const WAIT_HINT: &str = "Enter Home  |  V Details  |  Q Quit";
+/// Clears the hint's line and moves to the blank line above it.
+const ERASE_HINT: &str = "\r\x1b[2K\x1b[A";
+
+/// Shows the hint under a Clean's summary and waits for Enter, `q` or Ctrl-C; the first `v`
+/// prints `details` above the hint.
+fn wait(screen: &mut Screen, decision: Decision, details: String) -> Result<Key> {
+    let mut keys = Keys::open()?;
+    let style = decision.style(style::HINT);
+    let hint = format!("\n{style}{WAIT_HINT}{style:#}");
+    let mut details = Some(details);
+    write!(screen.err()?, "{hint}")?;
+    screen.err()?.flush()?;
+    loop {
+        match keys.next()? {
+            Event::Key(Key::Char('v')) => {
+                if let Some(details) = details.take() {
+                    write!(screen.err()?, "{ERASE_HINT}")?;
+                    screen.print(&details)?;
+                    write!(screen.err()?, "{hint}")?;
+                    screen.err()?.flush()?;
+                }
+            }
+            Event::Key(key @ (Key::Enter | Key::Char('q') | Key::CtrlC)) => {
+                writeln!(screen.err()?)?;
+                return Ok(key);
+            }
+            _ => {}
+        }
+    }
+}
+
+enum Chosen {
+    Entry(&'static Entry),
+    Quit,
+    Stopped,
 }
 
 fn choose(
@@ -94,7 +154,7 @@ fn choose(
     decision: Decision,
     notice: Option<&Notice>,
     status: &Status,
-) -> Result<Option<&'static Entry>> {
+) -> Result<Chosen> {
     let mut keys = Keys::open()?;
     let mut selected = 0;
     loop {
@@ -108,23 +168,25 @@ fn choose(
             continue;
         };
         if too_small.is_some() {
-            if matches!(key, Key::Char('q') | Key::CtrlC) {
-                return Ok(None);
+            match key {
+                Key::Char('q') => return Ok(Chosen::Quit),
+                Key::CtrlC => return Ok(Chosen::Stopped),
+                _ => continue,
             }
-            continue;
         }
         match key {
-            Key::ArrowUp => selected = selected.saturating_sub(1),
-            Key::ArrowDown => selected = (selected + 1).min(ENTRIES.len() - 1),
-            Key::Enter => return Ok(Some(&ENTRIES[selected])),
-            Key::Char('q') | Key::Escape | Key::CtrlC => return Ok(None),
+            Key::ArrowUp => selected = (selected + ENTRIES.len() - 1) % ENTRIES.len(),
+            Key::ArrowDown => selected = (selected + 1) % ENTRIES.len(),
+            Key::Enter => return Ok(Chosen::Entry(&ENTRIES[selected])),
+            Key::Char('q') | Key::Escape => return Ok(Chosen::Quit),
+            Key::CtrlC => return Ok(Chosen::Stopped),
             Key::Char(digit) => {
                 let entry = digit
                     .to_digit(10)
                     .and_then(|number| usize::try_from(number).ok()?.checked_sub(1))
                     .and_then(|index| ENTRIES.get(index));
-                if entry.is_some() {
-                    return Ok(entry);
+                if let Some(entry) = entry {
+                    return Ok(Chosen::Entry(entry));
                 }
             }
             _ => {}
@@ -132,10 +194,6 @@ fn choose(
     }
 }
 
-const SELECTED_MARK: Glyph = Glyph {
-    unicode: "➤",
-    ascii: ">",
-};
 const MOVE_KEYS: Glyph = Glyph {
     unicode: "↑↓",
     ascii: "up/down",
@@ -223,7 +281,7 @@ fn frame(
     }
     for (index, entry) in ENTRIES.iter().enumerate() {
         let mark = if index == selected {
-            decision.glyph(SELECTED_MARK)
+            decision.glyph(style::SELECTED_MARK)
         } else {
             " "
         };

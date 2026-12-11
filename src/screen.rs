@@ -76,6 +76,8 @@ pub struct Screen<O = Stdout, E = Stderr> {
     err: Stream<E>,
     live: Option<LiveLine>,
     log: Option<RunLog>,
+    /// Whether progress leaves a row per phase; an unattended run's does not.
+    rows: bool,
 }
 
 impl Screen {
@@ -85,13 +87,13 @@ impl Screen {
             err: stream(io::stderr(), env),
             live: None,
             log: None,
+            rows: true,
         }
     }
 
     /// Draws the live line of `phase` when stderr is a terminal that can move the cursor.
     pub fn start_progress(&mut self, env: &Env, phase: Phase) {
-        let stderr = io::stderr();
-        if !(stderr.is_terminal() && env.can_move_cursor()) {
+        if !draws_progress(env) {
             return;
         }
         let env = env.clone();
@@ -99,13 +101,28 @@ impl Screen {
             let columns = termios::tcgetwinsize(io::stderr()).ok();
             env.width(columns.map(|size| size.ws_col))
         };
-        self.show_live_line(LiveLine::start(
-            Box::new(stderr),
-            self.err.decision,
-            width,
-            phase,
-        ));
+        let live = LiveLine::start(Box::new(io::stderr()), self.err.decision, width, phase);
+        self.show_live_line(if self.rows {
+            live
+        } else {
+            live.leaving_no_rows()
+        });
     }
+
+    /// Keeps the live line from leaving rows, for an unattended run.
+    pub fn leave_no_rows(&mut self) {
+        self.rows = false;
+    }
+
+    /// Whether the rows on the terminal stand for the per-item lines: on an interactive run
+    /// whose record and live line both reach the terminal.
+    pub fn leaves_rows(&self, env: &Env) -> bool {
+        self.out.is_terminal && draws_progress(env) && self.rows
+    }
+}
+
+fn draws_progress(env: &Env) -> bool {
+    io::stderr().is_terminal() && env.can_move_cursor()
 }
 
 fn stream<W: IsTerminal>(writer: W, env: &Env) -> Stream<W> {
@@ -275,6 +292,7 @@ mod tests {
             err: stream("err"),
             live: None,
             log: None,
+            rows: true,
         }
     }
 

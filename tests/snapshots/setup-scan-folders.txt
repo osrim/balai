@@ -1,5 +1,5 @@
 ? Where are your repositories?
-> [x] ~/worktrees             1 → 2 levels deep  Conductor, Windsurf   2 repos
+➤ [x] ~/worktrees             1 → 2 levels deep  Conductor, Windsurf   2 repos
   [x] ~/code                                                           3 repos
   [ ] ~/conductor/workspaces  new                Conductor             1 repo
   [ ] ~/work                  new                found in home folder  4 repos

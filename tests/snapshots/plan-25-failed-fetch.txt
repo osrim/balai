@@ -1,11 +1,8 @@
 Clean  dry run, nothing will be removed
 
 ✓ Would remove 1 merged worktree  42.0 MB · and its branch
-  in webapp
 
-? Decide on 2 worktrees  876.5 kB
-  ✗ fetch failed  infra  feat/alerts-v2       401.4 kB
-  ✗ fetch failed  infra  spike/eks-karpenter  475.1 kB  PR #74 closed
+? 2 worktrees need your decision  876.5 kB
 
 Failed
   ✗ infra: can't fetch main from origin
@@ -17,4 +14,4 @@ Failed
 
 Dry run complete, nothing removed. Run balai clean to remove 1 worktree and
 decide on 2.
-Add --verbose to see every worktree and its folder.
+Add --verbose to see every item.

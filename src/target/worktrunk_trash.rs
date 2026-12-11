@@ -8,10 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 
 use super::entries::{self, Batch, Noun, Removal};
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::display;
 use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
 use crate::screen::Render;
@@ -136,6 +136,8 @@ impl Target for WorktrunkTrash<'_> {
         for (entry, size) in self.entries.iter_mut().zip(sizes) {
             entry.size = size;
         }
+        let measured = self.noun.count(self.entries.len());
+        progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -143,6 +145,7 @@ impl Target for WorktrunkTrash<'_> {
             trash: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -158,7 +161,7 @@ impl Target for WorktrunkTrash<'_> {
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
-        let entries = self.entries.len();
+        let entries = self.entries.iter().map(|entry| &*entry.path);
         self.removal.ask(prompt, &self.noun, entries, self.total())
     }
 
@@ -169,6 +172,7 @@ impl Target for WorktrunkTrash<'_> {
                 .iter()
                 .map(|entry| (&*entry.path, entry.size))
                 .collect(),
+            noun: &self.noun,
             activity: REMOVING,
             items: self.items(),
             home: self.home,
@@ -184,10 +188,12 @@ impl Target for WorktrunkTrash<'_> {
         } else {
             &[]
         };
-        Box::new(
-            self.removal
-                .outcome(&self.noun, plan_failures, self.home, view.width),
-        )
+        Box::new(self.removal.outcome(
+            &self.noun,
+            plan_failures,
+            self.home,
+            (view.width, view.detail == Detail::Verbose),
+        ))
     }
 
     fn failures_before_removal(&self) -> Box<dyn Render + '_> {
@@ -266,6 +272,8 @@ struct Listing<'a> {
     trash: &'a WorktrunkTrash<'a>,
     width: usize,
     dry_run: bool,
+    /// Lists each item under its heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
@@ -280,6 +288,8 @@ impl Render for Listing<'_> {
                 &format!("Remove {}", trash.noun.count(trash.entries.len())),
                 &trash.total().to_string(),
             )?;
+        }
+        if !trash.entries.is_empty() && self.lists_items {
             let repositories = trash.repository_names();
             let names: Vec<String> = trash
                 .entries
@@ -335,14 +345,14 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const CONFIG: &str = "/config.toml";
 
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
 
@@ -423,11 +433,19 @@ mod tests {
         entry(&repo, "old-1733000000", 10_000, OLD);
         entry(&repo, "new-1733090000", 10_000, NEW);
         let mut trash = home.trash(&repo);
+        let recorder = Recorder::default();
 
-        trash.plan(&Silent);
+        trash.plan(&recorder);
 
         assert_eq!(names(&trash), ["old-1733000000"]);
         assert!(trash.entries[0].size.bytes >= 10_000, "{:?}", trash.entries);
+        assert_eq!(
+            recorder.events().last(),
+            Some(&format!(
+                r#"Done("Measured 1 worktree in Worktrunk's trash · {}")"#,
+                trash.total()
+            ))
+        );
         assert_eq!(
             trash.dry_run_work(),
             ["remove 1 worktree in Worktrunk's trash"]

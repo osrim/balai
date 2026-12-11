@@ -9,12 +9,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 
 use super::entries;
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::config::CommandTarget;
 use crate::detached;
 use crate::display;
 use crate::plan::{self, FailedSection, Failure, Step};
-use crate::progress::{Phase, Progress};
+use crate::progress::{End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::{Held, LeftBehind};
 use crate::screen::Render;
@@ -135,6 +135,11 @@ impl Target for Cleanup<'_> {
     fn plan(&mut self, progress: &dyn Progress) {
         if !is_installed(&self.target.requires) {
             self.plan = Planned::NotInstalled;
+            let program = display::escaped(&self.target.requires);
+            progress.end(End::Skipped(format!(
+                "{} · skipped, {program} isn't installed",
+                self.title
+            )));
             return;
         }
         let Some(dry_run) = &self.target.dry_run else {
@@ -145,12 +150,22 @@ impl Target for Cleanup<'_> {
             activity: DRY_RUN,
             items: vec![self.title.clone()],
         });
-        match execute(dry_run, Some(self.home), self.deadlines.dry_run).map(Written::joined) {
-            Ok(output) if display::lines(&output).next().is_none() => {}
-            Ok(output) => self.plan = Planned::Run(output),
-            Err(error) => self.plan_failures.push(self.failure(error)),
-        }
+        let end =
+            match execute(dry_run, Some(self.home), self.deadlines.dry_run).map(Written::joined) {
+                Ok(output) if display::lines(&output).next().is_none() => {
+                    End::Done(format!("{} · nothing to do", self.title))
+                }
+                Ok(output) => {
+                    self.plan = Planned::Run(output);
+                    End::Done(format!("{} · found work", self.title))
+                }
+                Err(error) => {
+                    self.plan_failures.push(self.failure(error));
+                    End::Failed(format!("{} · dry run failed", self.title))
+                }
+            };
         progress.finished(0);
+        progress.end(end);
     }
 
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
@@ -158,6 +173,7 @@ impl Target for Cleanup<'_> {
             cleanup: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -197,11 +213,19 @@ impl Target for Cleanup<'_> {
             Some(self.home),
             self.deadlines.command,
         );
-        self.ran = match command.map(Written::joined) {
-            Ok(output) => Ran::Succeeded(output),
-            Err(error) => Ran::Failed(vec![self.failure(error)]),
+        let row;
+        (self.ran, row) = match command.map(Written::joined) {
+            Ok(output) => (
+                Ran::Succeeded(output),
+                End::Done(format!("Ran {}", self.title)),
+            ),
+            Err(error) => (
+                Ran::Failed(vec![self.failure(error)]),
+                End::Failed(format!("{} · failed", self.title)),
+            ),
         };
         applying.progress().finished(0);
+        applying.progress().end(row);
     }
 
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
@@ -213,6 +237,7 @@ impl Target for Cleanup<'_> {
             },
             cleanup: self,
             width: view.width,
+            lists_output: view.detail != Detail::Short,
         })
     }
 
@@ -338,6 +363,8 @@ struct Listing<'a> {
     cleanup: &'a Cleanup<'a>,
     width: usize,
     dry_run: bool,
+    /// Shows the dry run's output under the heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
@@ -354,8 +381,10 @@ impl Render for Listing<'_> {
                     &format!("Run {}", cleanup.title),
                     "size unknown until it runs",
                 )?;
-                for line in display::lines(shown) {
-                    writeln!(f, "  {}", display::escaped(line))?;
+                if self.lists_items {
+                    for line in display::lines(shown) {
+                        writeln!(f, "  {}", display::escaped(line))?;
+                    }
                 }
             }
             Planned::NotInstalled => {
@@ -388,6 +417,8 @@ struct Outcome<'a> {
     plan_failures: &'a [Failure],
     cleanup: &'a Cleanup<'a>,
     width: usize,
+    /// Shows the command's output under its result.
+    lists_output: bool,
 }
 
 impl Render for Outcome<'_> {
@@ -405,9 +436,11 @@ impl Render for Outcome<'_> {
                 for line in display::wrap_hanging(&format!("Ran {name}"), self.width, 2) {
                     writeln!(f, "{heading}{line}{heading:#}")?;
                 }
-                let muted = decision.style(style::MUTED);
-                for line in display::lines(output) {
-                    writeln!(f, "  {muted}{}{muted:#}", display::escaped(line))?;
+                if self.lists_output {
+                    let muted = decision.style(style::MUTED);
+                    for line in display::lines(output) {
+                        writeln!(f, "  {muted}{}{muted:#}", display::escaped(line))?;
+                    }
                 }
             }
             Ran::Failed(_) => {}
@@ -432,12 +465,12 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::screen::Styled;
-    use crate::test_support::{Reply, Script, answer_then_apply};
+    use crate::test_support::{Recorder, Reply, Script, answer_then_apply};
 
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
     const DEADLINES: Deadlines = Deadlines {
@@ -562,6 +595,41 @@ mod tests {
     }
 
     #[test]
+    fn planning_leaves_a_row_for_each_dry_run_and_each_program_not_installed() {
+        let mut not_installed = target(sh("echo removed"), None);
+        not_installed.requires = "balai-test-not-installed".to_owned();
+        let cases = [
+            (
+                target(sh("echo removed"), Some(sh("echo would remove node@20"))),
+                Some(r#"Done("tool-clean · found work")"#),
+            ),
+            (
+                target(sh("echo removed"), Some(sh("true"))),
+                Some(r#"Done("tool-clean · nothing to do")"#),
+            ),
+            (
+                target(sh("echo removed"), Some(sh("exit 3"))),
+                Some(r#"Failed("tool-clean · dry run failed")"#),
+            ),
+            (
+                not_installed,
+                Some(
+                    r#"Skipped("tool-clean · skipped, balai-test-not-installed isn't installed")"#,
+                ),
+            ),
+            (target(sh("echo removed"), None), None),
+        ];
+        for (target, row) in cases {
+            let recorder = Recorder::default();
+
+            Cleanup::new(&target, Path::new(HOME), DEADLINES).plan(&recorder);
+
+            let events = recorder.events();
+            assert_eq!(events.last().map(String::as_str), row, "{events:?}");
+        }
+    }
+
+    #[test]
     fn a_file_that_is_not_executable_is_not_installed() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("tool");
@@ -616,9 +684,13 @@ mod tests {
         let target = target(words(&["printf", "%s|\\n", "a b", "$HOME; rm -rf x"]), None);
         let mut cleanup = planned(&target, DEADLINES);
 
-        let (_, applied) = apply(&mut cleanup, vec![Reply::Yes]);
+        let (script, applied) = apply(&mut cleanup, vec![Reply::Yes]);
 
         applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Done("Ran tool-clean")"#)
+        );
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
             "\nRan tool-clean\n  a b|\n  $HOME; rm -rf x|\n"
@@ -649,9 +721,13 @@ mod tests {
         let target = target(sh("echo removing; echo disk full >&2; exit 1"), None);
         let mut cleanup = planned(&target, DEADLINES);
 
-        let (_, applied) = apply(&mut cleanup, vec![Reply::Yes]);
+        let (script, applied) = apply(&mut cleanup, vec![Reply::Yes]);
 
         applied.unwrap();
+        assert_eq!(
+            script.events.events().last().map(String::as_str),
+            Some(r#"Failed("tool-clean · failed")"#)
+        );
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
             "\nFailed\n  x tool-clean: sh -c 'echo removing; echo disk full >&2; exit 1' exited \

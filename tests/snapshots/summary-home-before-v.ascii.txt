@@ -1,0 +1,10 @@
++ Removed 1 merged worktree · <size>
+
+Cleanup complete
+
+Removed 1 merged worktree. Freed <size>.
+Deleted 1 branch.
+
+Freed <size> in total.
+
+Enter Home  |  V Details  |  Q Quit

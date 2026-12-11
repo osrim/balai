@@ -20,6 +20,7 @@ const CTRL_C: &str = "\x03";
 const DOWN: &str = "\x1b[B";
 const RIGHT: &str = "\x1b[C";
 const LEFT: &str = "\x1b[D";
+const ALTERNATE_SCREEN: &str = "\x1b[?1049h";
 
 /// A merged worktree, a worktree to review and a Codex temporary checkout: three questions.
 struct Plan {
@@ -154,9 +155,16 @@ fn ending_with(mut session: Session, keys: &str) -> Ended {
     session.finish()
 }
 
-/// What stays on the normal screen and in its scrollback.
+/// What stays on the normal screen and in its scrollback after the planning rows, which
+/// `tests/progress.rs` covers.
 fn scrollback(ended: &Ended) -> String {
-    normalized(&(ended.screen.lines().join("\n") + "\n"))
+    let lines: Vec<String> = ended
+        .screen
+        .lines()
+        .into_iter()
+        .skip_while(|line| line.starts_with(['✓', '◎', '✗']))
+        .collect();
+    normalized(&(lines.join("\n") + "\n"))
 }
 
 #[test]
@@ -167,6 +175,44 @@ fn the_first_question_shows_the_plan_with_the_asked_section_marked() {
     assert_snapshot("plan-view-01-landed.txt", &frame(&session));
     let ended = ending_with(session, "q");
     assert_eq!(ended.status.code(), Some(0));
+}
+
+#[test]
+fn v_expands_the_asked_section_to_its_verbose_listing_and_folds_it_again() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    let folded = frame(&session);
+
+    session.press("v");
+    assert_snapshot("plan-view-06-details.txt", &frame(&session));
+    session.press("v");
+
+    assert_eq!(frame(&session), folded);
+    ending_with(session, "q");
+}
+
+#[test]
+fn the_next_question_and_backspace_show_each_section_folded() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    let folded = frame(&session);
+
+    session.press("v");
+    session.press("y");
+    session.press(ENTER);
+    session.press("k");
+    session.press(ENTER);
+    let next = frame(&session);
+    session.press(BACKSPACE);
+    session.press(BACKSPACE);
+
+    let body = |frame: &str| frame.lines().take(20).collect::<Vec<_>>().join("\n");
+    assert!(
+        next.contains("➤ Remove 1 Codex temporary checkout  <size>\n\n"),
+        "{next}"
+    );
+    assert_eq!(body(&frame(&session)), body(&folded));
+    ending_with(session, "q");
 }
 
 #[test]
@@ -192,7 +238,7 @@ fn answering_folds_each_section_and_shows_each_review_on_its_card() {
     plan.fixture.trace_git("log", "0.4");
     session.press(BACKSPACE);
     let back = frame(&session);
-    assert!(back.contains("> d  Delete the worktree..."), "{back}");
+    assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
     session.press("k");
     session.press(ENTER);
     assert_snapshot("plan-view-04-folded.txt", &frame(&session));
@@ -250,7 +296,7 @@ fn esc_keeps_and_letters_only_move_the_choice() {
     session.press(ESCAPE);
     let ended = ending_with(session, ESCAPE);
 
-    assert!(moved.contains("> d  Delete the worktree..."), "{moved}");
+    assert!(moved.contains("➤ d  Delete the worktree..."), "{moved}");
     assert!(moved.contains("Worktree 1 of 1"), "{moved}");
     assert_eq!(ended.status.code(), Some(0));
     assert!(plan.landed.exists());
@@ -481,20 +527,26 @@ fn a_long_plan_scrolls_by_page_and_counts_the_lines_out_of_sight() {
             .home_file(&format!(".codex/.tmp/git-{n:02}/HEAD"), FIFTEEN_DAYS);
     }
     let mut session = plan.open(&[]);
-    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+    session.press("y");
+    session.press(ENTER);
+    session.press("k");
+    session.press(ENTER);
+    session.press("v");
+    session.press(HOME);
+    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
 
     session.press(RIGHT);
-    assert_eq!(rules(&session), rules_of("↑ 17 more", "↓ 5 more"));
+    assert_eq!(rules(&session), rules_of("↑ 17 more", "↓ 2 more"));
     session.press(PAGE_DOWN);
-    assert_eq!(rules(&session), rules_of("↑ 22 more", ""));
+    assert_eq!(rules(&session), rules_of("↑ 19 more", ""));
     session.press(LEFT);
-    assert_eq!(rules(&session), rules_of("↑ 5 more", "↓ 17 more"));
+    assert_eq!(rules(&session), rules_of("↑ 2 more", "↓ 17 more"));
     session.press(PAGE_UP);
-    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
     session.press(END);
-    assert_eq!(rules(&session), rules_of("↑ 22 more", ""));
+    assert_eq!(rules(&session), rules_of("↑ 19 more", ""));
     session.press(HOME);
-    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
     session.press(END);
     let ended = ending_with(session, "q");
 
@@ -515,6 +567,7 @@ fn the_folded_lines_stay_in_sight_above_a_section_that_fits() {
     session.press(ENTER);
     session.press("k");
     session.press(ENTER);
+    session.press("v");
     let asked = frame(&session);
 
     let body: Vec<&str> = asked.lines().skip(2).take(6).collect();
@@ -546,6 +599,7 @@ fn a_section_too_long_to_fit_starts_the_body_with_the_folded_lines_out_of_sight(
     session.press(ENTER);
     session.press("k");
     session.press(ENTER);
+    session.press("v");
     let asked = frame(&session);
 
     assert_eq!(
@@ -585,8 +639,8 @@ fn colour_marks_the_asked_section_and_the_folded_lines() {
         "\x1b[2m· Will keep 1 merged worktree\x1b[0m",
         "\x1b[32m✓ Decided on 1 worktree: deleting 0, keeping 1\x1b[0m",
         "\x1b[1m\x1b[36m➤\x1b[0m \x1b[1mRemove 1 Codex temporary checkout\x1b[0m",
-        "\x1b[1m> n  No\x1b[0m",
-        "\x1b[90m↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit\x1b[0m",
+        "\x1b[36m➤ n  No\x1b[0m",
+        "\x1b[90m↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit\x1b[0m",
     ] {
         assert!(drawn.contains(coloured), "{coloured:?} in {drawn:?}");
     }
@@ -733,6 +787,73 @@ fn the_summary_lists_the_plans_failed_steps_before_the_removals() {
     );
 }
 
+/// The rows removal leaves after the plan view, below the planning rows, each size written as
+/// `<size>`.
+fn removal_rows(ended: &Ended) -> String {
+    let before_the_view = ended
+        .output
+        .split(ALTERNATE_SCREEN)
+        .next()
+        .unwrap_or_default();
+    let planning_rows = before_the_view.matches("\r\n").count();
+    let rows: Vec<String> = ended
+        .screen
+        .lines()
+        .into_iter()
+        .skip(planning_rows)
+        .take_while(|line| line.starts_with(['✓', '◎', '✗', '+', '-', 'x']))
+        .collect();
+    normalized(&(rows.join("\n") + "\n"))
+}
+
+#[test]
+fn removal_leaves_a_finished_row_and_a_failed_row_after_the_plan_view() {
+    for (snapshot, locale) in [
+        ("removal-rows.txt", UTF8),
+        ("removal-rows.ascii.txt", ASCII),
+    ] {
+        let fixture = Fixture::new();
+        let (_, repo) = fixture.cloned_repo("app", "main");
+        let landed = fixture.idle_worktree(&repo, "landed");
+        let path = fixture.home_file(".codex/.tmp/git-old/HEAD", FIFTEEN_DAYS);
+        let tmp = path
+            .parent()
+            .and_then(Path::parent)
+            .expect("the .tmp folder")
+            .to_owned();
+        let mode = |mode| {
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        mode(0o555);
+        let plan = Plan {
+            fixture,
+            landed,
+            review: PathBuf::new(),
+            path,
+        };
+        let mut session = plan.open(&[locale]);
+        for key in ["y", ENTER, "y"] {
+            session.press(key);
+        }
+
+        let ended = ending_with(session, ENTER);
+        mode(0o755);
+
+        assert_eq!(ended.status.code(), Some(1), "{:?}", ended.output);
+        assert!(!plan.landed.exists());
+        assert_snapshot(snapshot, &removal_rows(&ended));
+        assert!(
+            !ended
+                .screen
+                .lines()
+                .iter()
+                .any(|line| line.contains("removed  app")),
+            "{}",
+            ended.screen.lines().join("\n")
+        );
+    }
+}
+
 #[test]
 fn a_plan_with_nothing_to_ask_prints_as_plain_text_and_exits_0() {
     let fixture = Fixture::new();
@@ -768,7 +889,7 @@ fn keys_typed_before_the_view_opens_answer_nothing() {
     let asked = frame(&session);
     let ended = ending_with(session, "q");
 
-    assert!(asked.contains("> n  No"), "{asked}");
+    assert!(asked.contains("➤ n  No"), "{asked}");
     assert!(asked.contains("question 1 of 3"), "{asked}");
     assert_eq!(ended.status.code(), Some(0));
     assert!(plan.landed.exists());

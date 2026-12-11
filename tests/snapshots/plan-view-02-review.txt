@@ -18,7 +18,7 @@ Worktree 1 of 1  app work                                        question 2 of 3
 
 ────────────────────────────────────────────────────────────────────────────────
 ? What should happen to this worktree?
-> k  Keep it
+➤ k  Keep it
   f  Open in Finder
   d  Delete the worktree...
 ↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

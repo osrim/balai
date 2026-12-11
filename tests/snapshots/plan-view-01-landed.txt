@@ -2,13 +2,13 @@ Clean  <size> to free in 2 cleanups                             question 1 of 3
 ────────────────────────────────────────────────────────────────────────────────
 
 ➤ Remove 1 merged worktree  <size> · and its branch
-  app  landed  <size>
-
-? Decide on 1 worktree  <size>
-  ○ not merged  app  work  <size>  no PR check, local remote
-
+? 1 worktree needs your decision  <size>
 ✓ Remove 1 Codex temporary checkout  <size>
-  ~/.codex/.tmp/git-old  <size>
+
+
+
+
+
 
 
 
@@ -20,5 +20,5 @@ Clean  <size> to free in 2 cleanups                             question 1 of 3
 ────────────────────────────────────────────────────────────────────────────────
 ? Remove 1 merged worktree (<size>) and delete its branch?
   y  Yes
-> n  No
-↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit
+➤ n  No
+↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

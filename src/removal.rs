@@ -6,11 +6,12 @@ use anyhow::Result;
 
 use crate::display::{self, count, plural};
 use crate::plan::{Candidate, Failed, FailedSection, Failure, Plan, Step};
-use crate::progress::Phase;
+use crate::progress::{End, Phase};
 use crate::prompt::{Applying, Prompt};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::style;
+use crate::target::Detail;
 use crate::term::Decision;
 use crate::worktree_removal::{self, Authorization, ChangedSincePlan, Outcome};
 use crate::worktrees;
@@ -28,6 +29,8 @@ pub struct Summary {
     pub kept_reviews: usize,
     /// Reviews no answer reached: kept with the rest of the queue, or after Ctrl-C.
     pub unreviewed: usize,
+    /// The folders of the worktrees the Kept line counts, in its order.
+    pub kept_worktrees: Vec<PathBuf>,
     pub deleted_branches: Vec<DeletedBranch>,
     pub freed: Size,
     pub pruned: usize,
@@ -64,6 +67,7 @@ fn remove_landed(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary:
     }
     let removals = Removals::planned(plan, home);
     let on_terminal = applying.records_to_terminal();
+    let leaves_rows = applying.leaves_rows();
     applying.start_progress(Phase::Removal {
         items: removals.items(),
     });
@@ -81,7 +85,7 @@ fn remove_landed(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary:
         };
         let outcome = worktree_removal::remove(identity, landed, home);
         applying.progress().finished(index);
-        if on_terminal || !matches!(outcome, Outcome::Removed { .. }) {
+        if !leaves_rows && (on_terminal || !matches!(outcome, Outcome::Removed { .. })) {
             applying.report(&removals.ended(index, &outcome, on_terminal));
         }
         summary.record_removal(candidate, outcome);
@@ -238,6 +242,7 @@ impl Summary {
             }
             Outcome::Kept(error) => (false, Some(error)),
         };
+        self.no_longer_kept(&candidate.identity.path);
         if removed {
             self.removed += 1;
             self.removed_worktrees.push(candidate.identity.path.clone());
@@ -269,6 +274,9 @@ pub struct Report<'a> {
     pub repositories: &'a [&'a Path],
     pub home: &'a Path,
     pub width: usize,
+    /// Short counts the deleted branches, Items names them, and Verbose also lists each
+    /// removed worktree.
+    pub detail: Detail,
 }
 
 impl Render for Report<'_> {
@@ -281,14 +289,19 @@ impl Render for Report<'_> {
             for line in display::wrap_hanging(&result, self.width, 2) {
                 writeln!(f, "{heading}{line}{heading:#}")?;
             }
+            if self.detail == Detail::Verbose {
+                for worktree in &summary.removed_worktrees {
+                    writeln!(f, "  {}", display::folder(worktree, self.home))?;
+                }
+            }
         } else if summary.asked {
             writeln!(f, "\nNothing removed.")?;
         }
-        if let Some((last, others)) = summary.deleted_branches.split_last() {
-            let label = format!(
-                "Deleted {}:",
-                plural(summary.deleted_branches.len(), "branch", "branches")
-            );
+        let branches = plural(summary.deleted_branches.len(), "branch", "branches");
+        if !summary.deleted_branches.is_empty() && self.detail == Detail::Short {
+            writeln!(f, "Deleted {branches}.")?;
+        } else if let Some((last, others)) = summary.deleted_branches.split_last() {
+            let label = format!("Deleted {branches}:");
             let item = |branch: &DeletedBranch| {
                 let repository = display::repository(&branch.repo, self.repositories, self.home);
                 format!("{repository} {}", display::escaped(&branch.name))
@@ -316,6 +329,11 @@ impl Render for Report<'_> {
         for line in display::wrap_units(kept.iter().map(String::as_str), self.width, 2) {
             writeln!(f, "{line}")?;
         }
+        if self.detail == Detail::Verbose {
+            for worktree in &summary.kept_worktrees {
+                writeln!(f, "  {}", display::folder(worktree, self.home))?;
+            }
+        }
         let empty = BTreeMap::new();
         let plan = self.plan;
         FailedSection(Failed {
@@ -336,8 +354,19 @@ impl Summary {
         Self {
             kept_landed: plan.to_remove.len(),
             unreviewed: plan.reviews.len(),
+            kept_worktrees: plan
+                .to_remove
+                .iter()
+                .chain(plan.reviews.iter().map(|review| &review.candidate))
+                .map(|candidate| candidate.identity.path.clone())
+                .collect(),
             ..Self::default()
         }
+    }
+
+    /// Takes a worktree the run removed or failed on off the kept list.
+    pub fn no_longer_kept(&mut self, worktree: &Path) {
+        self.kept_worktrees.retain(|kept| kept != worktree);
     }
 
     /// The Kept line's clauses, each a unit it may wrap between; empty when nothing was kept.
@@ -371,6 +400,18 @@ impl Summary {
                 format!("{lead}{clause}{end}")
             })
             .collect()
+    }
+
+    /// The row a removal leaves, with the `failed` steps it added.
+    pub fn row(&self, failed: usize) -> End {
+        let removed = self
+            .removed_clauses()
+            .map(|removed| format!("{removed} · {}", self.freed));
+        match (removed, failed) {
+            (Some(removed), 0) => End::Done(removed),
+            (Some(removed), failed) => End::Failed(format!("{removed} · {failed} failed")),
+            (None, failed) => End::Failed(format!("Couldn't remove {}", count(failed, "worktree"))),
+        }
     }
 
     /// What was removed, each kind with the verb of its outcome line; `None` when nothing was.
@@ -437,6 +478,7 @@ mod tests {
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
+            detail: Detail::Items,
         };
         Styled::new(&report, decision).to_string()
     }
@@ -500,6 +542,26 @@ mod tests {
     #[test]
     fn renders_screen_18_the_removals_by_kind_the_deleted_branches_and_the_kept_reviews() {
         assert_screen("summary-18", "Keep it", &screen_18());
+    }
+
+    #[test]
+    fn the_short_summary_counts_the_deleted_branches_without_naming_them() {
+        let summary = screen_18();
+        let report = Report {
+            summary: &summary,
+            plan: None,
+            repositories: &[],
+            home: Path::new("/Users/dev"),
+            width: 80,
+            detail: Detail::Short,
+        };
+
+        assert_eq!(
+            Styled::new(&report, Decision::PLAIN).to_string(),
+            "\nRemoved 4 merged worktrees and deleted 1 worktree you chose. Freed 84.9 MB.\n\
+             Deleted 4 branches.\n\
+             Kept 4 worktrees you decided on.\n"
+        );
     }
 
     #[test]
@@ -617,6 +679,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             repositories: &[],
             home: Path::new("/Users/dev"),
             width,
+            detail: Detail::Items,
         };
         let shown = Styled::new(&report, Decision::PLAIN).to_string();
         shown
@@ -763,6 +826,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 48,
+            detail: Detail::Items,
         };
 
         let shown = Styled::new(&report, STYLED).to_string();

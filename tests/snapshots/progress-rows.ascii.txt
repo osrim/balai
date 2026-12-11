@@ -1,0 +1,7 @@
++ Found 1 repository in 1 scan folder
++ Checked 1 worktree
++ Fetched 1 repository
++ Measured sizes · <size>
++ brew autoremove · nothing to do
+x mise prune --yes · dry run failed
+- Containers · skipped, Docker and Podman aren't running

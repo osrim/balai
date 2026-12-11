@@ -16,7 +16,7 @@ const STYLES: Styles = Styles::plain()
     .valid(style::HEADING)
     .invalid(style::HEADING);
 
-/// Cleans up after git and your coding agents.
+/// Picking up after agents since 2026.
 #[derive(Debug, Parser)]
 #[command(
     version,
@@ -121,7 +121,7 @@ pub struct CleanArgs {
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// List every worktree in the plan, with its folder.
+    /// List every item of every target.
     #[arg(short = 'v', long)]
     pub verbose: bool,
 

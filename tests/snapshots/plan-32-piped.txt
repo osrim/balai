@@ -1,13 +1,7 @@
 Clean  dry run, nothing will be removed
 
 + Would remove 4 merged worktrees  44.9 MB · and their 4 branches
-  in balai, infra (2) and webapp
 
-? Decide on 5 worktrees  83.8 MB
-  * uncommitted  balai   feat/start-balai-cli    1.9 MB  merged
-  * uncommitted  webapp  oscar/checkout-v2      39.4 MB  PR #64 open
-  o not merged   webapp  (detached HEAD)        40.0 MB
-  > PR open      balai   fix/size-lower-bound    2.0 MB  #67
-  x PR closed    infra   spike/eks-karpenter   475.1 kB  #74
+? 5 worktrees need your decision  83.8 MB
 
 Not shown: 1 left alone

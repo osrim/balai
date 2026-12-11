@@ -9,7 +9,7 @@ use crate::detached::{self, NoAnswer};
 use crate::display;
 use crate::git;
 use crate::pool;
-use crate::progress::{self, Phase, Progress};
+use crate::progress::{self, End, Phase, Progress};
 
 pub struct Fetch<'a> {
     pub repo: &'a Path,
@@ -38,12 +38,32 @@ pub fn run_all(
     }
     let silent_hosts = Mutex::new(HashSet::new());
     let items: Vec<(usize, &Fetch)> = fetches.iter().enumerate().collect();
-    pool::first_alone_then_pooled(items, |(item, fetch)| {
+    let results = pool::first_alone_then_pooled(items, |(item, fetch)| {
         progress.started(item);
         let result = run(fetch, deadline, &silent_hosts);
         progress.finished(item);
         result
-    })
+    });
+    if !fetches.is_empty() {
+        progress.end(row(&results));
+    }
+    results
+}
+
+fn row(results: &[Option<Result<()>>]) -> End {
+    let fetched = results
+        .iter()
+        .filter(|result| matches!(result, Some(Ok(()))))
+        .count();
+    let repositories = |n| display::plural(n, "repository", "repositories");
+    match (fetched, results.len() - fetched) {
+        (fetched, 0) => End::Done(format!("Fetched {}", repositories(fetched))),
+        (0, failed) => End::Failed(format!("Couldn't fetch {}", repositories(failed))),
+        (fetched, failed) => End::Failed(format!(
+            "Fetched {} · {failed} failed",
+            repositories(fetched)
+        )),
+    }
 }
 
 fn run(fetch: &Fetch, deadline: Duration, silent_hosts: &Mutex<HashSet<Host>>) -> Result<()> {
@@ -184,6 +204,25 @@ mod tests {
             name.to_owned(),
             port.map(str::to_owned),
         ))
+    }
+
+    #[test]
+    fn the_row_fails_when_any_fetch_fails_or_ends_without_a_result() {
+        let ok = || Some(Ok(()));
+        let failed = || Some(Err(anyhow::anyhow!("no answer")));
+
+        assert_eq!(
+            format!("{:?}", row(&[ok(), ok()])),
+            r#"Done("Fetched 2 repositories")"#
+        );
+        assert_eq!(
+            format!("{:?}", row(&[ok(), failed(), None])),
+            r#"Failed("Fetched 1 repository · 2 failed")"#
+        );
+        assert_eq!(
+            format!("{:?}", row(&[failed()])),
+            r#"Failed("Couldn't fetch 1 repository")"#
+        );
     }
 
     #[test]

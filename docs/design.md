@@ -61,16 +61,24 @@ screen, the run record, and every other target.
 
 ### Commands
 
-- `balai` with no command opens the home screen, which starts Clean, Dry run
-  or Setup (see [Screens](#screens)), or setup on a first run (see below).
+- `balai` with no command opens the home screen, which starts Clean or Setup
+  (see [Screens](#screens)), or setup on a first run (see below).
   Top-level help adds "Run balai with no command to open the menu."
   `--help` and `--version` print plain text and need no terminal. A flag with
   no command, such as `balai --dry-run`, is a usage error.
 - `balai clean` starts an interactive run.
-- `balai clean --dry-run` (or `-n`) prints the plan and removes nothing.
-- `balai clean --verbose` (or `-v`) lists every worktree in the plan with its
-  folder. Without it, a dry run sums up the merged worktrees in one line and
-  counts the skipped ones.
+- `balai clean --dry-run` (or `-n`) prints the plan and removes nothing. It
+  shows its progress as rows (see [Progress](#progress)), then one line per
+  target with its count and size, such as
+  `Would remove 9 T3 Code logs  48.2 MB`, and the worktree reviews in one
+  line too, such as `? 21 worktrees need your decision  4.2 GB`. It lists no
+  paths, nothing the plan leaves alone, and no command output, and ends with
+  `Add --verbose to see every item.`
+- `balai clean --verbose` (or `-v`) lists every item of every target: each
+  worktree with its folder, each path, what the plan leaves alone, and each
+  command's output.
+- An automatic run and its log keep their full output: each merged worktree,
+  path and command output, and no progress rows.
 - `balai clean --repo <REPO>` limits a run to the repositories it names, by
   the folder name of a main checkout or a path to it, among those found under
   the scan folders. Repeat it to name more. balai still finds every
@@ -421,7 +429,7 @@ inferred and needs a source before it's built.
   ? Add ~/conductor/workspaces?
     Conductor · misses webapp-legacy
     y  Yes
-  > n  No
+  ➤ n  No
     x  Never ask again
 
   Saved 2 answers to ~/.config/balai/config.toml
@@ -470,7 +478,7 @@ inferred and needs a source before it's built.
   command started from the home screen gives its own code.
   - `0`: the run finished, found nothing to do, or you quit. Answering no,
     keeping a review, and a skipped check don't change the code. Quitting the
-    home screen with `q`, Esc or Ctrl-C gives 0 too, and so does an
+    home screen with `q` or Esc gives 0 too, and so does an
     automatic run that finds the lock held: it says so and removes nothing.
   - `1`: a step failed, such as a failed fetch, a fetch or `gh` call that
     didn't answer in time, or a removal that balai refused. balai also exits
@@ -482,8 +490,8 @@ inferred and needs a source before it's built.
     so does bare `balai` without a terminal.
   - `2`: the arguments are wrong, or a `--repo` value matches no repository.
     balai stops before any fetch.
-  - `130`: you pressed Ctrl-C in the plan view, in setup, or at a question of
-    the weekly check. It takes precedence over 1.
+  - `130`: you pressed Ctrl-C on the home screen, in the plan view, in setup,
+    or at a question of the weekly check. It takes precedence over 1.
 - Quitting the plan view removes nothing. balai leaves the view, drops the
   answers given so far, prints the plan's failed steps, then
   `Nothing removed.`. Ctrl-C adds `Stopped.` and exits with 130. `q` exits
@@ -574,8 +582,40 @@ home screen, the plan view and the setup screen. See
 - balai reads no mouse events. On the alternate screen, Mac terminals are
   expected to send the mouse wheel as arrow keys, which move the choice
   (not verified).
-- The live line of progress and removal reads the terminal width on each
-  draw.
+- Colours, emphasis, glyphs and the shared parts of every screen follow
+  [`DESIGN.md`](../DESIGN.md).
+
+#### Progress
+
+- Planning, removal and a dry run show their progress as rows on the normal
+  screen, as Mole does. The rows are append-only and stay in the scrollback.
+  The current row is the live line: a spinner and its work, as
+  [Copy](#copy) describes. When the work ends, the row gets `✓` in green and
+  a short result, `◎` and the reason for a skipped check, or `✗` in the
+  warning colour for a failure, whose output goes in the summary. A finished
+  row that took 2 seconds or more ends with its seconds, such as `· 12s`.
+  Without UTF-8 the marks read `+`, `-` and `x`, and without colour they are
+  plain. There are no pending rows and no section headers.
+- Planning shows one row per phase, then one per target that does its own
+  work, such as a command target's dry run or the containers. Removal shows
+  one row per target.
+
+  ```
+  ✓ Found 38 repositories in 3 scan folders
+  ✓ Checked 180 worktrees
+  ✓ Fetched 38 repositories · 12s
+  ✓ Checked pull requests on GitHub for 21 repositories
+  ✓ Measured sizes · 4.2 GB
+  ✓ brew autoremove · found work
+  ✗ mise prune --yes · dry run failed
+  ◎ Containers · skipped, Docker and Podman aren't running
+  ```
+
+- The plan keeps its Couldn't check section, so the plan view still lists
+  skipped checks.
+- Each row is cut to fit the terminal width it reads when it draws.
+- `balai clean --unattended`, with or without `--dry-run`, leaves no rows: its
+  live line rewrites itself until the plan.
 
 #### Home screen
 
@@ -583,17 +623,16 @@ home screen, the plan view and the setup screen. See
   the alternate screen, and it stays above the prompt when you quit:
 
   ```
-  balai 0.2.0                           Cleans up after git and your coding agents
+  balai 0.2.0                                   Picking up after agents since 2026
   ────────────────────────────────────────────────────────────────────────────────
   Last clean  today, freed 84.9 MB          Automatic  weekdays at 12:00
 
   3 worktrees need your decision, since today.
 
   ➤ 1  Clean     Remove merged worktrees and leftovers
-    2  Dry run   See what Clean would remove
-    3  Setup     Choose where to look and when to clean
+    2  Setup     Choose where to look and when to clean
 
-  ↑↓  |  Enter  |  1-3  |  Q Quit
+  ↑↓  |  Enter  |  1-2  |  Q Quit
   ```
 
 - The masthead is one line: `balai` in bold blue with the version in grey on
@@ -605,22 +644,30 @@ home screen, the plan view and the setup screen. See
   cyan with `➤`, and the others are indented by two spaces. The hint line is
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes
   `up/down`. Without colour, the `>` alone marks the selection.
-- ↑↓ move the selection, Enter starts the selected entry, and `1` to `3`
-  start an entry directly. `q`, Esc and Ctrl-C quit and print nothing. `j` and
-  `k` do nothing.
+- ↑↓ move the selection and wrap around at either end, Enter starts the
+  selected entry, and `1` and `2` start an entry directly. `q`,
+  Esc and Ctrl-C quit and print nothing, Ctrl-C with 130. `j` and `k` do
+  nothing.
+- The home screen has no Dry run entry: Clean removes nothing until every
+  question in the plan view is answered, and `q` leaves it with nothing
+  removed. `balai clean --dry-run` stays for scripts and the schedule.
 - Choosing an entry erases the home screen from the top and starts its
-  command. Clean is `balai clean`, Dry run is `balai clean --dry-run`, without
-  `--verbose`, and Setup is `balai setup`. The command runs as if you had
-  typed it, and balai exits when it ends, without coming back to the home
-  screen.
+  command. Clean is `balai clean` and Setup is `balai setup`. The command runs
+  as if you had typed it, then comes back to the home screen. A command typed
+  directly exits when it ends. Ctrl-C exits everywhere.
+- After the removal rows and the summary, a Clean started from the home
+  screen waits on `Enter Home  |  V Details  |  Q Quit`. Enter goes back to
+  the home screen, `v` prints the full summary below, as `--verbose` lists it,
+  and `q` exits. A plan view quit with `q` goes back to the home screen at
+  once, since nothing was removed. Setup goes back right after
+  `Saved to <path>`.
 - A notice line sits between the banner and the entries when there is
   something to do, and nothing shows on other days. It reads only the run
   record, the LaunchAgent `~/Library/LaunchAgents/io.github.osrim.balai.plist`
   the way setup reads it back, and whether the log file exists: no `git`,
   `gh`, `launchctl` or network. A missing or unreadable file shows no notice.
   Only a run record of an automatic run counts, because you saw the summary
-  of an interactive run. Clean replaces the run record, so the notice clears,
-  and Dry run leaves it.
+  of an interactive run. Clean replaces the run record, so the notice clears.
 - One notice shows, the highest of these:
   1. **Missed runs:** the schedule is on, and two scheduled runs, counted from
      the schedule's days, were due since the later of the run record and when
@@ -649,14 +696,15 @@ home screen, the plan view and the setup screen. See
 #### Plan view
 
 - An interactive run, from Clean or from `balai clean` typed directly, shows
-  its progress as a live line on the normal screen. `balai clean` starts at
-  the cursor and clears nothing. balai erases the live line and opens the plan
-  view on the alternate screen, which shows the plan and asks every question.
-  balai removes nothing while the view is open. When you answer the last
-  question, the view closes, and balai removes what got a yes, with the
-  removal lines and the summary on the normal screen. Only those stay in the
-  scrollback. There is no final "Remove now?" question. When the plan has no
-  question, no view opens: balai prints the plan as plain text.
+  its progress as rows on the normal screen (see [Progress](#progress)).
+  `balai clean` starts at the cursor and clears nothing. balai then opens the
+  plan view on the alternate screen, which shows the plan and asks every
+  question. balai removes nothing while the view is open. When you answer the
+  last question, the view closes, and balai removes what got a yes, with the
+  removal rows and the summary on the normal screen. The progress rows, the
+  removal rows and the summary stay in the scrollback. There is no final
+  "Remove now?" question. When the plan has no question, no view opens: balai
+  prints the plan as plain text.
 
   ```
   Clean  2.6 GB to free in 8 cleanups                             question 9 of 12
@@ -666,30 +714,32 @@ home screen, the plan view and the setup screen. See
   ✓ Decided on 5 worktrees: deleting 1, keeping 4
   ✓ Will remove 2 worktrees in Worktrunk's trash  1.2 GB
   · Will keep 2 Codex temporary checkouts
-
   ➤ Remove 9 T3 Code logs  48.2 MB
-    ~/.t3/userdata/logs/server-2026-11-02.log    8.1 MB
-    ...
+    Run brew autoremove
 
-  ──────────────────────────────────────────────────────────────────── ↓  18 more
+  ────────────────────────────────────────────────────────────────────────────────
   ? Remove 9 T3 Code logs (48.2 MB)?
     y  Yes
-  > n  No
-  ↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit
+  ➤ n  No
+  ↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit
   ```
 
 - The header is one line, then a rule. On the left go `Clean`, the planned
   total and the number of targets with candidates, or `Worktree 2 of 5` and
   the worktree during a review. On the right goes the question count, such as
   `question 9 of 12`.
-- The body shows the plan as a dry run prints it, in full, with long lists and
-  a command target's output unshortened. The section being asked about has a
-  cyan, bold `➤` in place of its sigil. An answered section folds to one line:
+- The body shows the plan as a dry run prints it: each section on one line
+  with its count and size, and the worktree reviews on one line, such as
+  `? 21 worktrees need your decision  4.2 GB`. The section being asked about
+  has a cyan, bold `➤` in place of its sigil. An answered section reads
   `✓ Will remove ...` in green for yes, `· Will keep ...` (or `· Won't run
   ...` for a command target) dimmed for no, and
   `✓ Decided on 5 worktrees: deleting 1, keeping 4` once every review is
-  answered. A section not yet asked stays in full. When the current section
-  fits, the view keeps the folded lines above it in sight.
+  answered.
+- `v` toggles the details of the current section, the one marked `➤`: its
+  full listing, as `--verbose` prints it, such as each path or a command
+  target's output. When the details fit, the view keeps the lines above them
+  in sight. A review card stays as it is.
 - The rules hold the count of hidden lines, `↑ 5 more` in the header's and
   `↓ 18 more` in the footer's. There is no scrollbar.
 - For a review, the review card replaces the body and scrolls in it. It shows
@@ -719,8 +769,9 @@ home screen, the plan view and the setup screen. See
 - With ASCII glyphs, `➤` becomes `>`, `✓` becomes `+`, `·` becomes `-`, `─`
   becomes `-`, `↑↓` becomes `up/down`, `←→` becomes `left/right`, and `⌫`
   becomes `Bksp`. The hint line then reads
-  `up/down  |  Enter  |  left/right Scroll  |  Bksp Back  |  Q Quit`. Without
-  colour, the marker and the `✓` and `·` glyphs alone carry the meaning.
+  `up/down  |  Enter  |  V Details  |  left/right Scroll  |  Bksp Back  |  Q Quit`.
+  Without colour, the marker and the `✓` and `·` glyphs alone carry the
+  meaning.
 
 #### Setup screen
 
@@ -748,7 +799,7 @@ its prompt on the normal screen.
   ✓ Where to look  3 folders: ~/.t3/worktrees and 2 more
   ✓ Clean automatically  weekdays at 12:00
   ➤ What to clean
-    > [x] Merged worktrees
+    ➤ [x] Merged worktrees
       [x] Worktrees in Worktrunk's trash
       [ ] Old temporary files
       [ ] Stopped containers and unused images
@@ -763,12 +814,12 @@ its prompt on the normal screen.
 - Scan folders lists the suggested scan folders and the scan folders in the
   config, each with a `[x]` or `[ ]` box and the weekly check's four columns,
   then `+   Add a folder...`. A scan folder in the config starts
-  checked, and a suggested folder unchecked (see [Runs](#runs)). On an
-  unchecked suggested folder, the line about the row ends with `Unchecked, balai
-  asks again next week.` A scan folder too shallow for a tool's folder is
-  one row, and Space cycles its box through `[x]` (new depth), `[~]` (keep its
-  depth) and `[ ]` (remove the scan folder). The line about the row names the
-  state. A tool config setup can't read adds its `tool config unreadable`
+  checked, and a suggested folder unchecked (see [Runs](#runs)). A scan
+  folder too shallow for a tool's folder is one row, and Space cycles its box
+  through `[x]` (new depth), `[~]` (keep its depth) and `[ ]` (remove the scan
+  folder). The line about the row says what the box leaves balai scanning,
+  with no sentence about the box itself. A tool config setup can't read adds
+  its `tool config unreadable`
   lines (see [Known tools](#known-tools)) below the rows, dimmed, before the
   last row. The last row opens a field in the footer,
   `? Folder: ~/`. Enter adds the folder, checked, when it follows the rules for scan folders.
@@ -787,6 +838,9 @@ its prompt on the normal screen.
 - The footer holds the question, the choices, a line about the row in focus,
   such as `~/.t3/worktrees: used by T3 Code, 14 repos, looks 2 levels deep.`,
   and the hint line.
+- On Where to look, a folder's repository count is dimmed, and
+  `+   Add a folder...` is dimmed until it has focus. The other colours are
+  the questions' (see [`DESIGN.md`](../DESIGN.md#components)).
 - ↑↓ move, Space checks a box, a letter moves to its choice, and Enter chooses
   or goes to the next step. Backspace goes back one step and keeps its
   answers. On Where to look it does nothing. ←→, Page Up and Page Down scroll
@@ -885,7 +939,8 @@ are documentation and follow the docs' style.
 - **Lists in a line:** joined with `, ` and ` and `, with no serial comma. A
   list too long for the line ends with `and N more`.
 - **Numbers:** digits, with the singular for 1: `1 repo`, `2 repos`.
-  Durations read `24 s`, and sizes `44.9 MB`.
+  Durations read `24 s`, and sizes `44.9 MB`. A finished progress row is the
+  exception: it reads `· 12s`.
 - **Short forms:** `PR` and `repo` appear only in tags and columns. Headings,
   questions and sentences spell out `pull request` and `repository`.
 - **Paths:** start with `~/` for the home folder, never in quotes.

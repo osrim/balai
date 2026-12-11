@@ -17,13 +17,13 @@ use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
 use crate::landed::{Lookup, PullRequests};
 use crate::plan::Plan;
-use crate::progress::{self, Phase, Progress, Silent};
+use crate::progress::{self, End, Phase, Progress, Silent};
 use crate::prompt::{
     self, Answer, Applying, Ask, Asked, Choice, Interrupted, Launch, LaunchError, Prompt, Question,
 };
 use crate::removal::{Report, Summary};
 use crate::screen::{Reflow, Render, Styled};
-use crate::target::Target;
+use crate::target::{Detail, Target};
 use crate::term::Decision;
 use crate::worktrees;
 
@@ -47,6 +47,7 @@ pub fn report(summary: &Summary) -> String {
         repositories: &[],
         home: Path::new("/Users/dev"),
         width: 80,
+        detail: Detail::Items,
     };
     Styled::new(&report, Decision::PLAIN).to_string()
 }
@@ -78,6 +79,8 @@ pub struct Script {
     pub reported: String,
     /// Whether the record of the run goes to a terminal.
     pub on_terminal: bool,
+    /// Whether each target leaves a row in place of its per-item lines.
+    pub leaves_rows: bool,
     /// Each progress event and each reported text, in order.
     pub events: Recorder,
     /// The terminal columns the conversation wraps at.
@@ -115,6 +118,10 @@ impl Progress for Recorder {
 
     fn finished(&self, item: usize) {
         self.record(format!("finished {item}"));
+    }
+
+    fn end(&self, end: End) {
+        self.record(format!("{end:?}"));
     }
 }
 
@@ -232,6 +239,10 @@ impl Applying for Script {
 
     fn records_to_terminal(&self) -> bool {
         self.on_terminal
+    }
+
+    fn leaves_rows(&self) -> bool {
+        self.leaves_rows
     }
 
     fn start_progress(&mut self, phase: Phase) {
@@ -558,7 +569,12 @@ impl Fixture {
         self.plan_as(DEADLINE, &mut GitHub::default(), progress)
     }
 
-    fn plan_as(&self, deadline: Duration, github: &mut GitHub, progress: &dyn Progress) -> Plan {
+    pub fn plan_as(
+        &self,
+        deadline: Duration,
+        github: &mut GitHub,
+        progress: &dyn Progress,
+    ) -> Plan {
         let scan_folders = [scan_folder(self.home.join("projects"))];
         worktrees::plan(
             worktrees::discover(&scan_folders, &[]).expect("no --repo value to miss"),

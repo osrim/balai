@@ -20,5 +20,5 @@ Worktree 1 of 1  app work                                        question 2 of 3
   Keeps the branch work, so its commits stay.
 ? Delete this worktree?
   y  Yes
-> n  No
+➤ n  No
 ↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

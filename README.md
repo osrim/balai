@@ -1,5 +1,7 @@
 # balai
 
+Picking up after agents since 2026.
+
 balai cleans up what software development and AI coding agents leave on your
 Mac.
 
@@ -152,10 +154,14 @@ run unattended and whether automatic runs fetch. It writes the
 
 `balai` with no command opens the home screen at the top of your terminal.
 Under the name, a status line shows when the last clean ran and what it did,
-and when the automatic run is due. It starts Clean (`balai clean`), Dry run (`balai clean --dry-run`) or Setup
-(`balai setup`): pick one with the arrow keys and Enter, or with its number. `q`, Esc or Ctrl-C quits
-and leaves the screen above the prompt. balai exits when the run ends, with
-the run's exit code. The home screen needs a terminal; `balai --help` lists
+and when the automatic run is due. It starts Clean (`balai clean`) or Setup
+(`balai setup`): pick one with the arrow keys and Enter, or with its number.
+`q`, Esc or Ctrl-C quits and leaves the screen above the prompt. A run started
+there comes back to it: Clean waits on `Enter Home  |  V Details  |  Q Quit`
+after its summary, `v` prints the full summary as `--verbose` shows it, and `q`
+exits with the run's exit code. Quitting the plan view with
+`q` and leaving or finishing Setup come back at once. Ctrl-C in a run exits
+with 130. The home screen needs a terminal; `balai --help` lists
 the commands.
 
 After an automatic run, the home screen shows one notice line when there is
@@ -169,8 +175,9 @@ a step failed, or worktrees and other items wait for you. Clean clears it.
    balai clean --dry-run
    ```
 
-   A dry run sums up the merged worktrees in one line. To list every worktree
-   with its folder, add `--verbose` (or `-v`):
+   A dry run shows each target in one line, with its count and size. To list
+   every item, such as each worktree with its folder, each path and each
+   command's output, add `--verbose` (or `-v`):
 
    ```sh
    balai clean --dry-run --verbose
