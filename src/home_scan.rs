@@ -66,23 +66,26 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
     }
 }
 
-/// The folders `never_suggest` leaves out, with symlinks resolved.
+/// The `never_suggest` patterns, each also with symlinks resolved in its part before any wildcard.
 pub struct LeftOut(Vec<PathBuf>);
 
 impl LeftOut {
     pub fn new(patterns: &[PathBuf]) -> Self {
-        let matches = patterns
+        let patterns = patterns
             .iter()
-            .flat_map(|pattern| glob::expand(pattern).matches)
-            .filter_map(|matched| fs::canonicalize(matched).ok())
+            .flat_map(|pattern| [pattern.clone(), glob::resolve_fixed_part(pattern)])
             .collect();
-        Self(matches)
+        Self(patterns)
     }
 
     /// Whether a pattern matches `folder` or a folder it sits inside, as in a `.gitignore`.
     pub fn contains(&self, folder: &Path) -> bool {
-        let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-        self.0.iter().any(|matched| folder.starts_with(matched))
+        let resolved = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        [folder, resolved.as_path()].iter().any(|folder| {
+            self.0
+                .iter()
+                .any(|pattern| glob::matches_or_contains(pattern, folder))
+        })
     }
 }
 
@@ -310,6 +313,20 @@ mod tests {
 
         assert!(left_out(&home, &["real/archive"]).contains(&home.path("link/archive/app")));
         assert!(left_out(&home, &["link/archive"]).contains(&home.path("real/archive/app")));
+    }
+
+    #[test]
+    fn never_suggest_matches_without_reading_the_folders_a_pattern_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new();
+        fs::create_dir_all(home.path("locked/app")).unwrap();
+        let locked = home.path("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let contains = left_out(&home, &["locked/*"]).contains(&home.path("locked/app"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(contains);
     }
 
     #[test]

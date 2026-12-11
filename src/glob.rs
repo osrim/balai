@@ -36,6 +36,35 @@ pub fn expand(pattern: &Path) -> Expansion {
     expansion
 }
 
+/// Whether `pattern` matches `path` or a folder that `path` sits inside, without reading the disk.
+pub fn matches_or_contains(pattern: &Path, path: &Path) -> bool {
+    let mut path = path.components();
+    pattern.components().all(|wanted| {
+        path.next()
+            .is_some_and(|component| match (wanted, component) {
+                (Component::Normal(wanted), Component::Normal(name)) => {
+                    matches(&wanted.to_string_lossy(), &name.to_string_lossy())
+                }
+                _ => wanted == component,
+            })
+    })
+}
+
+/// `pattern` with symlinks resolved in its part before the first wildcard, when that part exists.
+pub fn resolve_fixed_part(pattern: &Path) -> PathBuf {
+    let is_wildcard =
+        |component: &Component| component.as_os_str().to_string_lossy().contains(['*', '?']);
+    let fixed: PathBuf = pattern
+        .components()
+        .take_while(|c| !is_wildcard(c))
+        .collect();
+    let rest: PathBuf = pattern
+        .components()
+        .skip_while(|c| !is_wildcard(c))
+        .collect();
+    fs::canonicalize(&fixed).map_or_else(|_| pattern.to_path_buf(), |fixed| fixed.join(rest))
+}
+
 fn matching_children(
     folder: &Path,
     wildcard: &str,
