@@ -56,7 +56,7 @@ use console::{Key, Term};
 use discovery::FailedRead;
 use error::{Hinted, Report};
 use plan::{DryRunFooter, Plan, SkippedCheck};
-use progress::{Phase, Progress};
+use progress::{End, Phase, Progress};
 use prompt::{Applying, Asked, Interrupted, Left};
 use question::{Field, Pressed};
 use run_log::RunLog;
@@ -388,6 +388,11 @@ impl<'a> Planner<'a> {
             .collect();
         screen.start_progress(env, Phase::Discovery { scan_folders });
         let mut discovery = worktrees::discover(&self.config.scan_folders, self.repos)?;
+        screen.progress().end(End::Done(format!(
+            "Found {} in {}",
+            display::plural(discovery.repositories.len(), "repository", "repositories"),
+            display::count(self.config.scan_folders.len(), "scan folder")
+        )));
         discovery.found.skipped_checks.splice(
             0..0,
             self.failed_reads

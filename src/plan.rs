@@ -891,26 +891,27 @@ pub fn write_hint(f: &mut fmt::Formatter<'_>, decision: Decision, hint: &str) ->
 
 // What skipped checks and failed steps say, in one place.
 
+impl PullRequestSkip {
+    pub fn reason(self) -> String {
+        match self {
+            Self::Gh(Unavailable::NotFound) => "gh isn't installed".to_owned(),
+            Self::Gh(Unavailable::CantRun) => "gh can't run".to_owned(),
+            Self::Gh(Unavailable::LoginUnconfirmed) => {
+                "gh isn't logged in to github.com".to_owned()
+            }
+            Self::Gh(Unavailable::NoAnswer(deadline)) => format!(
+                "gh auth status got no answer within {}",
+                detached::seconds(deadline)
+            ),
+            Self::BranchNotUtf8 => "branch name isn't valid UTF-8".to_owned(),
+        }
+    }
+}
+
 impl SkippedCheck {
     pub fn cause(&self, home: &Path) -> String {
         match self {
-            Self::PullRequests { cause, .. } => {
-                let cause = match cause {
-                    PullRequestSkip::Gh(Unavailable::NotFound) => "gh isn't installed",
-                    PullRequestSkip::Gh(Unavailable::CantRun) => "gh can't run",
-                    PullRequestSkip::Gh(Unavailable::LoginUnconfirmed) => {
-                        "gh isn't logged in to github.com"
-                    }
-                    PullRequestSkip::Gh(Unavailable::NoAnswer(deadline)) => {
-                        return format!(
-                            "pull requests: gh auth status got no answer within {}",
-                            detached::seconds(*deadline)
-                        );
-                    }
-                    PullRequestSkip::BranchNotUtf8 => "branch name isn't valid UTF-8",
-                };
-                format!("pull requests: {cause}")
-            }
+            Self::PullRequests { cause, .. } => format!("pull requests: {}", cause.reason()),
             Self::ScanFolderNotFound(scan_folder) => {
                 format!("folder not found: {}", display::folder(scan_folder, home))
             }

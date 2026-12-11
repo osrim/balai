@@ -1,4 +1,4 @@
-//! The live line on stderr while `balai clean` builds the plan.
+//! The live line and the rows it leaves on stderr while `balai clean` builds the plan.
 
 mod fixture;
 mod pty;
@@ -10,16 +10,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fixture::Fixture;
-use pty::{Ended, Pty};
+use pty::{Ended, Pty, assert_snapshot};
 
 const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-const PHASES: [&str; 5] = [
-    "Finding repositories",
-    "Checking worktrees",
-    "Fetching latest changes",
-    "Checking pull requests on GitHub",
-    "Measuring sizes",
-];
+const ROW_MARKS: [char; 3] = ['✓', '◎', '✗'];
 const HIDE_CURSOR: &str = "\x1b[?25l";
 const CTRL_C: &str = "\x03";
 const SIGINT: i32 = 2;
@@ -58,21 +52,22 @@ fn drawn_lines(output: &str) -> Vec<String> {
         .collect()
 }
 
-fn assert_no_live_line_left(ended: &Ended) {
+fn assert_only_rows_above_the_plan(ended: &Ended) {
     let lines = ended.screen.lines();
-    let residue = lines.iter().find(|line| {
-        PHASES.iter().any(|phase| line.contains(phase)) || line.contains(FRAMES.as_slice())
-    });
-    assert_eq!(residue, None, "{}", lines.join("\n"));
+    let plan = lines.iter().position(|line| line.starts_with("Clean"));
+    let above = &lines[..plan.unwrap_or(lines.len())];
+    assert!(plan.is_some(), "{}", lines.join("\n"));
     assert!(
-        lines.first().is_some_and(|line| line.starts_with("Clean")),
+        above.iter().all(|line| line.starts_with(ROW_MARKS)),
         "{}",
         lines.join("\n")
     );
+    let residue = lines.iter().find(|line| line.contains(FRAMES.as_slice()));
+    assert_eq!(residue, None, "{}", lines.join("\n"));
 }
 
 #[test]
-fn the_live_line_starts_at_once_counts_shows_a_wait_and_leaves_nothing_above_the_plan() {
+fn the_live_line_starts_at_once_counts_shows_a_wait_and_leaves_only_rows_above_the_plan() {
     let fixture = landed_worktree_with_slow_fetches("app", "3");
     let pty = Pty::open();
     let command = dry_run_on(&fixture, &pty);
@@ -104,11 +99,11 @@ fn the_live_line_starts_at_once_counts_shows_a_wait_and_leaves_nothing_above_the
         ended.output
     );
     assert!(!ended.output.contains(HIDE_CURSOR), "{:?}", ended.output);
-    assert_no_live_line_left(&ended);
+    assert_only_rows_above_the_plan(&ended);
 }
 
 #[test]
-fn at_40_columns_the_live_line_never_takes_more_than_39() {
+fn at_40_columns_the_live_line_and_each_row_never_take_more_than_39() {
     let fixture =
         landed_worktree_with_slow_fetches("漢字-a-repository-with-a-rather-long-name", "2.5");
     let pty = Pty::with_size(40, 24);
@@ -127,7 +122,15 @@ fn at_40_columns_the_live_line_never_takes_more_than_39() {
         .map(|line| console::measure_text_width(line))
         .max();
     assert!(widest.is_some_and(|widest| widest <= 39), "{drawn:?}");
-    assert_no_live_line_left(&ended);
+    assert_only_rows_above_the_plan(&ended);
+    let lines = ended.screen.lines();
+    let rows = lines.iter().take_while(|line| !line.starts_with("Clean"));
+    let widest_row = rows.map(|row| console::measure_text_width(row)).max();
+    assert!(
+        widest_row.is_some_and(|widest| widest <= 39),
+        "{}",
+        lines.join("\n")
+    );
 }
 
 #[test]
@@ -277,4 +280,48 @@ fn a_dumb_terminal_gets_no_live_line() {
     assert!(ended.status.success(), "{:?}", ended.output);
     assert!(ended.output.starts_with("Clean"), "{:?}", ended.output);
     assert!(!ended.output.contains("\x1b[K"), "{:?}", ended.output);
+}
+
+/// A landed worktree, a mise dry run that fails, and no container runtime running.
+fn rows_fixture() -> Fixture {
+    let fixture = landed_worktree_with_slow_fetches("app", "0");
+    fixture.write_script(
+        "mise",
+        "echo \"mise ERROR config not trusted\" >&2\nexit 1\n",
+    );
+    fs::remove_file(fixture.root.join("bin/docker")).expect("no docker");
+    fixture.write_script("podman", "exit 125\n");
+    fixture
+}
+
+/// The rows above the plan, each size written as `<size>`.
+fn rows(ended: &Ended) -> String {
+    let lines = ended.screen.lines();
+    let rows: Vec<String> = lines
+        .iter()
+        .take_while(|line| !line.starts_with("Clean"))
+        .map(|line| match line.split_once(" · ") {
+            Some((row, _)) if row.ends_with("Measured sizes") => format!("{row} · <size>"),
+            _ => line.clone(),
+        })
+        .collect();
+    format!("{}\n", rows.join("\n"))
+}
+
+#[test]
+fn a_dry_run_leaves_a_finished_a_skipped_and_a_failed_row_above_the_plan() {
+    for (snapshot, locale) in [
+        ("progress-rows.txt", "en_US.UTF-8"),
+        ("progress-rows.ascii.txt", "C"),
+    ] {
+        let fixture = rows_fixture();
+        let pty = Pty::open();
+        let mut command = dry_run_on(&fixture, &pty);
+        command.env("LC_ALL", locale);
+
+        let ended = pty.spawn(command).finish();
+
+        assert_eq!(ended.status.code(), Some(1), "{:?}", ended.output);
+        assert_snapshot(snapshot, &rows(&ended));
+    }
 }
