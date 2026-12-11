@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use toml_edit::DocumentMut;
+use toml_edit::{Array, DocumentMut, Item, Value, value};
 
 use crate::config::{self, Config, ScanFolder};
 use crate::discovery::{self, Change, Sources, Suggested};
@@ -50,15 +50,17 @@ pub fn write_date(home: &Path) -> Result<()> {
 enum Answer {
     Yes,
     No,
+    NeverAskAgain,
 }
 
-const ANSWERS: [Answer; 2] = [Answer::Yes, Answer::No];
+const ANSWERS: [Answer; 3] = [Answer::Yes, Answer::No, Answer::NeverAskAgain];
 
 impl Lettered for Answer {
     fn letter(&self) -> char {
         match self {
             Self::Yes => 'y',
             Self::No => 'n',
+            Self::NeverAskAgain => 'x',
         }
     }
 }
@@ -68,6 +70,7 @@ impl fmt::Display for Answer {
         f.write_str(match self {
             Self::Yes => "Yes",
             Self::No => "No",
+            Self::NeverAskAgain => "Never ask again",
         })
     }
 }
@@ -136,10 +139,18 @@ fn ask_each(
         };
         let context = format!("{} · misses {}", next.sources(), next.missed_names());
         let list = List::starting_on(&ANSWERS, 1, KEYS).with_context(context);
-        if let Answer::No = terminal.ask(&question, list)? {
-            continue;
+        match terminal.ask(&question, list)? {
+            Answer::No => continue,
+            Answer::NeverAskAgain => {
+                save(config_path, |document| never_suggest(document, &next.written))?;
+                *saved += 1;
+                continue;
+            }
+            Answer::Yes => {}
         }
-        save(config_path, &config.scan_folders, &next)?;
+        save(config_path, |document| {
+            setup::accept(document, &config.scan_folders, &next);
+        })?;
         *saved += 1;
         add(config, &next, home);
         let still = sources.suggested(&config.scan_folders, &config.never_suggest);
@@ -151,18 +162,29 @@ fn ask_each(
     Ok(())
 }
 
-/// Writes the Yes to `suggested` into the config file, keeping its comments and order.
+/// Applies `edit` to the config file, keeping its comments and order.
 // shortcut: an edit to the file between the run's read and this write that adds or removes a
-// scan folder can put the new depth on the wrong entry.
-fn save(config_path: &Path, scan_folders: &[ScanFolder], suggested: &Suggested) -> Result<()> {
+// scan folder can put a Yes's new depth on the wrong entry.
+fn save(config_path: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<()> {
     let shown = config_path.display();
     let text = match fs::read_to_string(config_path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         text => text.with_context(|| format!("can't read {shown}"))?,
     };
     let mut document: DocumentMut = text.parse().context("can't edit the config")?;
-    setup::accept(&mut document, scan_folders, suggested);
+    edit(&mut document);
     fs::write(config_path, document.to_string()).with_context(|| format!("can't write {shown}"))
+}
+
+/// Appends `written` to `never_suggest`.
+// shortcut: a folder whose name holds `*`, `?` or `[` becomes a pattern that can match others.
+fn never_suggest(document: &mut DocumentMut, written: &str) {
+    match document.get_mut("never_suggest") {
+        Some(Item::Value(Value::Array(entries))) => entries.push(written),
+        _ => {
+            document.insert("never_suggest", value(Array::from_iter([written])));
+        }
+    }
 }
 
 /// Adds the Yes to `suggested` to this run's scan folders.

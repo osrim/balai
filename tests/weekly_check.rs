@@ -330,3 +330,51 @@ fn ctrl_c_at_a_question_stops_with_130_keeps_the_saved_answers_and_writes_no_dat
     );
     assert_eq!(weekly_check(&fixture), None);
 }
+
+#[test]
+fn never_ask_again_appends_the_folder_to_never_suggest_and_the_next_due_check_doesnt_ask() {
+    let fixture = two_folders();
+    let written = format!(
+        "# where my repositories are\nscan_folders = [{:?}]\nnever_suggest = [\"~/Desktop\"] # clutter\n\n[targets.worktrees]\nidle_days = 3\n",
+        fixture.projects()
+    );
+    fixture.write_config(&written);
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(ADD_CONDUCTOR);
+    session.send("x");
+    session.send(ENTER);
+    session.wait_for_question(ADD_CODE);
+    session.send(ESCAPE);
+    let ended = session.finish();
+
+    let first = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{first}");
+    assert!(
+        first.contains(&format!(
+            "{ADD_CONDUCTOR} Never ask again\n{ADD_CODE} No\n\nSaved 1 answer to ~/.config/balai/config.toml\n"
+        )),
+        "{first}"
+    );
+    assert_eq!(
+        config(&fixture),
+        written.replace(
+            r#"["~/Desktop"]"#,
+            r#"["~/Desktop", "~/conductor/workspaces"]"#
+        )
+    );
+
+    fixture.write_weekly_check(&format!("last_check = {}\n", days_ago(7)));
+    let pty = Pty::with_size(120, 30);
+    let command = clean_on(&fixture, &pty, &[]);
+    let mut session = pty.spawn(command);
+    session.wait_for_question(ADD_CODE);
+    session.send(ESCAPE);
+    let again = session.finish();
+
+    let again = screen(&again);
+    assert!(again.contains("Weekly check  1 new folder\n"), "{again}");
+    assert!(!again.contains(ADD_CONDUCTOR), "{again}");
+}
