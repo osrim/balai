@@ -548,8 +548,9 @@ balai draws three screens, as [Mole](https://github.com/tw93/Mole) does: the
 home screen, the plan view and the setup screen. See
 [ADR 0005](adr/0005-draw-the-interface-by-hand.md).
 
-- Every screen lays out at the terminal's width, from 40 to 80 columns, with
-  ASCII glyphs and without colour too. A wider terminal gets the 80-column
+- The home screen and the plan view lay out at the terminal's width, from 40
+  to 80 columns, with ASCII glyphs and without colour too. The setup screen
+  doesn't yet. A wider terminal gets the 80-column
   layout. Below 80 columns, text that doesn't fit wraps: the home screen's
   tagline and status move to their own lines, and an entry's description
   wraps under itself. The plan view wraps its plan, the review card, the
