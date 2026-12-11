@@ -263,13 +263,18 @@ fn with_a_merged_worktree() -> Fixture {
     fixture
 }
 
-/// `screen` with the size the run freed, which depends on the fixture's path, as `<size>`.
-fn without_freed_size(screen: &str) -> String {
-    let size = screen
+/// `screen` from the removal of the merged worktree on, with the size the run freed, which
+/// depends on the fixture's path, as `<size>`.
+fn summary_on_screen(screen: &str) -> String {
+    let lines: Vec<&str> = screen
         .lines()
+        .skip_while(|line| !line.contains("removed  app  landed"))
+        .collect();
+    let size = lines
+        .iter()
         .find_map(|line| line.strip_prefix("Freed ")?.strip_suffix(" in total."))
         .unwrap_or_else(|| panic!("{screen}"));
-    screen.replace(size, "<size>")
+    (lines.join("\n") + "\n").replace(size, "<size>")
 }
 
 #[test]
@@ -290,7 +295,7 @@ fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
         let mut session = clean_from_home_with(&fixture, &[("LANG", lang)], &["1", "y", ENTER]);
         assert_snapshot(
             before,
-            &without_freed_size(&(session.screen().lines().join("\n") + "\n")),
+            &summary_on_screen(&(session.screen().lines().join("\n") + "\n")),
         );
 
         session.press_until("v", WAIT_HINT);
@@ -299,7 +304,7 @@ fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
         let ended = session.finish();
 
         assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
-        assert_snapshot(after, &without_freed_size(&screen(&ended)));
+        assert_snapshot(after, &summary_on_screen(&screen(&ended)));
     }
 }
 
