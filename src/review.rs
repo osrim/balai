@@ -518,7 +518,7 @@ impl Render for Card {
 }
 
 /// `text` after `lead`, which ends at `column`, wrapped at spaces and continued in that column;
-/// a word too long for the column continues at the card's indent instead.
+/// a word too long for the column takes its own line at the card's indent instead.
 fn in_column(
     f: &mut fmt::Formatter<'_>,
     lead: &str,
@@ -527,8 +527,11 @@ fn in_column(
     width: usize,
 ) -> fmt::Result {
     let room = width.saturating_sub(column);
-    let mut lines = display::wrap(text, room).into_iter();
-    writeln!(f, "{lead}{}", lines.next().unwrap_or_default())?;
+    let mut lines = display::wrap(text, room).into_iter().peekable();
+    match lines.next_if(|line| measure_text_width(line) <= room) {
+        Some(first) => writeln!(f, "{lead}{first}")?,
+        None => writeln!(f, "{}", lead.trim_end())?,
+    }
     for line in lines {
         let indent = if measure_text_width(&line) > room {
             2
@@ -1207,6 +1210,21 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
             assert_eq!(
                 pull_request(&closed),
                 "#74 closed, https://github.com/acme/infra/pull/74"
+            );
+        }
+
+        #[test]
+        fn a_commit_subject_too_long_for_its_column_takes_its_own_line_within_the_width() {
+            let path = "packages/payments/src/features/checkout/checkout_session_v2.rs";
+            let mut card = size_lower_bound();
+            card.ahead = Some(("main".to_owned(), vec![ahead("b81f0d4", path)]));
+
+            let lines = Styled::new(&card, Decision::PLAIN).to_string();
+
+            assert!(lines.contains(&format!("b81f0d4\n  {path}\n")), "{lines}");
+            assert!(
+                lines.lines().all(|line| measure_text_width(line) <= 80),
+                "{lines}"
             );
         }
 
