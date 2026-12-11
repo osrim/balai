@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 /// The paths that match an absolute pattern, sorted, and the folders balai couldn't read.
 #[derive(Debug, Default)]
@@ -10,8 +11,8 @@ pub struct Expansion {
 }
 
 /// Matches `*` (any part of a name) and `?` (one character) within each component of
-/// `pattern`. Neither matches a leading `.`, as in a shell.
-pub fn expand(pattern: &Path) -> Expansion {
+/// `pattern`. Neither matches a leading `.`, as in a shell. Past `deadline`, it reads no more folders.
+pub fn expand(pattern: &Path, deadline: Option<Instant>) -> Expansion {
     let mut expansion = Expansion::default();
     let mut paths = vec![PathBuf::new()];
     for component in pattern.components() {
@@ -27,6 +28,7 @@ pub fn expand(pattern: &Path) -> Expansion {
         };
         paths = paths
             .iter()
+            .take_while(|_| deadline.is_none_or(|deadline| Instant::now() < deadline))
             .flat_map(|folder| matching_children(folder, wildcard, &mut expansion.unreadable))
             .collect();
     }
@@ -189,7 +191,7 @@ mod tests {
     }
 
     fn expanded(tree: &Tree, pattern: &str) -> Vec<String> {
-        let expansion = expand(&tree.root.join(pattern));
+        let expansion = expand(&tree.root.join(pattern), None);
         assert!(
             expansion.unreadable.is_empty(),
             "{:?}",
@@ -241,7 +243,7 @@ mod tests {
         let locked = tree.root.join("locked");
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
-        let expansion = expand(&locked.join("*"));
+        let expansion = expand(&locked.join("*"), None);
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 
         assert!(expansion.matches.is_empty());

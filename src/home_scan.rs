@@ -66,26 +66,39 @@ pub fn scan(home: &Path, deadline: Instant) -> Scan {
     }
 }
 
-/// The `never_suggest` patterns, each also with symlinks resolved in its part before any wildcard.
-pub struct LeftOut(Vec<PathBuf>);
+/// The `never_suggest` patterns, each also with symlinks resolved in its part before any wildcard,
+/// and the folders their matches resolve to.
+pub struct LeftOut {
+    patterns: Vec<PathBuf>,
+    resolved: Vec<PathBuf>,
+}
 
 impl LeftOut {
-    pub fn new(patterns: &[PathBuf]) -> Self {
+    // shortcut: past `deadline`, a symlink in a folder the expansion didn't read leaves its target in.
+    pub fn new(patterns: &[PathBuf], deadline: Instant) -> Self {
+        let resolved = patterns
+            .iter()
+            .flat_map(|pattern| glob::expand(pattern, Some(deadline)).matches)
+            .filter_map(|matched| fs::canonicalize(matched).ok())
+            .collect();
         let patterns = patterns
             .iter()
             .flat_map(|pattern| [pattern.clone(), glob::resolve_fixed_part(pattern)])
             .collect();
-        Self(patterns)
+        Self { patterns, resolved }
     }
 
     /// Whether a pattern matches `folder` or a folder it sits inside, as in a `.gitignore`.
     pub fn contains(&self, folder: &Path) -> bool {
         let resolved = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-        [folder, resolved.as_path()].iter().any(|folder| {
-            self.0
-                .iter()
-                .any(|pattern| glob::matches_or_contains(pattern, folder))
-        })
+        self.resolved
+            .iter()
+            .any(|matched| resolved.starts_with(matched))
+            || [folder, resolved.as_path()].iter().any(|folder| {
+                self.patterns
+                    .iter()
+                    .any(|pattern| glob::matches_or_contains(pattern, folder))
+            })
     }
 }
 
@@ -272,7 +285,7 @@ mod tests {
 
     fn left_out(home: &Home, patterns: &[&str]) -> LeftOut {
         let patterns: Vec<PathBuf> = patterns.iter().map(|pattern| home.path(pattern)).collect();
-        LeftOut::new(&patterns)
+        LeftOut::new(&patterns, Instant::now() + Duration::from_secs(10))
     }
 
     #[test]
@@ -313,6 +326,19 @@ mod tests {
 
         assert!(left_out(&home, &["real/archive"]).contains(&home.path("link/archive/app")));
         assert!(left_out(&home, &["link/archive"]).contains(&home.path("real/archive/app")));
+    }
+
+    #[test]
+    fn a_symlink_a_wildcard_matches_leaves_out_its_target() {
+        let home = Home::new();
+        fs::create_dir_all(home.path("archive/app")).unwrap();
+        fs::create_dir_all(home.path("scratch")).unwrap();
+        std::os::unix::fs::symlink(home.path("archive"), home.path("scratch/alias")).unwrap();
+
+        let left_out = left_out(&home, &["scratch/*"]);
+
+        assert!(left_out.contains(&home.path("archive")));
+        assert!(left_out.contains(&home.path("archive/app")));
     }
 
     #[test]
