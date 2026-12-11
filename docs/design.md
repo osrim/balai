@@ -556,8 +556,9 @@ home screen, the plan view and the setup screen. See
   question and the hint, and its header puts the question count on a second
   row. A resize wraps everything again at the new width.
 - A screen needs 40 columns, and the rows its layout takes at the current
-  width: the whole home screen, or the plan view's header, rules, choices,
-  hint and one body row. Below that, a screen shows one line at the top left,
+  width: the whole home screen, or the plan view's header, rules, question,
+  choices, hint and one body row, up to 24 rows. A taller question scrolls in
+  the body, and a resize brings it back into sight. Below that, a screen shows one line at the top left,
   `Make the window at least 52x12 (now 52x10).  Q Quit`, with an ASCII `x`
   and no colour. The size it names is the layout width and the rows needed
   at that width. Narrower than that line, it reads

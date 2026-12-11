@@ -13,6 +13,9 @@ use crate::screen::{Reflow, Render, Styled};
 use crate::style::{self, Glyph};
 use crate::term::Decision;
 
+/// The rows the view needed before it laid out at the terminal's width: it still shows a
+/// question taller than its body by scrolling it.
+const TALLEST_NEEDED: usize = 24;
 /// The shortest a review's worktree is cut to before the header takes a second row.
 const SHORTEST_WORKTREE: usize = 12;
 
@@ -69,6 +72,8 @@ pub struct PlanView {
     top: usize,
     /// The columns the last frame laid out at.
     width: usize,
+    /// The terminal's size at the last frame, which a resize changes.
+    size: (u16, u16),
 }
 
 /// Lines laid out at each width the view can take, from `NARROWEST` to `WIDEST` columns.
@@ -173,6 +178,7 @@ impl PlanView {
             pass: Pass::default(),
             top: 0,
             width: keys::layout_width(),
+            size: keys::size(),
         })
     }
 
@@ -327,10 +333,13 @@ impl PlanView {
         usize::from(keys::size().1).saturating_sub(self.header().len() + 2 + footer.fixed.len())
     }
 
-    /// The rows the view needs: the header, the rules, the choices and the hint, and one body
-    /// row.
-    fn rows_needed(&self, choices: &List<Answer>) -> usize {
-        self.header().len() + 2 + choices.rows(self.decision).len() + self.hint().len() + 1
+    /// The rows the view needs to show the whole question with its choices: the header, the
+    /// rules, the question, the choices and the hint, and one body row, up to `TALLEST_NEEDED`.
+    fn rows_needed(&self, question: &str, choices: &List<Answer>) -> usize {
+        let footer = question_rows(question, self.width).len()
+            + choices.rows(self.decision).len()
+            + self.hint().len();
+        (self.header().len() + 2 + footer + 1).min(TALLEST_NEEDED)
     }
 
     fn footer(&self, question: &str, choices: &List<Answer>) -> Footer {
@@ -526,14 +535,15 @@ impl Ask for PlanView {
         }
         let text = question.text().to_owned();
         self.width = keys::layout_width();
+        self.size = keys::size();
         self.focus(&self.footer(&text, &choices));
         let reply = loop {
-            let width = keys::layout_width();
-            if width != self.width {
-                self.width = width;
+            if keys::size() != self.size {
+                self.size = keys::size();
+                self.width = keys::layout_width();
                 self.focus(&self.footer(&text, &choices));
             }
-            let too_small = keys::too_small(self.rows_needed(&choices));
+            let too_small = keys::too_small(self.rows_needed(&text, &choices));
             let drawn = match &too_small {
                 Some(line) => line.clone(),
                 None => self.frame(&text, &choices),
