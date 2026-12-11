@@ -292,6 +292,12 @@ fn ask_scan_folders(
 ) -> Result<ScanFolderAnswers> {
     let notes: Vec<String> = failed_reads.iter().flat_map(FailedRead::lines).collect();
     let decision = terminal.screen.decisions().1;
+    if rows.is_empty() {
+        let muted = decision.style(style::MUTED);
+        for note in &notes {
+            terminal.screen.show(&format!("{muted}{note}{muted:#}\n"))?;
+        }
+    }
     loop {
         if rows.is_empty() {
             match ask_folder(terminal, home)? {
