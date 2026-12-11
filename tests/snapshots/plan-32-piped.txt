@@ -1,13 +1,13 @@
-Clean worktrees  dry run
+Clean  dry run, nothing will be removed
 
-+ Remove 4 landed worktrees  44.9 MB · deletes 4 branches
++ Remove 4 merged worktrees  44.9 MB · and their 4 branches
   in balai, infra (2) and webapp
 
-? Review 5 worktrees  83.8 MB
-  * uncommitted  balai   feat/start-balai-cli    1.9 MB  landed
+? Decide on 5 worktrees  83.8 MB
+  * uncommitted  balai   feat/start-balai-cli    1.9 MB  merged
   * uncommitted  webapp  oscar/checkout-v2      39.4 MB  PR #64 open
-  o not landed   webapp  (detached HEAD)        40.0 MB
+  o not merged   webapp  (detached HEAD)        40.0 MB
   > PR open      balai   fix/size-lower-bound    2.0 MB  #67
   x PR closed    infra   spike/eks-karpenter   475.1 kB  #74
 
-Not listed: 1 skipped
+Not shown: 1 left alone

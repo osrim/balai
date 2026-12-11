@@ -388,10 +388,10 @@ impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Choice::Keep => f.write_str("Keep it"),
-            Choice::KeepWithNext(after) => write!(f, "Keep it and the {after} after it"),
+            Choice::KeepWithNext(after) => write!(f, "Keep it and the other {after}"),
             Choice::OpenPullRequest => f.write_str("Open the pull request"),
-            Choice::OpenBranch => f.write_str("Open the branch"),
-            Choice::OpenFolder => f.write_str("Open the folder"),
+            Choice::OpenBranch => f.write_str("Open the branch on GitHub"),
+            Choice::OpenFolder => f.write_str("Open in Finder"),
             Choice::Delete => f.write_str("Delete the worktree..."),
         }
     }
@@ -441,8 +441,8 @@ mod tests {
     use crate::target::View;
     use crate::test_support::{Reply as Replied, answer_then_apply_all};
 
-    const REMOVE: &str = "Remove 1 codex-tmp path (1.2 kB)?";
-    const REVIEW: &str = "What should balai do with this worktree?";
+    const REMOVE: &str = "Remove 1 Codex temporary checkout (1.2 kB)?";
+    const REVIEW: &str = "What should happen to this worktree?";
     const REVIEW_CHOICES: [Choice; 3] = [Choice::Keep, Choice::OpenFolder, Choice::Delete];
 
     /// A target that asks one yes/no question and then reviews one worktree, as the worktrees
@@ -781,11 +781,11 @@ mod tests {
     fn keeping_the_rest_names_how_many_follow() {
         assert_eq!(
             Choice::KeepWithNext(28).to_string(),
-            "Keep it and the 28 after it"
+            "Keep it and the other 28"
         );
         assert_eq!(
             Choice::KeepWithNext(1).to_string(),
-            "Keep it and the 1 after it"
+            "Keep it and the other 1"
         );
     }
 }

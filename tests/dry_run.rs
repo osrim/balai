@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use fixture::*;
 
 /// The first lines of every dry run's plan.
-const TITLE: &str = "Clean worktrees  dry run\n";
+const TITLE: &str = "Clean  dry run, nothing will be removed\n";
 
 /// The plan after its title and the blank line under it.
 fn body(listing: &str) -> &str {
@@ -32,7 +32,8 @@ fn section<'a>(listing: &'a str, title: &str) -> &'a str {
                 .strip_prefix(title)
                 .and_then(|rest| rest.strip_prefix(' '))
                 .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-            || (title == "Remove" && line.starts_with("Prune stale records in "))
+            || (title == "Remove"
+                && line.starts_with("Clean up git's records of deleted worktrees in "))
     };
     let mut offset = 0;
     for line in listing.split_inclusive('\n') {
@@ -181,9 +182,9 @@ fn assert_failed_fetch(listing: &str) {
     );
 }
 
-/// The lines of the Skipped checks section.
+/// The lines of the Couldn't check section.
 fn skipped_checks(listing: &str) -> Vec<&str> {
-    section(listing, "Skipped checks").lines().collect()
+    section(listing, "Couldn't check").lines().collect()
 }
 
 fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
@@ -200,7 +201,7 @@ fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
     }
 }
 
-/// The size after the plan's first heading, such as `44.9 MB` in `+ Remove 4 landed worktrees  44.9 MB · deletes 4 branches`.
+/// The size after the plan's first heading, such as `44.9 MB` in `+ Remove 4 merged worktrees  44.9 MB · deletes 4 branches`.
 fn first_heading_size(listing: &str) -> &str {
     let heading = body(listing).lines().next().expect("a heading");
     let (_, details) = heading.split_once("  ").expect("details after the heading");
@@ -219,7 +220,7 @@ fn lists_an_idle_worktree_with_its_size_and_the_total_in_the_heading() {
     assert!(line.ends_with(" kB") || line.ends_with(" B"), "{listing}");
     let heading = body(&listing).lines().next().expect("a heading");
     assert!(
-        heading.starts_with("+ Remove 1 landed worktree  ") && heading.contains(" kB"),
+        heading.starts_with("+ Remove 1 merged worktree  ") && heading.contains(" kB"),
         "{listing}"
     );
     let size = first_heading_size(&listing);
@@ -239,7 +240,7 @@ fn a_plan_with_two_measured_targets_ends_with_their_total() {
     let listing = fixture.listing();
 
     assert!(
-        listing.contains("\n+ Remove 1 codex-tmp path  "),
+        listing.contains("\n+ Remove 1 Codex temporary checkout  "),
         "{listing}"
     );
     let total = listing
@@ -267,7 +268,7 @@ fn a_command_target_in_the_plan_makes_the_total_a_lower_bound() {
 
     let size = first_heading_size(&listing);
     assert!(
-        listing.contains("\n+ Run brew-autoremove  size unknown\n"),
+        listing.contains("\n+ Run brew autoremove  size unknown until it runs\n"),
         "{listing}"
     );
     assert!(
@@ -309,7 +310,7 @@ fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
     let listing = fixture.listing();
 
     let remove = section(&listing, "Remove");
-    let review = section(&listing, "Review");
+    let review = section(&listing, "Decide on");
     line_for(&fixture, remove, &uninitialized);
     for worktree in [&initialized, &populated] {
         assert!(!remove.contains(&fixture.shown(worktree)), "{listing}");
@@ -484,7 +485,7 @@ fn lists_a_locked_worktree_as_skipped() {
     let listing = fixture.listing();
 
     let skipped = listing
-        .split("- Skip ")
+        .split("- Leave ")
         .nth(1)
         .unwrap_or_else(|| panic!("no skipped section in:\n{listing}"));
     assert!(skipped.contains(&fixture.shown(&worktree)), "{listing}");
@@ -504,7 +505,7 @@ fn counts_records_whose_folders_are_gone_without_pruning_them() {
 
     assert!(
         body(&listing)
-            .starts_with("+ Prune stale records in 1 repository\n  Stale records\n    app\n"),
+            .starts_with("+ Clean up git's records of deleted worktrees in 1 repository\n  Records of deleted worktrees\n    app\n"),
         "{listing}"
     );
     assert!(record.exists(), "the dry run pruned the record");
@@ -740,7 +741,7 @@ fn says_what_it_looked_at_when_no_worktree_is_idle() {
         format!(
             "{TITLE}\n\
 Nothing to clean. 2 worktrees in 3 repositories under {} and ~/code,\n\
-none idle for 1 day.\n",
+all used in the last 1 day.\n",
             fixture.projects().display()
         )
     );
@@ -770,12 +771,15 @@ fn lists_a_locked_worktree_whose_folder_is_gone_as_skipped() {
     let listing = fixture.listing();
 
     let skipped = listing
-        .split("- Skip ")
+        .split("- Leave ")
         .nth(1)
         .unwrap_or_else(|| panic!("no skipped section in:\n{listing}"));
     assert!(skipped.contains(&fixture.shown(&worktree)), "{listing}");
     assert!(skipped.contains("folder missing"), "{listing}");
-    assert!(!listing.contains("Stale records"), "{listing}");
+    assert!(
+        !listing.contains("Records of deleted worktrees"),
+        "{listing}"
+    );
 }
 
 #[test]
@@ -789,7 +793,7 @@ fn reports_a_missing_scan_folder_as_a_skipped_check() {
     assert_eq!(
         skipped_checks(&listing),
         [
-            format!("  scan folder not found: {}", missing.display()).as_str(),
+            format!("  folder not found: {}", missing.display()).as_str(),
             "    hint: fix scan_folders in ~/.config/balai/config.toml",
         ],
         "{listing}"
@@ -843,8 +847,8 @@ fn reports_an_empty_scan_folder_next_to_a_good_one_and_exits_0() {
     assert_eq!(
         skipped_checks(&listing),
         [
-            "  scan folder has no repositories 1 level down: ~/work",
-            "    hint: set a depth if repositories sit deeper",
+            "  no repositories 1 level down: ~/work",
+            "    hint: if repositories sit deeper, set a depth for it in the config",
         ],
         "{listing}"
     );
@@ -862,13 +866,13 @@ fn a_scan_folder_without_repositories_says_so_in_the_headline_and_exits_0() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
-        "Clean worktrees  dry run\n\
+        "Clean  dry run, nothing will be removed\n\
          \n\
-         No repositories found.\n\
+         No repositories found. Run balai setup to choose where to look.\n\
          \n\
-         Skipped checks\n  \
-         scan folder has no repositories 1 level down: ~/empty\n    \
-         hint: set a depth if repositories sit deeper\n"
+         Couldn't check\n  \
+         no repositories 1 level down: ~/empty\n    \
+         hint: if repositories sit deeper, set a depth for it in the config\n"
     );
     assert_eq!(text(&output.stderr), "");
 }
@@ -887,7 +891,7 @@ fn does_not_report_a_scan_folder_that_holds_only_linked_worktrees() {
     let listing = fixture.listing();
 
     line_for(&fixture, section(&listing, "Remove"), &worktree);
-    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
+    assert!(section(&listing, "Couldn't check").is_empty(), "{listing}");
 }
 
 /// A repository at `relative` under the home folder, with an idle worktree `name` in `~/worktrees`.
@@ -911,7 +915,7 @@ fn finds_repositories_as_deep_as_the_scan_folder_depth() {
     let remove = section(&listing, "Remove");
     line_for(&fixture, remove, &two);
     line_for(&fixture, remove, &four);
-    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
+    assert!(section(&listing, "Couldn't check").is_empty(), "{listing}");
 }
 
 #[test]
@@ -971,8 +975,8 @@ fn reports_a_deep_scan_folder_without_repositories_at_any_level() {
     assert_eq!(
         skipped_checks(&listing),
         [
-            "  scan folder has no repositories 2 levels down: ~/deep",
-            "    hint: raise its depth if repositories sit deeper",
+            "  no repositories 2 levels down: ~/deep",
+            "    hint: if repositories sit deeper, raise its depth in the config",
         ],
         "{listing}"
     );
@@ -988,7 +992,7 @@ fn reports_a_missing_deep_scan_folder_as_not_found() {
     assert_eq!(
         skipped_checks(&listing),
         [
-            "  scan folder not found: ~/nowhere",
+            "  folder not found: ~/nowhere",
             "    hint: fix scan_folders in ~/.config/balai/config.toml",
         ],
         "{listing}"
@@ -1006,7 +1010,7 @@ fn a_scan_folder_whose_only_child_is_a_broken_checkout_fails_instead() {
 
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
-    assert!(section(&listing, "Skipped checks").is_empty(), "{listing}");
+    assert!(section(&listing, "Couldn't check").is_empty(), "{listing}");
     failed_entry(&listing, "broken: ");
 }
 
@@ -1063,7 +1067,7 @@ fn removes_a_landed_clean_worktree() {
     let listing = fixture.listing();
 
     line_for(&fixture, section(&listing, "Remove"), &worktree);
-    assert!(section(&listing, "Review").is_empty(), "{listing}");
+    assert!(section(&listing, "Decide on").is_empty(), "{listing}");
 }
 
 #[test]
@@ -1076,8 +1080,8 @@ fn reviews_a_worktree_that_is_not_in_the_default_branch() {
 
     let listing = fixture.listing();
 
-    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
-    assert!(line.contains("o not landed"), "{listing}");
+    let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
+    assert!(line.contains("o not merged"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
 }
 
@@ -1098,11 +1102,11 @@ fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
 
     let listing = fixture.listing();
 
-    let review = section(&listing, "Review");
+    let review = section(&listing, "Decide on");
     for worktree in [&changed, &untracked] {
         let line = line_for(&fixture, review, worktree);
         assert!(
-            line.contains("* uncommitted") && line.ends_with("  landed"),
+            line.contains("* uncommitted") && line.ends_with("  merged"),
             "{listing}"
         );
     }
@@ -1121,7 +1125,7 @@ fn reviews_the_worktrees_of_a_repository_whose_fetch_failed_and_exits_1() {
 
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
-    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
     assert!(line.contains("fetch failed"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
     assert_failed_fetch(&listing);
@@ -1203,29 +1207,29 @@ fn plans_failed_fetches_and_every_kind_of_worktree_with_reviews_by_risk() {
     assert_eq!(
         without_sizes(body(plan)),
         "\
-+ Remove 1 landed worktree
- <size> · deletes 1 branch · prunes stale records in 1 repository
++ Remove 1 merged worktree
+ <size> · and its branch · tidies git's records in 1 repository
   bravo  bravo-landed  <size>
   ~/worktrees/bravo-landed
-  Stale records
+  Records of deleted worktrees
     bravo
       ~/worktrees/bravo-stale
 
-? Review 4 worktrees  <size>
-  * uncommitted   bravo    bravo-dirty  <size>  landed
+? Decide on 4 worktrees  <size>
+  * uncommitted   bravo    bravo-dirty  <size>  merged
                   ~/worktrees/bravo-dirty
-  o not landed    delta    delta-ahead  <size>  no PR check, local origin
+  o not merged    delta    delta-ahead  <size>  no PR check, local remote
                   ~/worktrees/delta-ahead
-  x fetch failed  alpha    alpha-idle  <size>  no PR check, local origin
+  x fetch failed  alpha    alpha-idle  <size>  no PR check, local remote
                   ~/worktrees/alpha-idle
-  x fetch failed  charlie  charlie-idle  <size>  no PR check, local origin
+  x fetch failed  charlie  charlie-idle  <size>  no PR check, local remote
                   ~/worktrees/charlie-idle
 
-- Skip 1 worktree
+- Leave 1 worktree alone
   bravo  bravo-locked  locked
   ~/worktrees/bravo-locked
 
-Not listed: 1 changed in the last 3 days
+Not shown: 1 used in the last 3 days
 "
     );
     let failures: Vec<&str> = failed
@@ -1251,7 +1255,7 @@ fn skips_a_landed_worktree_outside_home() {
 
     let listing = fixture.listing();
 
-    let line = line_for(&fixture, section(&listing, "Skip"), &outside);
+    let line = line_for(&fixture, section(&listing, "Leave"), &outside);
     assert!(line.contains("outside your home folder"), "{listing}");
     assert!(section(&listing, "Remove").is_empty(), "{listing}");
 }
@@ -1288,7 +1292,7 @@ fn removes_a_worktree_whose_head_is_a_merged_pull_request() {
     let listing = fixture.listing();
 
     line_for(&fixture, section(&listing, "Remove"), &worktree);
-    assert!(section(&listing, "Review").is_empty(), "{listing}");
+    assert!(section(&listing, "Decide on").is_empty(), "{listing}");
 }
 
 impl Fixture {
@@ -1312,8 +1316,8 @@ fn looks_up_every_branch_of_the_origin_repository_in_one_call() {
     let listing = fixture.listing();
 
     for worktree in [&feature, &other] {
-        let line = line_for(&fixture, section(&listing, "Review"), worktree);
-        assert!(line.contains("o not landed"), "{listing}");
+        let line = line_for(&fixture, section(&listing, "Decide on"), worktree);
+        assert!(line.contains("o not merged"), "{listing}");
     }
     let lookups = fixture.pull_request_lookups();
     assert_eq!(lookups.len(), 1, "{lookups:?}");
@@ -1415,8 +1419,8 @@ fn reports_once_that_gh_is_not_installed_with_the_worktrees_affected() {
     assert_eq!(
         skipped_checks(&listing),
         [
-            "  pull request check: can't find gh",
-            "    2 worktrees stay under Review",
+            "  pull requests: gh isn't installed",
+            "    2 worktrees wait for your decision",
             "    hint: install gh from https://cli.github.com or add it to PATH, then run balai again",
         ],
         "{listing}"
@@ -1437,8 +1441,8 @@ fn checks_the_gh_login_once_per_run_and_reports_it() {
     assert_eq!(
         skipped_checks(&listing),
         [
-            "  pull request check: gh can't confirm a login to github.com",
-            "    2 worktrees stay under Review",
+            "  pull requests: gh isn't logged in to github.com",
+            "    2 worktrees wait for your decision",
             "    hint: run gh auth login, then run balai again",
         ],
         "{listing}"
@@ -1464,7 +1468,7 @@ fn reviews_an_idle_worktree_whose_tracked_folder_became_a_file() {
 
     let listing = fixture.listing();
 
-    line_for(&fixture, section(&listing, "Review"), &worktree);
+    line_for(&fixture, section(&listing, "Decide on"), &worktree);
 }
 
 #[test]
@@ -1525,7 +1529,7 @@ fn reports_missing_git_as_a_skipped_check() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}");
     let skipped = stdout
-        .split("Skipped checks")
+        .split("Couldn't check")
         .nth(1)
         .unwrap_or_else(|| panic!("no skipped checks section in:\n{stdout}"));
     assert!(skipped.contains("git"), "{stdout}");
@@ -1571,7 +1575,7 @@ fn writes_no_escape_or_carriage_return_to_files() {
     assert_eq!(status.code(), Some(1), "{written}");
     assert!(
         written.starts_with(TITLE)
-            && written.contains("\n+ Remove 1 landed worktree  ")
+            && written.contains("\n+ Remove 1 merged worktree  ")
             && written.contains("\nFailed\n"),
         "{written}"
     );
@@ -1611,8 +1615,8 @@ fn lists_each_row_with_its_repository_branch_size_and_folder() {
 
     let heading = body(&listing).lines().next().expect("a heading");
     assert!(
-        heading.starts_with("+ Remove 2 landed worktrees  ")
-            && heading.ends_with(" · deletes 2 branches"),
+        heading.starts_with("+ Remove 2 merged worktrees  ")
+            && heading.ends_with(" · and their 2 branches"),
         "{listing}"
     );
     let rows: Vec<&str> = section(&listing, "Remove").lines().collect();
@@ -1662,7 +1666,7 @@ fn labels_a_detached_head_and_counts_no_branch_for_it() {
     assert!(row.starts_with("  app  (detached HEAD)  "), "{listing}");
     let heading = body(&listing).lines().next().expect("a heading");
     assert!(
-        heading.starts_with("+ Remove 1 landed worktree  ") && !heading.contains("deletes"),
+        heading.starts_with("+ Remove 1 merged worktree  ") && !heading.contains("deletes"),
         "{listing}"
     );
 }
@@ -1688,8 +1692,8 @@ fn says_a_default_branch_remove_row_keeps_its_branch_and_leaves_it_out_of_the_co
     );
     let heading = body(&listing).lines().next().expect("a heading");
     assert!(
-        heading.starts_with("+ Remove 2 landed worktrees  ")
-            && heading.ends_with(" · deletes 1 branch"),
+        heading.starts_with("+ Remove 2 merged worktrees  ")
+            && heading.ends_with(" · and 1 of their branches"),
         "{listing}"
     );
 }
@@ -1709,18 +1713,18 @@ fn lists_stale_records_by_repository_in_the_remove_section() {
 
     assert_eq!(
         body(&listing).lines().next(),
-        Some("+ Remove 1 landed worktree"),
+        Some("+ Remove 1 merged worktree"),
         "{listing}"
     );
     let remove = section(&listing, "Remove");
     assert!(
         remove.lines().next().is_some_and(|details| details
-            .ends_with(" · deletes 1 branch · prunes stale records in 2 repositories")),
+            .ends_with(" · and its branch · tidies git's records in 2 repositories")),
         "{listing}"
     );
     assert!(
         remove.ends_with(
-            "  Stale records\n    app\n      ~/worktrees/gone-app\n    lib\n      ~/worktrees/gone-lib\n"
+            "  Records of deleted worktrees\n    app\n      ~/worktrees/gone-app\n    lib\n      ~/worktrees/gone-lib\n"
         ),
         "{listing}"
     );
@@ -1753,8 +1757,8 @@ fn a_dry_run_names_every_part_the_command_would_do() {
     assert!(text(&output.stderr).starts_with('\n'), "{output:?}");
     assert_eq!(
         footer(&output),
-        "Dry run, nothing removed. Run balai clean to remove 1 worktree, \
-prune stale records in 1 repository and review 1."
+        "Dry run complete, nothing removed. Run balai clean to remove 1 worktree, \
+clean up git's records of deleted worktrees in 1 repository and decide on 1."
     );
 }
 
@@ -1769,7 +1773,7 @@ fn a_dry_run_names_only_the_parts_that_apply() {
 
     assert_eq!(
         footer(&output),
-        "Dry run, nothing removed. Run balai clean to remove 2 worktrees."
+        "Dry run complete, nothing removed. Run balai clean to remove 2 worktrees."
     );
 }
 
@@ -1785,7 +1789,7 @@ fn a_dry_run_with_only_a_review_names_the_review() {
 
     assert_eq!(
         footer(&output),
-        "Dry run, nothing removed. Run balai clean to review 1 worktree."
+        "Dry run complete, nothing removed. Run balai clean to decide on 1 worktree."
     );
 }
 
@@ -2071,7 +2075,7 @@ fn bounds_fetches_and_gh_calls_that_never_answer() {
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
     for worktree in [&first_worktree, &second_worktree] {
-        let line = line_for(&fixture, section(&listing, "Review"), worktree);
+        let line = line_for(&fixture, section(&listing, "Decide on"), worktree);
         assert!(line.contains("x fetch failed"), "{listing}");
     }
     assert_eq!(
@@ -2086,13 +2090,12 @@ hint: check your network, or run git -C {} fetch origin main",
         )
     );
     assert_eq!(
-        section(&listing, "Skipped checks"),
-        "  pull request check: gh auth status got no answer within 1 s\n    \
-1 worktree stays under Review\n    hint: run gh auth status, then run balai again\n"
+        section(&listing, "Couldn't check"),
+        "  pull requests: gh auth status got no answer within 1 s\n    \
+1 worktree waits for your decision\n    hint: run gh auth status, then run balai again\n"
     );
     assert!(
-        line_for(&fixture, &listing, &second_worktree)
-            .ends_with("  no PR check for gitlab.example"),
+        line_for(&fixture, &listing, &second_worktree).ends_with("  no PR check on gitlab.example"),
         "{listing}"
     );
     let mut pids = logged_pids(&fetches);
@@ -2126,7 +2129,9 @@ hint: check your network, or run git -C {} fetch origin main",
         )
     );
     assert_eq!(
-        section(&listing, "Review").matches("fetch failed").count(),
+        section(&listing, "Decide on")
+            .matches("fetch failed")
+            .count(),
         3
     );
     assert_all_ended(&logged_pids(&fetches));
@@ -2184,8 +2189,8 @@ fn fails_the_repositories_not_looked_up_after_a_pull_request_lookup_timeout() {
         "{calls:?}"
     );
     for worktree in &worktrees {
-        let line = line_for(&fixture, section(&listing, "Review"), worktree);
-        assert!(line.contains("o not landed"), "{listing}");
+        let line = line_for(&fixture, section(&listing, "Decide on"), worktree);
+        assert!(line.contains("o not merged"), "{listing}");
     }
     assert_eq!(
         section(&listing, "Failed").trim_end(),
@@ -2247,9 +2252,9 @@ fn shows_every_reason_for_a_review() {
 
     let listing = fixture.listing();
 
-    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
     assert!(
-        line.contains("* uncommitted") && line.contains("  not landed"),
+        line.contains("* uncommitted") && line.contains("  not merged"),
         "{listing}"
     );
 }
@@ -2265,9 +2270,9 @@ fn shows_the_merged_pull_request_of_a_worktree_with_changes() {
 
     let listing = fixture.listing();
 
-    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
     assert!(
-        line.contains("* uncommitted") && line.ends_with("  landed · PR #7 merged"),
+        line.contains("* uncommitted") && line.ends_with("  merged · PR #7 merged"),
         "{listing}"
     );
     assert!(!listing.contains(PR_URL), "{listing}");
@@ -2282,7 +2287,7 @@ fn reviews_a_worktree_whose_pull_request_was_closed_without_merging() {
 
     let listing = fixture.listing();
 
-    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
     assert!(
         line.contains("x PR closed") && line.ends_with("  #7"),
         "{listing}"
@@ -2299,7 +2304,7 @@ fn reviews_a_worktree_whose_pull_request_is_open() {
 
     let listing = fixture.listing();
 
-    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
     assert!(
         line.contains("> PR open") && line.ends_with("  #7"),
         "{listing}"
@@ -2325,7 +2330,7 @@ fn keeps_the_fetch_failure_beside_an_open_pull_request() {
 
     let listing = text(&fixture.dry_run().stdout);
 
-    let line = line_for(&fixture, section(&listing, "Review"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
     assert!(
         line.contains("x fetch failed") && line.ends_with("  PR #7 open"),
         "{listing}"
@@ -2363,14 +2368,14 @@ fn repo_by_name_limits_the_plan_and_the_fetches_to_the_repositories_named() {
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
     assert!(
         stdout.starts_with(&format!(
-            "{TITLE}Limited to 2 of 3 repositories: infra, webapp\n\n+ Remove 2 landed worktrees  "
+            "{TITLE}Only 2 of 3 repositories: infra, webapp\n\n+ Remove 2 merged worktrees  "
         )),
         "{stdout}"
     );
     assert!(!stdout.contains("alpha"), "{stdout}");
     assert_eq!(
         stderr,
-        "\nDry run, nothing removed. Run balai clean --repo webapp --repo infra to remove 2 worktrees.\n"
+        "\nDry run complete, nothing removed. Run balai clean --repo webapp --repo infra to remove 2 worktrees.\n"
     );
     let calls = fs::read_to_string(log).expect("git call log");
     assert_eq!(
@@ -2407,9 +2412,7 @@ fn repo_by_path_selects_the_main_checkout_it_resolves_to() {
         let stdout = text(&output.stdout);
         assert_eq!(output.status.code(), Some(0), "{value}: {stdout}");
         assert!(
-            stdout.starts_with(&format!(
-                "{TITLE}Limited to 1 of 2 repositories: webapp\n\n"
-            )),
+            stdout.starts_with(&format!("{TITLE}Only 1 of 2 repositories: webapp\n\n")),
             "{value}: {stdout}"
         );
         assert!(!stdout.contains("infra"), "{value}: {stdout}");
@@ -2426,9 +2429,7 @@ fn repo_names_one_repository_once_however_often_it_is_given() {
 
     let stdout = text(&output.stdout);
     assert!(
-        stdout.starts_with(&format!(
-            "{TITLE}Limited to 1 of 2 repositories: webapp\n\n"
-        )),
+        stdout.starts_with(&format!("{TITLE}Only 1 of 2 repositories: webapp\n\n")),
         "{stdout}"
     );
 }
@@ -2515,11 +2516,11 @@ fn a_limited_run_with_nothing_to_clean_names_its_repositories() {
     for (args, expected) in [
         (
             &["--repo", "webapp"][..],
-            "Nothing to clean in webapp. 1 worktree, none idle for 3 days.\n",
+            "Nothing to clean in webapp. 1 worktree, all used in the last 3 days.\n",
         ),
         (
             &["--repo", "webapp", "--repo", "infra"],
-            "Nothing to clean in infra and webapp. 2 worktrees, none idle for 3 days.\n",
+            "Nothing to clean in infra and webapp. 2 worktrees, all used in the last 3 days.\n",
         ),
     ] {
         let output = dry_run_with(&fixture, args);
@@ -2528,7 +2529,9 @@ fn a_limited_run_with_nothing_to_clean_names_its_repositories() {
         assert_eq!(
             text(&output.stdout),
             format!(
-                "{TITLE}\n{expected}\nLeft out by --repo: codex-tmp, t3-logs, tmp, brew-autoremove, mise-prune and containers.\n"
+                "{TITLE}\n{expected}\nNot run with --repo: Codex temporary checkouts, T3 Code logs, \
+old temporary files, Homebrew packages nothing needs, unused mise tool versions and \
+stopped containers and unused images.\n"
             ),
             "{args:?}"
         );
@@ -2563,7 +2566,9 @@ fn lists_worktrunk_trash_older_than_a_day_in_its_own_section() {
     assert!(!stdout.contains("fresh"), "{stdout}");
     let stderr = text(&output.stderr);
     assert!(
-        stderr.contains("Run balai clean to remove 2 Worktrunk trash entries."),
+        stderr
+            .replace('\n', " ")
+            .contains("Run balai clean to remove 2 worktrees in Worktrunk's trash."),
         "{stderr}"
     );
 }
@@ -2663,14 +2668,14 @@ fn lists_git_temporary_files_per_repository_after_the_worktrunk_trash() {
     assert!(
         stdout.contains(
             "  app  feature-1733000000  <size>\n\n\
-             + Remove 3 git temporary files  <size>\n  \
+             + Remove 3 leftover git fetch files  <size>\n  \
              app    2 files  <size>\n  \
              infra  1 file  <size>\n"
         ),
         "{stdout}"
     );
     let stderr = text(&output.stderr);
-    assert!(stderr.contains("3 git temporary files"), "{stderr}");
+    assert!(stderr.contains("3 leftover git fetch files"), "{stderr}");
 }
 
 #[test]
@@ -2716,12 +2721,14 @@ fn lists_each_built_in_path_target_in_its_own_section() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = without_sizes(&text(&output.stdout));
     assert!(
-        stdout.contains("\n+ Remove 1 codex-tmp path  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n"),
+        stdout.contains(
+            "\n+ Remove 1 Codex temporary checkout  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n"
+        ),
         "{stdout}"
     );
     assert!(
         stdout.contains(
-            "\n+ Remove 4 t3-logs paths  <size>\n  \
+            "\n+ Remove 4 T3 Code logs  <size>\n  \
              ~/.t3/userdata/logs/provider/events.old.log  <size>\n  \
              ~/.t3/userdata/logs/provider.old/events.log  <size>\n  \
              ~/.t3/userdata/logs/server.trace.ndjson.1  <size>\n  \
@@ -2731,7 +2738,9 @@ fn lists_each_built_in_path_target_in_its_own_section() {
     );
     let stderr = text(&output.stderr).replace('\n', " ");
     assert!(
-        stderr.contains("Run balai clean to remove 1 codex-tmp path and remove 4 t3-logs paths."),
+        stderr.contains(
+            "Run balai clean to remove 1 Codex temporary checkout and remove 4 T3 Code logs."
+        ),
         "{stderr}"
     );
 }
@@ -2756,8 +2765,8 @@ fn the_tmp_target_lists_old_entries_after_the_other_built_in_path_targets() {
     let stdout = without_sizes(&text(&output.stdout));
     assert!(
         stdout.contains(&format!(
-            "\n+ Remove 1 codex-tmp path  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n\
-             + Remove 2 tmp paths  <size>\n  \
+            "\n+ Remove 1 Codex temporary checkout  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n\
+             + Remove 2 old temporary files  <size>\n  \
              {tmp}/claude-501/project/old-session  <size>\n  \
              {tmp}/pytest-of-someone  <size>\n",
             tmp = tmp.display()
@@ -2808,8 +2817,8 @@ fn a_path_target_match_outside_the_home_folder_is_skipped_in_the_plan() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.contains(
-            "\n- Skip 1 codex-tmp path\n  \
-             ~/.codex/.tmp/git-old  refused to remove a path outside your home folder\n"
+            "\n- Leave 1 Codex temporary checkout alone\n  \
+             ~/.codex/.tmp/git-old  won't remove a path outside your home folder\n"
         ),
         "{stdout}"
     );
@@ -2829,7 +2838,9 @@ fn repo_leaves_out_the_path_targets_and_names_them() {
     assert!(!stdout.contains("git-old"), "{stdout}");
     assert!(
         stdout.ends_with(
-            "\nLeft out by --repo: codex-tmp, t3-logs, tmp, brew-autoremove, mise-prune and containers.\n"
+            "\nNot run with --repo: Codex temporary checkouts, T3 Code logs, old temporary files, \
+             Homebrew packages nothing needs, unused mise tool versions and stopped containers \
+             and unused images.\n"
         ),
         "{stdout}"
     );
@@ -2873,7 +2884,7 @@ fn a_built_in_command_target_shows_its_dry_run_in_its_own_section() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\n+ Run brew-autoremove  size unknown\n  \
+            "\n+ Run brew autoremove  size unknown until it runs\n  \
              ==> Would autoremove 1 unneeded formula:\n  \
              brew autoremove --dry-run\n\nTotal  at least 0 B\n"
         ),
@@ -2881,7 +2892,7 @@ fn a_built_in_command_target_shows_its_dry_run_in_its_own_section() {
     );
     let stderr = text(&output.stderr).replace('\n', " ");
     assert!(
-        stderr.contains("Run balai clean to run brew-autoremove."),
+        stderr.contains("Run balai clean to run brew autoremove."),
         "{stderr}"
     );
 }
@@ -2900,7 +2911,7 @@ fn a_command_target_whose_program_is_not_installed_is_a_skipped_check() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\nSkipped checks\n  mise-prune: can't find mise\n    \
+            "\nCouldn't check\n  mise prune --yes: mise isn't installed\n    \
              hint: install mise or add it to PATH, or set enabled = false in \
              [targets.mise-prune]\n"
         ),
@@ -2928,7 +2939,7 @@ fn the_container_target_lists_what_each_runtime_would_prune() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\n+ Prune Docker  size unknown\n  container  old-web-1\n  image      redis:7.0\n\n\
+            "\n+ Prune Docker  size unknown until it runs\n  container  old-web-1\n  image      redis:7.0\n\n\
              Total  at least 0 B\n"
         ),
         "{stdout}"
@@ -2955,7 +2966,7 @@ fn the_container_target_is_a_skipped_check_when_no_runtime_runs() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\nSkipped checks\n  containers: no Docker daemon or Podman machine is running\n    \
+            "\nCouldn't check\n  containers: Docker and Podman aren't running\n    \
              hint: start Docker or a Podman machine, or set enabled = false in \
              [targets.containers]\n"
         ),
@@ -3002,7 +3013,7 @@ fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\n+ Run tool-clean  size unknown\n  tool clean --all\n\nTotal  at least 0 B\n"
+            "\n+ Run tool-clean  size unknown until it runs\n  tool clean --all\n\nTotal  at least 0 B\n"
         ),
         "{stdout}"
     );
@@ -3029,7 +3040,7 @@ fn a_command_target_runs_from_the_home_folder_whatever_folder_balai_starts_in() 
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(&format!(
-            "\n+ Run tool-clean  size unknown\n  {}\n\nTotal  at least 0 B\n",
+            "\n+ Run tool-clean  size unknown until it runs\n  {}\n\nTotal  at least 0 B\n",
             fixture.root.join("home").display()
         )),
         "{stdout}"
@@ -3091,8 +3102,8 @@ fn reviews_a_landed_worktree_outside_every_scan_folder_of_a_main_checkout_outsid
     let listing = fixture.listing();
 
     assert_eq!(
-        without_sizes(section(&listing, "Review")),
-        "  o outside scan folders  app  other  <size>\n                          ~/elsewhere/other\n",
+        without_sizes(section(&listing, "Decide on")),
+        "  o outside your folders  app  other  <size>\n                          ~/elsewhere/other\n",
         "{listing}"
     );
     assert!(
@@ -3126,14 +3137,14 @@ fn an_outside_worktree_that_is_already_a_review_keeps_its_own_reason_and_sorts_f
     let listing = fixture.listing();
 
     assert_eq!(
-        without_sizes(section(&listing, "Review")),
-        "  * uncommitted           app  changed  <size>  landed\n\
+        without_sizes(section(&listing, "Decide on")),
+        "  * uncommitted           app  changed  <size>  merged\n\
          \x20                         ~/elsewhere/changed\n\
-         \x20 o outside scan folders  app  landed  <size>\n\
+         \x20 o outside your folders  app  landed  <size>\n\
          \x20                         ~/elsewhere/landed\n",
         "{listing}"
     );
-    assert!(line_for(&fixture, section(&listing, "Skip"), &locked).contains("locked"));
+    assert!(line_for(&fixture, section(&listing, "Leave"), &locked).contains("locked"));
 }
 
 #[test]
@@ -3148,8 +3159,8 @@ fn lists_the_stale_records_under_a_scan_folder_of_a_main_checkout_outside_them_a
     let listing = fixture.listing();
 
     assert_eq!(
-        section(&listing, "Skip"),
-        "  app  stale  not pruned: main checkout outside scan folders\n  ~/code/stale\n",
+        section(&listing, "Leave"),
+        "  app  stale  not cleaned up: main checkout outside your folders\n  ~/code/stale\n",
         "{listing}"
     );
     assert!(!listing.contains("Prune"), "{listing}");
@@ -3164,9 +3175,9 @@ fn skips_a_landed_worktree_outside_every_scan_folder_and_outside_home() {
 
     let listing = fixture.listing();
 
-    let line = line_for(&fixture, section(&listing, "Skip"), &outside);
+    let line = line_for(&fixture, section(&listing, "Leave"), &outside);
     assert!(line.contains("outside your home folder"), "{listing}");
-    assert_eq!(section(&listing, "Review"), "", "{listing}");
+    assert_eq!(section(&listing, "Decide on"), "", "{listing}");
 }
 
 #[test]

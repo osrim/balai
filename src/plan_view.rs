@@ -19,7 +19,7 @@ pub const WIDTH: usize = 80;
 const TO_THE_TOP: &str = "\x1b[H";
 const ERASE_BELOW: &str = "\x1b[J";
 const GAP: &str = "  ";
-const REVIEW_VERB: &str = "Review";
+const REVIEW_VERB: &str = "Decide";
 
 const MARKER: Glyph = Glyph {
     unicode: "➤",
@@ -27,10 +27,6 @@ const MARKER: Glyph = Glyph {
 };
 const KEPT_MARK: Glyph = Glyph {
     unicode: "·",
-    ascii: "-",
-};
-const RULE: Glyph = Glyph {
-    unicode: "─",
     ascii: "-",
 };
 const HIDDEN_ABOVE: Glyph = Glyph {
@@ -325,7 +321,7 @@ impl PlanView {
     fn header(&self) -> String {
         let strong = self.decision.style(style::HEADING);
         let number = (self.pass.answered + 1).min(self.questions);
-        let right = format!("{number} / {}", self.questions);
+        let right = format!("question {number} of {}", self.questions);
         let left = match &self.pass.review {
             Some((heading, _)) => {
                 let (review, worktree) = heading.split_once(GAP).unwrap_or((heading, ""));
@@ -352,7 +348,7 @@ impl PlanView {
             String::new()
         };
         let length = WIDTH - measure_text_width(&count);
-        let rule = self.decision.glyph(RULE).repeat(length);
+        let rule = self.decision.glyph(style::RULE).repeat(length);
         format!("{hint}{rule}{count}{hint:#}")
     }
 
@@ -508,24 +504,29 @@ impl Section {
         match self.state {
             State::Unasked | State::Asked => None,
             State::Answered(true) => Some(format!(
-                "{done}{done_mark} {} {}{size}{done:#}",
-                gerund(&heading.verb),
+                "{done}{done_mark} Will {} {}{size}{done:#}",
+                heading.verb.to_lowercase(),
                 heading.object
             )),
-            State::Answered(false) => Some(format!(
-                "{muted}{} Keeping {}{muted:#}",
-                decision.glyph(KEPT_MARK),
-                heading.object
-            )),
+            State::Answered(false) => {
+                let declined = match heading.verb.as_str() {
+                    "Remove" => "Will keep".to_owned(),
+                    verb => format!("Won't {}", verb.to_lowercase()),
+                };
+                Some(format!(
+                    "{muted}{} {declined} {}{muted:#}",
+                    decision.glyph(KEPT_MARK),
+                    heading.object
+                ))
+            }
             State::Reviewed { deleting } => {
                 let worktrees = heading
                     .object
                     .split(' ')
-                    .next()
-                    .and_then(|number| number.parse::<usize>().ok())
+                    .find_map(|word| word.parse::<usize>().ok())
                     .unwrap_or_default();
                 Some(format!(
-                    "{done}{done_mark} Reviewed {}: deleting {deleting}, keeping {}{done:#}",
+                    "{done}{done_mark} Decided {}: deleting {deleting}, keeping {}{done:#}",
                     heading.object,
                     worktrees.saturating_sub(deleting)
                 ))
@@ -616,21 +617,11 @@ fn heading(text: &str, next: Option<&str>) -> Heading {
     }
 }
 
-fn gerund(verb: &str) -> String {
-    match verb {
-        "Run" => "Running".to_owned(),
-        verb => match verb.strip_suffix('e') {
-            Some(stem) => format!("{stem}ing"),
-            None => format!("{verb}ing"),
-        },
-    }
-}
-
 /// The header's left for a plan of `size` over `targets` targets with a question.
 pub fn title(size: Option<crate::size::Size>, targets: usize) -> String {
-    let targets = display::count(targets, "target");
+    let targets = display::count(targets, "cleanup");
     match size {
-        Some(size) => format!("Clean{GAP}{size} in {targets}"),
+        Some(size) => format!("Clean{GAP}{size} to free in {targets}"),
         None => format!("Clean{GAP}{targets}"),
     }
 }

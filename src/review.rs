@@ -19,8 +19,8 @@ use crate::style;
 use crate::term::Decision;
 use crate::worktree_removal::{self, Authorization, Losses, Outcome};
 
-const QUESTION: &str = "What should balai do with this worktree?";
-pub const DELETE_QUESTION: &str = "Delete it?";
+const QUESTION: &str = "What should happen to this worktree?";
+pub const DELETE_QUESTION: &str = "Delete this worktree?";
 const SHOWN_FILES: usize = 5;
 const CANT_READ_LOSSES: &str = "can't read what deleting would discard";
 
@@ -340,7 +340,7 @@ impl fmt::Display for Heading {
             repository,
             branch,
         } = self;
-        write!(f, "Review {number} of {total}  {repository} {branch}")
+        write!(f, "Worktree {number} of {total}  {repository} {branch}")
     }
 }
 
@@ -366,8 +366,8 @@ impl Card {
             (0, _) => None,
             (1, false) => Some("1 commit exists only in this worktree's branch".to_owned()),
             (n, false) => Some(format!("{n} commits exist only in this worktree's branch")),
-            (1, true) => Some("1 commit is in no branch".to_owned()),
-            (n, true) => Some(format!("{n} commits are in no branch")),
+            (1, true) => Some("1 commit is in no branch, deleting loses it".to_owned()),
+            (n, true) => Some(format!("{n} commits are in no branch, deleting loses them")),
         }
     }
 }
@@ -468,14 +468,14 @@ impl Render for Card {
         let warn = decision.style(style::WARN);
         writeln!(f, "  {}", self.folder)?;
         let mut details: Vec<(String, String, &[Commit])> =
-            vec![("Reason".to_owned(), self.reason.clone(), &[])];
+            vec![("Why it's here".to_owned(), self.reason.clone(), &[])];
         if !self.changed {
             let last_commit = self.last_commit.as_deref().unwrap_or("no commits");
             details.push(("Last commit".to_owned(), last_commit.to_owned(), &[]));
         }
         if let Some((default_branch, ahead)) = &self.ahead {
             details.push((
-                format!("Ahead of {default_branch}"),
+                format!("Not in {default_branch}"),
                 count(ahead.len(), "commit"),
                 ahead,
             ));
@@ -508,13 +508,13 @@ impl Render for Card {
             }
         }
         file_rows(f, &" ".repeat(rows_column), self.uncommitted.iter())?;
-        let warning = format!("  {warn}! Warning:{warn:#} ");
-        let warning_column = "  ! Warning: ".len();
+        let warning = format!("  {warn}!{warn:#} ");
+        let warning_column = "  ! ".len();
         if let Some(text) = self.warning() {
             in_column(f, &warning, warning_column, &text, self.width)?;
         }
         if self.changed {
-            let text = "the checkout changed since the plan, so balai won't delete it";
+            let text = "This worktree changed since balai looked, so it can't be deleted now";
             in_column(f, &warning, warning_column, text, self.width)?;
         }
         Ok(())
@@ -575,7 +575,7 @@ struct Deleting<'a> {
 
 impl Render for Deleting<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
-        let removes = ["Deleting", "removes", self.folder];
+        let removes = ["Deletes", self.folder];
         for line in display::wrap_units(removes, self.width.saturating_sub(2), 0) {
             writeln!(f, "  {line}")?;
         }
@@ -589,17 +589,22 @@ impl Render for Deleting<'_> {
             removed.push("its submodules, with any commits only they hold".to_owned());
         }
         let lost = if self.uncommitted > 0 {
-            removed.insert(0, count(self.uncommitted, "uncommitted file"));
-            Some(format!("and permanently discards {}", and_list(&removed)))
+            removed.insert(
+                0,
+                format!("its {}", count(self.uncommitted, "uncommitted file")),
+            );
+            Some(format!("and {}, for good", and_list(&removed)))
         } else if removed.is_empty() {
             None
         } else {
             Some(format!("and {}", and_list(&removed)))
         };
         let prose = match (lost, self.branch) {
-            (Some(lost), Some(_)) => Some(format!("{lost}. The branch is kept.")),
+            (Some(lost), Some(_)) => Some(format!("{lost}. Keeps the branch.")),
             (Some(lost), None) => Some(format!("{lost}.")),
-            (None, Some(branch)) => Some(format!("The branch {branch} is kept.")),
+            (None, Some(branch)) => {
+                Some(format!("Keeps the branch {branch}, so its commits stay."))
+            }
             (None, None) => None,
         };
         for line in prose
@@ -611,7 +616,7 @@ impl Render for Deleting<'_> {
         if self.not_on_card.is_empty() {
             return Ok(());
         }
-        writeln!(f, "  Not on the card above:")?;
+        writeln!(f, "  Also lost:")?;
         file_rows(f, "    ", self.not_on_card.iter().copied())
     }
 }
@@ -758,7 +763,7 @@ mod tests {
             Card {
                 heading: heading(1, "balai", "feat/start-balai-cli"),
                 folder: "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35".to_owned(),
-                reason: "landed, uncommitted changes".to_owned(),
+                reason: "merged, uncommitted changes".to_owned(),
                 last_commit: Some("Wire the clean command (2026-12-06)".to_owned()),
                 ahead: None,
                 pull_request: None,
@@ -909,10 +914,7 @@ mod tests {
                 result: Ok(Size::default()),
             });
 
-            assert!(
-                card.contains("  \x1b[33m! Warning:\x1b[0m 2 commits"),
-                "{card:?}"
-            );
+            assert!(card.contains("  \x1b[33m!\x1b[0m 2 commits"), "{card:?}");
             assert_eq!(deleted, "  \x1b[32m✓\x1b[0m deleted  app  feature  0 B\n");
         }
 
@@ -930,15 +932,18 @@ mod tests {
             let shown = Styled::new(&card, Decision::PLAIN).to_string();
 
             assert!(
-                shown.contains("  Uncommitted  7 files, lost if you delete\n"),
+                shown.contains("  Uncommitted    7 files, lost if you delete\n"),
                 "{shown}"
             );
             assert!(
-                shown.contains("                 added      file5.txt\n"),
+                shown.contains("                   added      file5.txt\n"),
                 "{shown}"
             );
             assert!(!shown.contains("file6.txt"), "{shown}");
-            assert!(shown.contains("\n                 and 2 more\n"), "{shown}");
+            assert!(
+                shown.contains("\n                   and 2 more\n"),
+                "{shown}"
+            );
         }
 
         #[test]
@@ -951,14 +956,12 @@ mod tests {
 
             assert!(
                 shown.contains(
-                    "\n  Reason         not in the default branch,\n                 uncommitted changes\n"
+                    "\n  Why it's here  not in the default branch,\n                 uncommitted changes\n"
                 ),
                 "{shown}"
             );
             assert!(
-                shown.contains(
-                    "\n  ! Warning: 2 commits exist only in this\n             worktree's branch\n"
-                ),
+                shown.contains("\n  ! 2 commits exist only in this worktree's\n    branch\n"),
                 "{shown}"
             );
             assert!(
@@ -1005,7 +1008,7 @@ mod tests {
             let shown = Styled::new(&card, Decision::PLAIN).to_string();
 
             assert!(
-                shown.contains("\n  Ahead of main  0 commits\n  Pull request   #67"),
+                shown.contains("\n  Not in main    0 commits\n  Pull request   #67"),
                 "{shown}"
             );
         }
@@ -1020,13 +1023,10 @@ mod tests {
             let shown = Styled::new(&card, Decision::PLAIN).to_string();
 
             assert!(
-                shown.contains("\n  Ahead of 主要開発  2 commits\n"),
+                shown.contains("\n  Not in 主要開発  2 commits\n"),
                 "{shown}"
             );
-            assert!(
-                shown.contains("\n  Pull request       #67 open,"),
-                "{shown}"
-            );
+            assert!(shown.contains("\n  Pull request     #67 open,"), "{shown}");
         }
 
         #[test]
@@ -1039,7 +1039,7 @@ mod tests {
 
             assert!(
                 shown.ends_with(
-                    "  ! Warning: the checkout changed since the\n             plan, so balai won't delete it\n"
+                    "  ! This worktree changed since balai looked, so\n    it can't be deleted now\n"
                 ),
                 "{shown}"
             );
@@ -1060,8 +1060,8 @@ mod tests {
                 branch: None,
                 width: 80,
             };
-            let all = "  Deleting removes ~/worktrees/app\n  and permanently discards 2 uncommitted \
-files, its 3 commits that are in no\n  branch and its submodules, with any commits only they hold.\n";
+            let all = "  Deletes ~/worktrees/app\n  and its 2 uncommitted files, its 3 commits that are in no branch and its\n  \
+submodules, with any commits only they hold, for good.\n";
             assert_eq!(deleting_lines(&every), all);
 
             every.uncommitted = 0;
@@ -1069,8 +1069,8 @@ files, its 3 commits that are in no\n  branch and its submodules, with any commi
             every.branch = Some("feature");
             assert_eq!(
                 deleting_lines(&every),
-                "  Deleting removes ~/worktrees/app\n  and its submodules, with any commits only \
-they hold. The branch is kept.\n"
+                "  Deletes ~/worktrees/app\n  and its submodules, with any commits only \
+they hold. Keeps the branch.\n"
             );
         }
 
@@ -1088,23 +1088,23 @@ they hold. The branch is kept.\n"
 
             assert_eq!(
                 deleting_lines(&narrow),
-                "  Deleting removes\n  ~/worktrees/alpha-landed-dirty\n  and permanently \
-discards 1 uncommitted file.\n  The branch is kept.\n"
+                "  Deletes ~/worktrees/alpha-landed-dirty\n  and its 1 uncommitted file, for good. Keeps\n  \
+the branch.\n"
             );
 
             narrow.folder = "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35-and-more";
             assert!(
                 deleting_lines(&narrow).starts_with(
-                    "  Deleting removes\n  ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35-and-more\n"
+                    "  Deletes\n  ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35-and-more\n"
                 ),
                 "{}",
                 deleting_lines(&narrow)
             );
 
             narrow.folder = "~/team projects/app";
-            narrow.width = 30;
+            narrow.width = 26;
             assert!(
-                deleting_lines(&narrow).starts_with("  Deleting removes\n  ~/team projects/app\n"),
+                deleting_lines(&narrow).starts_with("  Deletes\n  ~/team projects/app\n"),
                 "{}",
                 deleting_lines(&narrow)
             );
@@ -1124,7 +1124,7 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
 
             assert_eq!(
                 deleting_lines(&clean),
-                "  Deleting removes ~/worktrees/app\n  The branch feature is kept.\n"
+                "  Deletes ~/worktrees/app\n  Keeps the branch feature, so its commits stay.\n"
             );
         }
 
@@ -1140,10 +1140,7 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
                 width: 80,
             };
 
-            assert_eq!(
-                deleting_lines(&clean),
-                "  Deleting removes ~/worktrees/app\n"
-            );
+            assert_eq!(deleting_lines(&clean), "  Deletes ~/worktrees/app\n");
         }
 
         #[test]
@@ -1288,9 +1285,9 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
         run_script(&fixture, &plan, &mut script);
 
         let expected = format!(
-            "\nReview 1 of 1  app feature\n  ~/worktrees/feature\n  Reason         not in the \
-default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\n                   \
-{}  second change\n                   {}  first change\n  ! Warning: \
+            "\nWorktree 1 of 1  app feature\n  ~/worktrees/feature\n  Why it's here  not \
+merged\n  Last commit    second change ({})\n  Not in main    2 commits\n                   \
+{}  second change\n                   {}  first change\n  ! \
 2 commits exist only in this worktree's branch\n",
             date.trim(),
             second.trim(),
@@ -1392,7 +1389,7 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
         let headings: Vec<&str> = script
             .shown
             .lines()
-            .filter(|line| line.starts_with("Review "))
+            .filter(|line| line.starts_with("Worktree "))
             .collect();
         let expected: Vec<String> = plan
             .reviews
@@ -1400,7 +1397,7 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             .enumerate()
             .map(|(index, review)| {
                 let branch = review.candidate.identity.lossy_branch().unwrap();
-                format!("Review {} of 2  app {branch}", index + 1)
+                format!("Worktree {} of 2  app {branch}", index + 1)
             })
             .collect();
         assert_eq!(headings, expected);
@@ -1459,7 +1456,8 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
             assert!(review.candidate.identity.path.exists());
         }
         assert!(
-            report(&summary).ends_with("Kept 2 reviewed worktrees and 1 unreviewed worktree.\n"),
+            report(&summary)
+                .ends_with("Kept 2 worktrees you decided on and 1 undecided worktree.\n"),
             "{summary}"
         );
     }
@@ -1488,20 +1486,20 @@ default branch\n  Last commit    second change ({})\n  Ahead of main  2 commits\
         let cases = [
             (
                 vec![Reply::Yes, keep(), keep(), keep()],
-                "Kept 3 reviewed worktrees.",
+                "Kept 3 worktrees you decided on.",
             ),
             (
                 vec![Reply::Yes, Reply::Pick(Choice::KeepWithNext(2))],
-                "Kept 1 reviewed worktree and 2 unreviewed worktrees.",
+                "Kept 1 worktree you decided on and 2 undecided worktrees.",
             ),
             (
                 vec![Reply::No, keep(), keep(), keep()],
-                "Nothing removed.\nKept 2 landed worktrees and 3 reviewed worktrees.",
+                "Nothing removed.\nKept 2 merged worktrees and 3 worktrees you decided on.",
             ),
             (
                 vec![Reply::No, Reply::Pick(Choice::KeepWithNext(2))],
                 "Nothing removed.\n\
-Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
+Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
             ),
         ];
         for (replies, ending) in cases {
@@ -1592,7 +1590,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         assert_eq!(summary.failures.len(), 1, "{summary}");
         assert!(
-            report(&summary).contains("\nKept 2 reviewed worktrees.\n"),
+            report(&summary).contains("\nKept 2 worktrees you decided on.\n"),
             "{}",
             report(&summary)
         );
@@ -1645,10 +1643,10 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         let shown = &script.shown;
         assert!(
-            shown.contains("  Reason       landed, uncommitted changes\n"),
+            shown.contains("  Why it's here  merged, uncommitted changes\n"),
             "{shown}"
         );
-        assert!(!shown.contains("Ahead of"), "{shown}");
+        assert!(!shown.contains("Not in main"), "{shown}");
     }
 
     #[test]
@@ -1692,11 +1690,11 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         let shown = &script.shown;
         assert!(
-            shown.contains("Review 1 of 1  app (detached HEAD)\n"),
+            shown.contains("Worktree 1 of 1  app (detached HEAD)\n"),
             "{shown}"
         );
         assert!(
-            shown.contains("  ! Warning: 1 commit is in no branch\n"),
+            shown.contains("  ! 1 commit is in no branch, deleting loses it\n"),
             "{shown}"
         );
     }
@@ -1714,7 +1712,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         let shown = &script.shown;
         assert!(
-            shown.contains("  ! Warning: 1 commit exists only in this worktree's branch\n"),
+            shown.contains("  ! 1 commit exists only in this worktree's branch\n"),
             "{shown}"
         );
     }
@@ -1730,7 +1728,9 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         let shown = &script.shown;
         assert!(
-            shown.ends_with("  Deleting removes ~/worktrees/detached\n  and its 1 commit that is in no branch.\n"),
+            shown.ends_with(
+                "  Deletes ~/worktrees/detached\n  and its 1 commit that is in no branch.\n"
+            ),
             "{shown}"
         );
         assert!(!worktree.exists(), "{summary}");
@@ -1771,10 +1771,10 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
                 Choice::Delete
             ]
         );
-        assert!(shown.contains("Review 1 of 1  app empty\n"), "{shown}");
-        assert!(shown.contains("  Reason       no commits\n"), "{shown}");
-        assert!(shown.contains("  Last commit  no commits\n"), "{shown}");
-        assert!(!shown.contains("Ahead of"), "{shown}");
+        assert!(shown.contains("Worktree 1 of 1  app empty\n"), "{shown}");
+        assert!(shown.contains("  Why it's here  no commits\n"), "{shown}");
+        assert!(shown.contains("  Last commit    no commits\n"), "{shown}");
+        assert!(!shown.contains("Not in main"), "{shown}");
         assert!(!shown.contains("Warning"), "{shown}");
         assert!(summary.failures.is_empty(), "{summary}");
         assert!(worktree.exists());
@@ -1792,7 +1792,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         let shown = &script.shown;
         assert!(
-            shown.contains("  Reason       no commits, uncommitted changes\n"),
+            shown.contains("  Why it's here  no commits, uncommitted changes\n"),
             "{shown}"
         );
         assert!(summary.failures.is_empty(), "{summary}");
@@ -1819,7 +1819,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
         assert!(worktree.exists());
         assert!(fixture.has_branch("empty"));
         assert_eq!(summary.removed, 0);
-        assert!(failure(&summary).contains("HEAD moved"), "{summary}");
+        assert!(failure(&summary).contains("new commit since"), "{summary}");
     }
 
     #[test]
@@ -1840,7 +1840,7 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        assert!(failure(&summary).contains("branch changed"), "{summary}");
+        assert!(failure(&summary).contains("switched branch"), "{summary}");
     }
 
     #[test]
@@ -1892,8 +1892,8 @@ Kept 2 landed worktrees, 1 reviewed worktree and 2 unreviewed worktrees.",
 
         assert!(
             script.shown.ends_with(
-                "  Deleting removes ~/worktrees/feature\n  and permanently discards 1 \
-uncommitted file.\n  The branch is kept.\n"
+                "  Deletes ~/worktrees/feature\n  and its 1 uncommitted file, for good. Keeps\n  \
+the branch.\n"
             ),
             "{}",
             script.shown
@@ -1912,8 +1912,8 @@ uncommitted file.\n  The branch is kept.\n"
 
         assert!(
             script.shown.ends_with(
-                "  Deleting removes ~/worktrees/feature\n  and permanently discards 1 \
-uncommitted file. The branch is kept.\n"
+                "  Deletes ~/worktrees/feature\n  and its 1 \
+uncommitted file, for good. Keeps the branch.\n"
             ),
             "{}",
             script.shown
@@ -1928,7 +1928,7 @@ uncommitted file. The branch is kept.\n"
         assert!(summary.freed.bytes > 0);
         assert!(summary.failures.is_empty(), "{summary}");
         assert!(
-            report(&summary).starts_with("\nDeleted 1 reviewed worktree. Freed "),
+            report(&summary).starts_with("\nDeleted 1 worktree you chose. Freed "),
             "{summary}"
         );
         let size = plan.reviews[0].candidate.size;
@@ -1948,7 +1948,9 @@ uncommitted file. The branch is kept.\n"
         let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         assert!(
-            script.shown.ends_with("  The branch feature is kept.\n"),
+            script
+                .shown
+                .ends_with("  Keeps the branch feature, so its commits stay.\n"),
             "{}",
             script.shown
         );
@@ -2212,7 +2214,7 @@ uncommitted file. The branch is kept.\n"
 
         let shown = &script.shown;
         assert!(
-            shown.contains("  ! Warning: 1 commit is in no branch\n"),
+            shown.contains("  ! 1 commit is in no branch, deleting loses it\n"),
             "{shown}"
         );
         assert!(
@@ -2239,7 +2241,7 @@ uncommitted file. The branch is kept.\n"
 
         let shown = &prompt.script.shown;
         assert!(
-            shown.ends_with("  Deleting removes ~/worktrees/detached\n"),
+            shown.ends_with("  Deletes ~/worktrees/detached\n"),
             "{shown}"
         );
         assert!(worktree.exists(), "{summary}");
@@ -2313,8 +2315,8 @@ uncommitted file. The branch is kept.\n"
         let shown = &script.shown;
         assert!(
             shown.contains(
-                "  and permanently discards 7 uncommitted files. The branch is kept.\n  Not on \
-the card above:\n    untracked  late.txt\n"
+                "  and its 7 uncommitted files, for good. Keeps the branch.\n  Also \
+lost:\n    untracked  late.txt\n"
             ),
             "{shown}"
         );
@@ -2340,7 +2342,7 @@ the card above:\n    untracked  late.txt\n"
         assert!(
             script
                 .shown
-                .contains("  and permanently discards 1 uncommitted file. The branch is kept.\n  Not on the card above:\n    untracked  late.txt\n"),
+                .contains("  and its 1 uncommitted file, for good. Keeps the branch.\n  Also lost:\n    untracked  late.txt\n"),
             "{}",
             script.shown
         );
@@ -2394,12 +2396,12 @@ the card above:\n    untracked  late.txt\n"
 
         let shown = &script.shown;
         assert!(
-            shown.contains("  Reason         has submodules\n"),
+            shown.contains("  Why it's here  has submodules\n"),
             "{shown}"
         );
         assert!(
             shown.ends_with(
-                "  and its submodules, with any commits only they hold. The branch is kept.\n"
+                "  and its submodules, with any commits only they hold. Keeps the branch.\n"
             ),
             "{shown}"
         );
@@ -2438,10 +2440,10 @@ the card above:\n    untracked  late.txt\n"
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        assert!(failure(&summary).contains("HEAD moved"), "{summary}");
+        assert!(failure(&summary).contains("new commit since"), "{summary}");
         assert_eq!(
             script.reported,
-            "  x failed   app  feature  HEAD moved since the plan\n"
+            "  x failed   app  feature  new commit since balai looked\n"
         );
     }
 
@@ -2489,16 +2491,18 @@ the card above:\n    untracked  late.txt\n"
 
         let shown = &script.shown;
         assert!(
-            shown.contains("  ! Warning: 1 commit is in no branch\n"),
+            shown.contains("  ! 1 commit is in no branch, deleting loses it\n"),
             "{shown}"
         );
         assert!(
-            shown.ends_with("  Deleting removes ~/worktrees/detached\n  and its 1 commit that is in no branch.\n"),
+            shown.ends_with(
+                "  Deletes ~/worktrees/detached\n  and its 1 commit that is in no branch.\n"
+            ),
             "{shown}"
         );
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        assert!(failure(&summary).contains("HEAD moved"), "{summary}");
+        assert!(failure(&summary).contains("new commit since"), "{summary}");
     }
 
     #[test]
@@ -2519,11 +2523,11 @@ the card above:\n    untracked  late.txt\n"
 
         assert!(worktree.exists());
         assert_eq!(summary.removed, 0);
-        assert!(failure(&summary).contains("branch changed"), "{summary}");
+        assert!(failure(&summary).contains("switched branch"), "{summary}");
     }
 
     const CHANGED: &str =
-        "  ! Warning: the checkout changed since the plan, so balai won't delete it\n";
+        "  ! This worktree changed since balai looked, so it can't be deleted now\n";
 
     #[test]
     fn a_review_switched_to_another_branch_after_the_plan_warns_and_offers_no_delete() {
@@ -2538,8 +2542,8 @@ the card above:\n    untracked  late.txt\n"
         let (summary, _) = run_script(&fixture, &plan, &mut script);
 
         let expected = format!(
-            "\nReview 1 of 1  app feature\n  ~/worktrees/feature\n  Reason  not in the default \
-branch\n{CHANGED}"
+            "\nWorktree 1 of 1  app feature\n  ~/worktrees/feature\n  Why it's here  not \
+merged\n{CHANGED}"
         );
         assert_eq!(script.shown, expected);
         assert_eq!(script.offered, [[Choice::Keep, Choice::OpenFolder]]);
@@ -2798,7 +2802,7 @@ branch\n{CHANGED}"
 
         run_script(&fixture, &plan, &mut script);
 
-        assert!(script.questions[0].starts_with("Remove 1 landed worktree"));
+        assert!(script.questions[0].starts_with("Remove 1 merged worktree"));
         assert_eq!(script.questions[1], QUESTION);
         assert!(landed.exists());
     }

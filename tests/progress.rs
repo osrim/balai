@@ -16,15 +16,15 @@ const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '�
 const PHASES: [&str; 5] = [
     "Finding repositories",
     "Checking worktrees",
-    "Fetching repositories",
-    "Looking up pull requests",
+    "Fetching latest changes",
+    "Checking pull requests on GitHub",
     "Measuring sizes",
 ];
 const HIDE_CURSOR: &str = "\x1b[?25l";
 const CTRL_C: &str = "\x03";
 const SIGINT: i32 = 2;
 
-/// A clone named `name` with one idle landed worktree, whose fetches wait `delay` seconds.
+/// A clone named `name` with one idle merged worktree, whose fetches wait `delay` seconds.
 fn landed_worktree_with_slow_fetches(name: &str, delay: &str) -> Fixture {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo(name, "main");
@@ -65,9 +65,7 @@ fn assert_no_live_line_left(ended: &Ended) {
     });
     assert_eq!(residue, None, "{}", lines.join("\n"));
     assert!(
-        lines
-            .first()
-            .is_some_and(|line| line.starts_with("Clean worktrees")),
+        lines.first().is_some_and(|line| line.starts_with("Clean")),
         "{}",
         lines.join("\n")
     );
@@ -91,13 +89,13 @@ fn the_live_line_starts_at_once_counts_shows_a_wait_and_leaves_nothing_above_the
     assert!(first <= Duration::from_millis(100), "{first:?}");
     let drawn = drawn_lines(&ended.output);
     assert!(
-        drawn[0].starts_with("⠋ Finding repositories under "),
+        drawn[0].starts_with("⠋ Finding repositories in "),
         "{drawn:?}"
     );
     assert!(
         drawn
             .iter()
-            .any(|line| line.contains("Fetching repositories, 0 of 1: app")),
+            .any(|line| line.contains("Fetching latest changes, 0 of 1: app")),
         "{drawn:?}"
     );
     assert!(
@@ -167,19 +165,19 @@ fn a_plan_written_to_a_pipe_keeps_the_live_line_on_the_terminal() {
 
     assert!(ended.status.success(), "{:?}", ended.output);
     assert!(
-        ended.output.starts_with("\r⠋ Finding repositories under "),
+        ended.output.starts_with("\r⠋ Finding repositories in "),
         "{:?}",
         ended.output
     );
     assert!(
         ended.output.ends_with(
-            "\r\x1b[K\r\nDry run, nothing removed. Run \x1b[1m\x1b[36mbalai clean\x1b[0m to remove 1 worktree.\r\n"
+            "\r\x1b[K\r\nDry run complete, nothing removed. Run \x1b[1m\x1b[36mbalai clean\x1b[0m to remove 1 worktree.\r\n"
         ),
         "{:?}",
         ended.output
     );
     let plan = fs::read_to_string(plan).expect("plan");
-    assert!(plan.starts_with("Clean worktrees"), "{plan:?}");
+    assert!(plan.starts_with("Clean"), "{plan:?}");
     assert!(!plan.contains(['\x1b', '\r']), "{plan:?}");
 }
 
@@ -196,7 +194,7 @@ fn with_stderr_off_the_terminal_no_live_line_is_written() {
     assert!(ended.status.success(), "{:?}", ended.output);
     assert_eq!(
         fs::read_to_string(errors).expect("errors"),
-        "\nDry run, nothing removed. Run balai clean to remove 1 worktree.\n"
+        "\nDry run complete, nothing removed. Run balai clean to remove 1 worktree.\n"
     );
     assert!(ended.output.contains("Remove"), "{:?}", ended.output);
     assert!(!ended.output.contains("Finding"), "{:?}", ended.output);
@@ -213,7 +211,7 @@ fn no_color_keeps_the_spinner_and_the_text_without_styles() {
 
     assert!(ended.status.success(), "{:?}", ended.output);
     assert!(
-        ended.output.contains("⠋ Finding repositories under "),
+        ended.output.contains("⠋ Finding repositories in "),
         "{:?}",
         ended.output
     );
@@ -236,7 +234,7 @@ fn a_locale_that_is_not_utf8_drops_the_spinner() {
 
     assert!(ended.status.success(), "{:?}", ended.output);
     assert!(
-        ended.output.starts_with("\rFinding repositories under "),
+        ended.output.starts_with("\rFinding repositories in "),
         "{:?}",
         ended.output
     );
@@ -253,7 +251,7 @@ fn ctrl_c_while_planning_ends_balai_within_a_second_with_the_cursor_shown() {
     let pty = Pty::open();
     let command = dry_run_on(&fixture, &pty);
     let mut session = pty.spawn(command);
-    session.wait_for("Fetching repositories");
+    session.wait_for("Fetching latest changes");
     thread::sleep(Duration::from_millis(300));
 
     let pressed = Instant::now();
@@ -277,10 +275,6 @@ fn a_dumb_terminal_gets_no_live_line() {
     let ended = pty.spawn(command).finish();
 
     assert!(ended.status.success(), "{:?}", ended.output);
-    assert!(
-        ended.output.starts_with("Clean worktrees"),
-        "{:?}",
-        ended.output
-    );
+    assert!(ended.output.starts_with("Clean"), "{:?}", ended.output);
     assert!(!ended.output.contains("\x1b[K"), "{:?}", ended.output);
 }

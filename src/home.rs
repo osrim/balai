@@ -3,26 +3,20 @@ use std::io::{self, IsTerminal, Write};
 
 use anstyle::Style;
 use anyhow::{Context, Result};
-use console::Key;
+use console::{Key, measure_text_width};
 
 use crate::cli::CleanArgs;
 use crate::config;
 use crate::keys::{self, Event, Keys};
-use crate::notice::{self, Notice};
+use crate::notice::{self, Notice, Status};
+use crate::plan_view::WIDTH;
 use crate::screen::Screen;
 use crate::setup;
 use crate::style::{self, Glyph};
 use crate::term::{self, Decision};
 use crate::{HOME, SUCCEEDED};
 
-const LOGO: [&str; 5] = [
-    " _              _         _ ",
-    "| |__    __ _  | |  __ _ (_)",
-    "| '_ \\  / _` | | | / _` || |",
-    "| |_) || (_| | | || (_| || |",
-    "|_.__/  \\__,_| |_| \\__,_||_|",
-];
-const TAGLINE: &str = "Cleans up what development leaves on your Mac";
+const TAGLINE: &str = "Cleans up after git and your coding agents";
 const TO_THE_TOP: &str = "\x1b[H";
 const ERASE_BELOW: &str = "\x1b[J";
 
@@ -40,17 +34,17 @@ enum Starts {
 const ENTRIES: [Entry; 3] = [
     Entry {
         name: "Clean",
-        description: "Remove what has landed, ask about the rest",
+        description: "Remove merged worktrees and leftovers",
         starts: Starts::Clean { dry_run: false },
     },
     Entry {
         name: "Dry run",
-        description: "Show what Clean would remove, change nothing",
+        description: "See what Clean would remove",
         starts: Starts::Clean { dry_run: true },
     },
     Entry {
         name: "Setup",
-        description: "Choose folders, targets and the schedule",
+        description: "Choose where to look and when to clean",
         starts: Starts::Setup,
     },
 ];
@@ -73,7 +67,8 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     config::read(&config_path, &home)?;
     let decision = screen.decisions().1;
     let notice = notice::read(&home);
-    let chosen = choose(screen, decision, notice.as_ref())?;
+    let status = notice::status(&home);
+    let chosen = choose(screen, decision, notice.as_ref(), &status)?;
     let err = screen.err()?;
     let Some(entry) = chosen else {
         writeln!(err)?;
@@ -98,6 +93,7 @@ fn choose(
     screen: &mut Screen,
     decision: Decision,
     notice: Option<&Notice>,
+    status: &Status,
 ) -> Result<Option<&'static Entry>> {
     let mut keys = Keys::open()?;
     let mut selected = 0;
@@ -106,7 +102,7 @@ fn choose(
         let err = screen.err()?;
         let drawn = too_small
             .clone()
-            .unwrap_or_else(|| frame(selected, decision, notice));
+            .unwrap_or_else(|| frame(selected, decision, notice, status));
         write!(err, "{TO_THE_TOP}{ERASE_BELOW}{drawn}")?;
         err.flush()?;
         let Event::Key(key) = keys.next()? else {
@@ -146,28 +142,30 @@ const MOVE_KEYS: Glyph = Glyph {
     ascii: "up/down",
 };
 
-/// The home screen with the notice and the entry at `selected` marked, without a trailing newline.
-fn frame(selected: usize, decision: Decision, notice: Option<&Notice>) -> String {
+/// The home screen with the status line, the notice and the entry at `selected` marked, without a
+/// trailing newline.
+fn frame(selected: usize, decision: Decision, notice: Option<&Notice>, status: &Status) -> String {
     let paint = |role: Style, text: &str| {
         let style = decision.style(role);
         format!("{style}{text}{style:#}")
     };
-    let version = paint(style::OPEN, &format!("balai {}", env!("CARGO_PKG_VERSION")));
-    let beside = [
-        None,
-        None,
-        None,
-        Some(version),
-        Some(paint(style::DONE, TAGLINE)),
+    let name = format!(
+        "{} {}",
+        paint(style::OPEN.bold(), "balai"),
+        paint(style::HINT, env!("CARGO_PKG_VERSION"))
+    );
+    let padding = WIDTH.saturating_sub(measure_text_width(&name) + TAGLINE.len());
+    let mut lines = vec![
+        format!("{name}{:padding$}{}", "", paint(style::DONE, TAGLINE)),
+        paint(style::HINT, &decision.glyph(style::RULE).repeat(WIDTH)),
+        format!(
+            "{}  {:<28}  {}  {}",
+            paint(style::HINT, "Last clean"),
+            status.last_clean,
+            paint(style::HINT, "Automatic"),
+            status.automatic
+        ),
     ];
-    let mut lines: Vec<String> = LOGO
-        .iter()
-        .zip(beside)
-        .map(|(logo, beside)| match beside {
-            Some(beside) => format!("{}  {beside}", paint(style::DONE, logo)),
-            None => paint(style::DONE, logo.trim_end()),
-        })
-        .collect();
     lines.push(String::new());
     if let Some(notice) = notice {
         let role = if notice.warning {

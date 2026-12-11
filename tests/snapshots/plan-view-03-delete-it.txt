@@ -1,12 +1,12 @@
-Review 1 of 1  app work                                                    2 / 3
+Worktree 1 of 1  app work                                        question 2 of 3
 ────────────────────────────────────────────────────────────────────────────────
 
   ~/worktrees/work
-  Reason         not in the default branch
+  Why it's here  not merged
   Last commit    work.txt (<date>)
-  Ahead of main  1 commit
+  Not in main    1 commit
                    <hash>  work.txt
-  ! Warning: 1 commit exists only in this worktree's branch
+  ! 1 commit exists only in this worktree's branch
 
 
 
@@ -16,9 +16,9 @@ Review 1 of 1  app work                                                    2 / 3
 
 
 ────────────────────────────────────────────────────────────────────────────────
-  Deleting removes ~/worktrees/work
-  The branch work is kept.
-? Delete it?
+  Deletes ~/worktrees/work
+  Keeps the branch work, so its commits stay.
+? Delete this worktree?
   y  Yes
 > n  No
 ↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

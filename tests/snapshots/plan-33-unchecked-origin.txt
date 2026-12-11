@@ -1,10 +1,10 @@
-Clean worktrees  dry run
+Clean  dry run, nothing will be removed
 
-+ Remove 1 landed worktree  300.0 kB · deletes 1 branch
++ Remove 1 merged worktree  300.0 kB · and its branch
   in alpha
 
-? Review 4 worktrees  43.0 MB
-  o not landed  alpha   feat/search         1.2 MB  no PR check for gitlab.com
-  o not landed  alpha   feat/export         1.2 MB  no PR check for gitlab.com
-  o not landed  notes   draft/outline       1.2 MB  no PR check, local origin
+? Decide on 4 worktrees  43.0 MB
+  o not merged  alpha   feat/search         1.2 MB  no PR check on gitlab.com
+  o not merged  alpha   feat/export         1.2 MB  no PR check on gitlab.com
+  o not merged  notes   draft/outline       1.2 MB  no PR check, local remote
   > PR open     webapp  oscar/checkout-v2  39.4 MB  #64

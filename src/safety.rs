@@ -38,7 +38,7 @@ impl Tmp {
     /// entry another user owns.
     fn holds(&self, resolved: &Path) -> Result<bool> {
         if resolved == self.root {
-            bail!("refused to remove {} itself", self.root.display());
+            bail!("won't remove {} itself", self.root.display());
         }
         if !resolved.starts_with(&self.root) {
             return Ok(false);
@@ -46,7 +46,7 @@ impl Tmp {
         let metadata = fs::symlink_metadata(resolved)
             .with_context(|| format!("can't resolve {}", resolved.display()))?;
         if metadata.uid() != self.uid {
-            bail!("refused to remove a path another user owns");
+            bail!("won't remove a path another user owns");
         }
         Ok(true)
     }
@@ -80,7 +80,7 @@ pub fn removable_match(path: &Path, home: &Path, tmp: &Tmp) -> Result<Allowed> {
         .as_ref()
         .is_some_and(|tmpdir| entry.starts_with(tmpdir) || tmpdir.starts_with(&entry))
     {
-        bail!("refused to remove $TMPDIR or a path in it");
+        bail!("won't remove $TMPDIR or a path in it");
     }
     let inside_a_checkout = entry
         .ancestors()
@@ -91,7 +91,7 @@ pub fn removable_match(path: &Path, home: &Path, tmp: &Tmp) -> Result<Allowed> {
         || any_inside(&entry, &|found, _| found.ends_with(".git"))
             .with_context(|| format!("can't read {}", entry.display()))?;
     if holds_a_checkout {
-        bail!("refused to remove a git checkout {OUTSIDE_HOME}");
+        bail!("won't remove a git checkout {OUTSIDE_HOME}");
     }
     Ok(Allowed::InsideTmp { entry })
 }
@@ -145,10 +145,10 @@ fn inside_home(resolved: PathBuf, home: &Path) -> Result<PathBuf> {
         .canonicalize()
         .with_context(|| format!("can't resolve your home folder {}", home.display()))?;
     if resolved == home {
-        bail!("refused to remove your home folder itself");
+        bail!("won't remove your home folder itself");
     }
     if !resolved.starts_with(&home) {
-        bail!("refused to remove a path {OUTSIDE_HOME}");
+        bail!("won't remove a path {OUTSIDE_HOME}");
     }
     Ok(resolved)
 }
@@ -339,7 +339,7 @@ mod tests {
 
         let error = match_refusal(&tmp.root, &dirs, &tmp);
 
-        assert!(error.contains("refused to remove"), "{error}");
+        assert!(error.contains("won't remove"), "{error}");
         assert!(error.contains("itself"), "{error}");
     }
 

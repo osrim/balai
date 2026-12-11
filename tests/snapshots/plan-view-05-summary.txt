@@ -1,9 +1,11 @@
   ✓ removed  app  landed  <size>
 
-Removed 1 landed worktree. Freed <size>.
-Deleted 1 branch: app landed
-Kept 1 reviewed worktree.
+Cleanup complete
 
-Kept 1 codex-tmp path.
+Removed 1 merged worktree. Freed <size>.
+Deleted 1 branch: app landed
+Kept 1 worktree you decided on.
+
+Kept 1 Codex temporary checkout.
 
 Freed <size> in total.

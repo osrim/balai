@@ -86,6 +86,51 @@ pub fn limit_to_repositories<'a>(
     (kept, names)
 }
 
+/// How the interface names a built-in target: one candidate, many, and the target as a whole in a
+/// sentence. A target a user adds goes by its config name.
+pub struct Label {
+    pub one: &'static str,
+    pub many: &'static str,
+    pub whole: &'static str,
+}
+
+pub fn label(name: &str) -> Option<Label> {
+    let (one, many, whole) = match name {
+        "worktrees" => ("merged worktree", "merged worktrees", "merged worktrees"),
+        "worktrunk-trash" => (
+            "worktree in Worktrunk's trash",
+            "worktrees in Worktrunk's trash",
+            "Worktrunk's removed worktrees",
+        ),
+        "git-tmp" => (
+            "leftover git fetch file",
+            "leftover git fetch files",
+            "leftover git fetch files",
+        ),
+        "codex-tmp" => (
+            "Codex temporary checkout",
+            "Codex temporary checkouts",
+            "Codex temporary checkouts",
+        ),
+        "t3-logs" => ("T3 Code log", "T3 Code logs", "T3 Code logs"),
+        "tmp" => (
+            "old temporary file",
+            "old temporary files",
+            "old temporary files",
+        ),
+        "brew-autoremove" => ("", "", "Homebrew packages nothing needs"),
+        "mise-prune" => ("", "", "unused mise tool versions"),
+        "containers" => ("", "", "stopped containers and unused images"),
+        _ => return None,
+    };
+    Some(Label { one, many, whole })
+}
+
+/// The target as a whole in a sentence: its label, or the config name of a target a user adds.
+pub fn whole(name: &str) -> String {
+    label(name).map_or_else(|| name.to_owned(), |label| label.whole.to_owned())
+}
+
 /// The sum of the sizes the targets give, `None` when none gives one.
 pub fn run_total(sizes: impl IntoIterator<Item = Option<Size>>) -> Option<Size> {
     sizes.into_iter().flatten().reduce(Add::add)
@@ -103,6 +148,22 @@ impl Render for PlanTotal {
         let muted = decision.style(style::MUTED);
         writeln!(f)?;
         writeln!(f, "{heading}Total{heading:#}  {muted}{size}{muted:#}")
+    }
+}
+
+/// The heading that starts the summary: `Cleanup complete`, or `Cleanup incomplete` when a step
+/// failed.
+pub struct Completion(pub bool);
+
+impl Render for Completion {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let (role, text) = match self.0 {
+            true => (style::FAIL_HEADING, "Cleanup incomplete"),
+            false => (style::HEADING, "Cleanup complete"),
+        };
+        let role = decision.style(role);
+        writeln!(f)?;
+        writeln!(f, "{role}{text}{role:#}")
     }
 }
 
@@ -133,7 +194,8 @@ impl Render for LeftOut<'_> {
         }
         let muted = decision.style(style::MUTED);
         writeln!(f)?;
-        let line = format!("Left out by --repo: {}.", join_and(self.names));
+        let names: Vec<String> = self.names.iter().map(|name| whole(name)).collect();
+        let line = format!("Not run with --repo: {}.", join_and(&names));
         for line in display::wrap(&line, self.width) {
             writeln!(f, "{muted}{line}{muted:#}")?;
         }
@@ -264,11 +326,11 @@ mod tests {
         assert_eq!(names(&kept), ["worktrees", "Worktrunk trash"]);
         assert_eq!(
             line(&left_out, 80),
-            "\nLeft out by --repo: Codex checkouts and T3 Code logs.\n"
+            "\nNot run with --repo: Codex checkouts and T3 Code logs.\n"
         );
         assert_eq!(
             line(&left_out, 30),
-            "\nLeft out by --repo: Codex\ncheckouts and T3 Code logs.\n"
+            "\nNot run with --repo: Codex\ncheckouts and T3 Code logs.\n"
         );
     }
 

@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::display;
 use crate::run_log;
 use crate::run_record::{Last, Run};
-use crate::schedule::{self, Schedule};
+use crate::schedule::{self, Days, Schedule};
+use crate::size::Size;
 
 /// What the notice line reads: the last run record, the schedule with when its LaunchAgent last
 /// changed, the log's path when the log exists, and the current time.
@@ -21,6 +22,12 @@ pub struct Notice {
     pub text: String,
     /// Drawn in the plan's warning style.
     pub warning: bool,
+}
+
+/// The home screen's status line: when balai last cleaned, and when it runs on its own.
+pub struct Status {
+    pub last_clean: String,
+    pub automatic: String,
 }
 
 /// A time on the Mac's local clock, to the minute.
@@ -64,6 +71,58 @@ pub fn read(home: &Path) -> Option<Notice> {
     notice(&facts, local)
 }
 
+/// The status line now, from the run record and the LaunchAgent.
+pub fn status(home: &Path) -> Status {
+    let last = Last::read(home);
+    status_of(
+        last.as_ref().map(Option::as_ref),
+        schedule::read(home),
+        SystemTime::now(),
+        local,
+    )
+}
+
+pub fn status_of(
+    last: Result<Option<&Last>, &anyhow::Error>,
+    scheduled: anyhow::Result<Option<Schedule>>,
+    now: SystemTime,
+    local: impl Fn(SystemTime) -> Moment,
+) -> Status {
+    const CANT_READ: &str = "can't read";
+    let last_clean = match last {
+        Err(_) => CANT_READ.to_owned(),
+        Ok(None) => "never".to_owned(),
+        Ok(Some(last)) => match last.at() {
+            None => CANT_READ.to_owned(),
+            Some(at) => {
+                let outcome = match last {
+                    Last::Stopped(_) => "stopped".to_owned(),
+                    Last::Finished(record) if record.freed == Size::ZERO => {
+                        "nothing removed".to_owned()
+                    }
+                    Last::Finished(record) => format!("freed {}", record.freed),
+                };
+                format!("{}, {outcome}", since(local(at), local(now)))
+            }
+        },
+    };
+    let automatic = match scheduled {
+        Err(_) => CANT_READ.to_owned(),
+        Ok(None) => "off".to_owned(),
+        Ok(Some(schedule)) => {
+            let days = match schedule.days {
+                Days::Weekdays => "weekdays",
+                Days::EveryDay => "every day",
+            };
+            format!("{days} at {}", schedule.time)
+        }
+    };
+    Status {
+        last_clean,
+        automatic,
+    }
+}
+
 /// `at` on the Mac's clock.
 // shortcut: a time the C library can't convert reads as UTC.
 fn local(at: SystemTime) -> Moment {
@@ -93,7 +152,7 @@ pub fn notice(facts: &Facts, local: impl Fn(SystemTime) -> Moment) -> Option<Not
         if missed_two(schedule, from, now) {
             return Some(Notice {
                 text: format!(
-                    "No scheduled run since {}. Choose Setup to check the schedule.",
+                    "No automatic run since {}. Check it in Setup.",
                     since(from, now)
                 ),
                 warning: true,
@@ -104,24 +163,24 @@ pub fn notice(facts: &Facts, local: impl Fn(SystemTime) -> Moment) -> Option<Not
     let at = local(last.at()?);
     let see_the_log = |text: String| Notice {
         text: match facts.log {
-            Some(log) => format!("{text} See {log}"),
+            Some(log) => format!("{text} Log: {log}"),
             None => text,
         },
         warning: true,
     };
     match last {
         Last::Stopped(_) => Some(see_the_log(format!(
-            "The unattended run {} stopped.",
+            "The automatic run {} stopped.",
             on(at, now)
         ))),
         Last::Finished(record) if !record.failed_steps.is_empty() => Some(see_the_log(format!(
-            "{} failed in the run {}.",
+            "{} failed {}.",
             count(record.failed_steps.len(), "step"),
             on(at, now)
         ))),
         Last::Finished(record) => {
             waiting(record.reviews.len(), record.held.len()).map(|waiting| Notice {
-                text: format!("{waiting} since {}. Choose Clean.", since(at, now)),
+                text: format!("{waiting}, since {}.", since(at, now)),
                 warning: false,
             })
         }
@@ -139,24 +198,21 @@ fn missed_two(schedule: Schedule, from: Moment, now: Moment) -> bool {
         .is_some()
 }
 
-/// What waits for Clean: reviews, other candidates, or both.
+/// What waits for Clean: worktrees that need a decision, other items, or both.
 fn waiting(reviews: usize, others: usize) -> Option<String> {
+    let decide = |reviews| {
+        let verb = if reviews == 1 { "needs" } else { "need" };
+        format!("{} {verb} your decision", count(reviews, "worktree"))
+    };
+    let items = |others| {
+        let verb = if others == 1 { "waits" } else { "wait" };
+        format!("{} {verb}", count(others, "item"))
+    };
     Some(match (reviews, others) {
         (0, 0) => return None,
-        (_, 0) | (0, _) => {
-            let noun = if others == 0 { "review" } else { "candidate" };
-            let verb = if reviews + others == 1 {
-                "waits"
-            } else {
-                "wait"
-            };
-            format!("{} {verb}", count(reviews + others, noun))
-        }
-        _ => format!(
-            "{} and {} wait",
-            count(reviews, "review"),
-            count(others, "other candidate")
-        ),
+        (_, 0) => decide(reviews),
+        (0, _) => format!("{} to be removed", items(others)),
+        _ => format!("{} and {}", decide(reviews), items(others)),
     })
 }
 
@@ -274,7 +330,7 @@ mod tests {
         }
     }
 
-    const MISSED: &str = "Choose Setup to check the schedule.";
+    const MISSED: &str = "Check it in Setup.";
 
     fn line(last: Option<&Last>) -> Option<String> {
         notice_of(last, None, None).map(|notice| notice.text)
@@ -290,7 +346,7 @@ mod tests {
 
         assert_eq!(
             line(Some(&finished(Run::Unattended, ago(HOUR), left))).as_deref(),
-            Some("2 reviews and 3 other candidates wait since today. Choose Clean.")
+            Some("2 worktrees need your decision and 3 items wait, since today.")
         );
     }
 
@@ -311,14 +367,14 @@ mod tests {
     #[test]
     fn candidate_counts_take_the_shorter_forms_and_singular_for_one() {
         for (reviews, others, expected) in [
-            (3, 0, "3 reviews wait since today. Choose Clean."),
-            (0, 5, "5 candidates wait since today. Choose Clean."),
-            (1, 0, "1 review waits since today. Choose Clean."),
-            (0, 1, "1 candidate waits since today. Choose Clean."),
+            (3, 0, "3 worktrees need your decision, since today."),
+            (0, 5, "5 items wait to be removed, since today."),
+            (1, 0, "1 worktree needs your decision, since today."),
+            (0, 1, "1 item waits to be removed, since today."),
             (
                 1,
                 1,
-                "1 review and 1 other candidate wait since today. Choose Clean.",
+                "1 worktree needs your decision and 1 item waits, since today.",
             ),
             (0, 0, ""),
         ] {
@@ -362,13 +418,13 @@ mod tests {
         ] {
             assert_eq!(
                 waiting_since(at, utc),
-                format!("2 candidates wait since {expected}. Choose Clean.")
+                format!("2 items wait to be removed, since {expected}.")
             );
         }
         let an_hour_east = |at| Moment::new(at, 3_600);
         assert_eq!(
             waiting_since(ago(10 * HOUR + 1_800), an_hour_east),
-            "2 candidates wait since today. Choose Clean."
+            "2 items wait to be removed, since today."
         );
     }
 
@@ -384,9 +440,9 @@ mod tests {
                 12,
                 ago(2 * DAY),
                 Some(LOG),
-                "12 steps failed in the run on Wed 9 Dec. See ~/Library/Logs/balai/balai.log",
+                "12 steps failed on Wed 9 Dec. Log: ~/Library/Logs/balai/balai.log",
             ),
-            (1, ago(HOUR), None, "1 step failed in the run today."),
+            (1, ago(HOUR), None, "1 step failed today."),
         ] {
             let last = finished(Run::Unattended, at, left(failed_steps));
 
@@ -402,9 +458,9 @@ mod tests {
         for (log, expected) in [
             (
                 Some(LOG),
-                "The unattended run yesterday stopped. See ~/Library/Logs/balai/balai.log",
+                "The automatic run yesterday stopped. Log: ~/Library/Logs/balai/balai.log",
             ),
-            (None, "The unattended run yesterday stopped."),
+            (None, "The automatic run yesterday stopped."),
         ] {
             let notice = notice_of(Some(&stopped(ago(DAY))), None, log).expect("a notice");
 
@@ -433,12 +489,12 @@ mod tests {
 
         assert_eq!(
             missed.text,
-            format!("No scheduled run since Tue 8 Dec. {MISSED}")
+            format!("No automatic run since Tue 8 Dec. {MISSED}")
         );
         assert!(missed.warning);
         assert_eq!(
             one_missed.map(|notice| notice.text).as_deref(),
-            Some("The unattended run on Wed 9 Dec stopped.")
+            Some("The automatic run on Wed 9 Dec stopped.")
         );
     }
 
@@ -472,11 +528,11 @@ mod tests {
 
         assert_eq!(
             line(Days::EveryDay),
-            Some(format!("No scheduled run since Fri 4 Dec. {MISSED}"))
+            Some(format!("No automatic run since Fri 4 Dec. {MISSED}"))
         );
         assert_eq!(
             line(Days::Weekdays),
-            Some("The unattended run on Fri 4 Dec stopped.".to_owned())
+            Some("The automatic run on Fri 4 Dec stopped.".to_owned())
         );
     }
 
@@ -489,7 +545,7 @@ mod tests {
 
         assert_eq!(
             line(ago(DAY + HOUR + 1)),
-            Some(format!("No scheduled run since yesterday. {MISSED}"))
+            Some(format!("No automatic run since yesterday. {MISSED}"))
         );
         assert_eq!(line(ago(DAY + HOUR - 1)), None);
         assert_eq!(
@@ -567,6 +623,45 @@ mod tests {
                 line.len() <= 80 && line.is_ascii(),
                 "{} columns: {line}",
                 line.len()
+            );
+        }
+    }
+
+    #[test]
+    fn the_status_line_says_when_balai_last_cleaned_and_when_it_runs_on_its_own() {
+        let freed = |at: SystemTime, freed: Size| {
+            Last::Finished(Record::finished(Run::Interactive, at, freed, Vec::new()))
+        };
+        let gigabyte = Size {
+            bytes: 1_200_000_000,
+            is_lower_bound: false,
+        };
+        let cases = [
+            (None, Ok(None), "never", "off"),
+            (
+                Some(freed(ago(HOUR), gigabyte)),
+                Ok(Some(every(Days::Weekdays, "12:00"))),
+                "today, freed 1.2 GB",
+                "weekdays at 12:00",
+            ),
+            (
+                Some(freed(ago(DAY + 10 * HOUR + 1), Size::ZERO)),
+                Ok(Some(every(Days::EveryDay, "09:30"))),
+                "Wed 9 Dec, nothing removed",
+                "every day at 09:30",
+            ),
+            (
+                Some(stopped(ago(DAY))),
+                Err(anyhow::anyhow!("can't read")),
+                "yesterday, stopped",
+                "can't read",
+            ),
+        ];
+        for (last, scheduled, last_clean, automatic) in cases {
+            let status = status_of(Ok(last.as_ref()), scheduled, ago(0), utc);
+            assert_eq!(
+                (status.last_clean.as_str(), status.automatic.as_str()),
+                (last_clean, automatic)
             );
         }
     }

@@ -1,4 +1,4 @@
-Clean worktrees  dry run
+Clean  dry run, nothing will be removed
 
 Nothing to clean. 14 worktrees in 3 repositories under ~/projects,
-none idle for 3 days.
+all used in the last 3 days.

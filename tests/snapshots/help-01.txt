@@ -1,10 +1,10 @@
-Cleans up what software development leaves on your Mac
+Cleans up after git and your coding agents
 
 Usage: balai [COMMAND]
 
 Commands:
-  clean       Remove git worktrees whose work has landed
-  setup       Choose the scan folders, the schedule, and unattended targets
+  clean       Remove merged worktrees and old files, ask about the rest
+  setup       Choose where to look and when to clean automatically
   completion  Print the completion script for a shell
   help        Print this message or the help of the given subcommand(s)
 
@@ -12,4 +12,4 @@ Options:
   -h, --help     Print help
   -V, --version  Print version
 
-Run balai with no command to open the home screen.
+Run balai with no command to open the menu.

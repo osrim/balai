@@ -16,12 +16,12 @@ const STYLES: Styles = Styles::plain()
     .valid(style::HEADING)
     .invalid(style::HEADING);
 
-/// Cleans up what software development leaves on your Mac.
+/// Cleans up after git and your coding agents.
 #[derive(Debug, Parser)]
 #[command(
     version,
     styles = STYLES,
-    after_help = "Run balai with no command to open the home screen."
+    after_help = "Run balai with no command to open the menu."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -30,10 +30,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Remove git worktrees whose work has landed.
+    /// Remove merged worktrees and old files, ask about the rest.
     #[command(after_long_help = clean_explanation())]
     Clean(CleanArgs),
-    /// Choose the scan folders, the schedule, and unattended targets.
+    /// Choose where to look and when to clean automatically.
     Setup,
     /// Print the completion script for a shell.
     Completion { shell: Shell },
@@ -62,49 +62,50 @@ fn clean_explanation() -> String {
     let heading = style::HEADING;
     format!(
         "\
-balai looks for git repositories below each scan folder in its config file (by
-default ~/.config/balai/config.toml), up to the scan folder's depth (1 by
-default), and checks their linked worktrees. A worktree is idle when neither
-its files nor its git state changed for idle_days in [targets.worktrees] (3 by
-default). An idle worktree has landed when its commit is in the default
-branch, or is the exact commit of a merged pull request.
+balai looks for git repositories in each folder that scan_folders lists in its
+config file (by default ~/.config/balai/config.toml), up to the folder's depth
+(1 by default), and checks their linked worktrees. A worktree is idle when
+neither its files nor its git state changed for idle_days in
+[targets.worktrees] (3 by default). An idle worktree is merged when its commit
+is in the default branch, or is the exact commit of a merged pull request.
 
 balai shows the plan in a full-screen view and asks every question there
-before it removes anything: once for the landed worktrees without changes or
+before it removes anything: once for the merged worktrees without changes or
 submodules, then about each other idle worktree one by one, until you keep
-the rest, then once for the Worktrunk trash (.git/wt/trash) older than 24
-hours, and once for git's temporary files (tmp_* in .git/objects) older than
-14 days. It skips locked worktrees. Backspace goes back a question, and the
-left and right arrows scroll the plan. Cleanup starts after the last answer:
-it removes what you approved, deletes each landed branch that points at the
-landed commit, and prunes stale records. q or Ctrl-C leaves the view and
-removes nothing, even after an earlier yes or Delete.
+the rest, then once for each other cleanup, such as Worktrunk's trash
+(.git/wt/trash) older than 24 hours and leftover git fetch files (tmp_* in
+.git/objects) older than 14 days. It leaves locked worktrees alone. Backspace
+goes back a question, and the left and right arrows scroll the plan. Cleanup
+starts after the last answer: it removes what you approved, deletes each
+merged worktree's branch that points at its commit, and cleans up git's
+records of deleted worktrees. q or Ctrl-C leaves the view and removes nothing,
+even after an earlier yes or Delete.
 
 --repo limits one run to the repositories you name: the folder name of a
 main checkout, as the plan prints it, or a path to it. Repeat the flag to
 name more than one.
 
---unattended runs without a terminal and asks nothing, for a scheduler. It
-removes what meets the rules and keeps every review. It doesn't fetch unless
-[targets.worktrees] sets unattended_fetch = true, so the landed check uses the
-default branch as last fetched. It runs only the targets whose
-[targets.<name>] table sets unattended = true, the default for the built-in
-targets except containers. When another run holds the lock, it says so and
-exits with 0.
+--unattended runs without a terminal and asks nothing, as the automatic run
+does. It removes what meets the rules and keeps every worktree that needs a
+decision. It doesn't fetch unless [targets.worktrees] sets
+unattended_fetch = true, so it checks merges against the default branch as
+last fetched. It runs only the cleanups whose [targets.<name>] table sets
+unattended = true, the default for the built-in ones except containers and
+tmp. When another run is going, it says so and exits with 0.
 
-{heading}Review choices:{heading:#}
+{heading}Choices for a worktree that needs a decision:{heading:#}
   Keep it                      Leave it as it is
-  Keep it and the N after it   Keep it and the rest without asking
+  Keep it and the other N      Keep it and the rest without asking
   Open the pull request        Open the pull request in your browser
-  Open the branch              Open the branch on GitHub (gh browse)
-  Open the folder              Open the folder in Finder
+  Open the branch on GitHub    Open the branch on GitHub (gh browse)
+  Open in Finder               Open the folder in Finder
   Delete the worktree...       Ask again, delete only the worktree at the end
 
 {heading}Examples:{heading:#}
-  balai clean --dry-run               See the plan, remove nothing
-  balai clean                         Remove landed worktrees, review the rest
+  balai clean --dry-run               See what would be removed
+  balai clean                         Remove what's merged, ask about the rest
   balai clean --repo webapp           The same, for one repository
-  balai clean --unattended --dry-run  See what an unattended run would do
+  balai clean --unattended --dry-run  See what the automatic run would do
 
 {heading}Exit status:{heading:#}
   0    Done, or nothing to do
@@ -116,7 +117,7 @@ exits with 0.
 
 #[derive(Debug, clap::Args)]
 pub struct CleanArgs {
-    /// Print the plan and remove nothing.
+    /// Show what would be removed, remove nothing.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
@@ -128,7 +129,7 @@ pub struct CleanArgs {
     #[arg(long = "repo", value_name = "REPO")]
     pub repos: Vec<OsString>,
 
-    /// Ask nothing, keep every review, and don't fetch.
+    /// Run without questions, as the automatic run does.
     #[arg(long)]
     pub unattended: bool,
 }
@@ -203,7 +204,7 @@ mod tests {
         for heading in [
             "Usage:",
             "Options:",
-            "Review choices:",
+            "Choices for a worktree that needs a decision:",
             "Examples:",
             "Exit status:",
         ] {
@@ -249,7 +250,7 @@ mod tests {
         let (plain, _) = screen(&["balai", "clean", "-h"]);
 
         assert!(
-            plain.contains("Remove git worktrees whose work has landed"),
+            plain.contains("Remove merged worktrees and old files, ask about the rest"),
             "{plain}"
         );
         assert!(

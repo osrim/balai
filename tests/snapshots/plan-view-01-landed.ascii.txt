@@ -1,13 +1,13 @@
-Clean  <size> in 2 targets                                                1 / 3
+Clean  <size> to free in 2 cleanups                             question 1 of 3
 --------------------------------------------------------------------------------
 
-> Remove 1 landed worktree  <size> · deletes 1 branch
+> Remove 1 merged worktree  <size> · and its branch
   app  landed  <size>
 
-? Review 1 worktree  <size>
-  o not landed  app  work  <size>  no PR check, local origin
+? Decide on 1 worktree  <size>
+  o not merged  app  work  <size>  no PR check, local remote
 
-+ Remove 1 codex-tmp path  <size>
++ Remove 1 Codex temporary checkout  <size>
   ~/.codex/.tmp/git-old  <size>
 
 
@@ -18,7 +18,7 @@ Clean  <size> in 2 targets                                                1 / 3
 
 
 --------------------------------------------------------------------------------
-? Remove 1 landed worktree (<size>) and delete 1 branch?
+? Remove 1 merged worktree (<size>) and delete its branch?
   y  Yes
 > n  No
 up/down  |  Enter  |  left/right Scroll  |  Bksp Back  |  Q Quit

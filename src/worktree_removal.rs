@@ -298,7 +298,7 @@ fn remove_worktree(planned: &Identity, home: &Path, confirmed: Option<&Losses>) 
     if let Some(confirmed) = confirmed
         && Losses::reread(planned)?.changed_since(confirmed)
     {
-        bail!("what deleting discards changed after you confirmed, so it was kept");
+        bail!("its files changed after you confirmed, so it was kept");
     }
     let mut remove = git::at(&planned.repo);
     remove.args(["worktree", "remove"]);
@@ -323,8 +323,8 @@ pub struct ChangedSincePlan(pub Change);
 impl ChangedSincePlan {
     pub fn reason(&self) -> &'static str {
         match self.0 {
-            Change::Head => "HEAD moved since the plan",
-            Change::Branch => "the checked-out branch changed since the plan",
+            Change::Head => "new commit since balai looked",
+            Change::Branch => "switched branch since balai looked",
         }
     }
 }
@@ -552,7 +552,7 @@ mod tests {
 
         let error = kept(remove(&identity, LANDED, &fixture.home));
 
-        assert!(error.contains("HEAD moved"), "{error}");
+        assert!(error.contains("new commit"), "{error}");
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
     }
@@ -566,7 +566,7 @@ mod tests {
 
         let error = kept(remove(&identity, LANDED, &fixture.home));
 
-        assert!(error.contains("branch changed"), "{error}");
+        assert!(error.contains("switched branch"), "{error}");
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
     }
@@ -591,8 +591,8 @@ mod tests {
         });
 
         for (error, reason) in [
-            (moved, "HEAD moved since the plan"),
-            (switched, "the checked-out branch changed since the plan"),
+            (moved, "new commit since balai looked"),
+            (switched, "switched branch since balai looked"),
         ] {
             let changed = error.downcast_ref::<ChangedSincePlan>();
             assert_eq!(changed.map(ChangedSincePlan::reason), Some(reason));

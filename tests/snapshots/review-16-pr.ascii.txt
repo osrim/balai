@@ -1,9 +1,9 @@
   ~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54
-  Reason         pull request #67 open
+  Why it's here  pull request #67 open
   Last commit    Bound the size walk (2026-12-08)
-  Ahead of main  2 commits
+  Not in main    2 commits
                    b81f0d4  Bound the size walk
                    3a7c92e  Count sizes as a lower bound
   Pull request   #67 open, https://github.com/acme/balai/pull/67
-  ! Warning: 2 commits exist only in this worktree's branch
+  ! 2 commits exist only in this worktree's branch
   Opened https://github.com/acme/balai/pull/67

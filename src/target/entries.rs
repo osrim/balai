@@ -23,6 +23,15 @@ pub struct Noun {
 }
 
 impl Noun {
+    /// The noun of the built-in target `name`.
+    pub fn of(name: &str) -> Self {
+        let label = super::label(name).expect("a built-in target has a label");
+        Self {
+            one: label.one.to_owned(),
+            many: label.many.to_owned(),
+        }
+    }
+
     pub fn count(&self, n: usize) -> String {
         plural(n, &self.one, &self.many)
     }

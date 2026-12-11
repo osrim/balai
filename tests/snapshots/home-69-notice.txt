@@ -1,13 +1,11 @@
- _              _         _
-| |__    __ _  | |  __ _ (_)
-| '_ \  / _` | | | / _` || |
-| |_) || (_| | | || (_| || |  balai <version>
-|_.__/  \__,_| |_| \__,_||_|  Cleans up what development leaves on your Mac
+balai <version>                           Cleans up after git and your coding agents
+────────────────────────────────────────────────────────────────────────────────
+Last clean  today, nothing removed        Automatic  every day at 09:00
 
-1 review waits since today. Choose Clean.
+1 worktree needs your decision, since today.
 
-➤ 1  Clean     Remove what has landed, ask about the rest
-  2  Dry run   Show what Clean would remove, change nothing
-  3  Setup     Choose folders, targets and the schedule
+➤ 1  Clean     Remove merged worktrees and leftovers
+  2  Dry run   See what Clean would remove
+  3  Setup     Choose where to look and when to clean
 
 ↑↓  |  Enter  |  1-3  |  Q Quit

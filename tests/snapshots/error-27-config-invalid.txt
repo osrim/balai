@@ -1,4 +1,4 @@
-error: invalid config at ~/.config/balai/config.toml
+error: the config at ~/.config/balai/config.toml has a mistake
   TOML parse error at line 4, column 1
     |
   4 | idle_day = 3

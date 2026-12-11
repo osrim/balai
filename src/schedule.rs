@@ -100,7 +100,7 @@ pub fn read(home: &Path) -> Result<Option<Schedule>> {
     match read_schedule(&plist) {
         Some(schedule) => Ok(Some(schedule)),
         None => bail!(Hinted::new(
-            format!("can't read the schedule in {shown}"),
+            format!("can't read the automatic run's settings in {shown}"),
             format!(
                 "run launchctl bootout {}/{LABEL}, remove the file, then run balai setup again",
                 domain()

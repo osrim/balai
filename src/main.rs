@@ -68,7 +68,7 @@ use target::containers::{Containers, Runtime};
 use target::git_tmp::GitTmp;
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
-use target::{FreedTotal, LeftOut, PlanTotal, Target, View};
+use target::{Completion, FreedTotal, LeftOut, PlanTotal, Target, View};
 use term::Decision;
 
 const SUCCEEDED: u8 = 0;
@@ -109,7 +109,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     } else {
         let Some(lock) = lock::acquire(&home)? else {
             if args.unattended {
-                let held = format!("{}, so this unattended run removes nothing", lock::HELD);
+                let held = format!("{}, so this automatic run removes nothing", lock::HELD);
                 screen.show(&format!("{held}\n"))?;
                 if let Err(failed) = RunLog::one_line(&home, &held) {
                     screen.show(&failed)?;
@@ -220,6 +220,9 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     for target in &mut run.targets {
         target.apply(&mut terminal);
     }
+    if questions > 0 {
+        screen.print(&Completion(run.has_failed_steps()))?;
+    }
     for target in &run.targets {
         screen.print(&*target.outcome(view))?;
     }
@@ -258,13 +261,13 @@ struct Interactive {
 const CLEAN: Interactive = Interactive {
     command: "balai clean",
     why: "asks before it removes anything",
-    no_terminal_hint: "run balai clean --dry-run to see the plan; no flag removes without asking",
-    dumb_terminal_hint: "run balai clean --dry-run to see the plan",
+    no_terminal_hint: "run balai clean --dry-run to see what it would remove",
+    dumb_terminal_hint: "run balai clean --dry-run to see what it would remove",
 };
 
 const HOME: Interactive = Interactive {
     command: "balai",
-    why: "opens the home screen",
+    why: "shows a menu",
     no_terminal_hint: "run balai --help to see the commands",
     dumb_terminal_hint: CLEAN.dumb_terminal_hint,
 };
@@ -284,7 +287,7 @@ fn require_terminal(
     let command = interactive.command;
     if !has_terminal {
         bail!(Hinted::new(
-            format!("{command} {}, so it needs a terminal", interactive.why),
+            format!("{command} {}, so run it in a terminal", interactive.why),
             interactive.no_terminal_hint,
         ));
     }

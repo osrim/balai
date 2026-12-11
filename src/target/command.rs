@@ -22,7 +22,7 @@ use crate::size::Size;
 use crate::style;
 use crate::term::Decision;
 
-const DRY_RUN: &str = "Running dry run";
+const DRY_RUN: &str = "Checking what would be removed";
 const RUNNING: &str = "Running";
 
 /// How long a dry run and a command may take.
@@ -37,8 +37,12 @@ pub struct Cleanup<'a> {
     target: &'a CommandTarget,
     home: &'a Path,
     deadlines: Deadlines,
-    /// The target's name as the plan shows it.
+    /// The target's name as the config gives it.
     name: String,
+    /// The command as the plan shows it.
+    command: String,
+    /// What headings and questions call it: a built-in's command, or the name a user gave theirs.
+    title: String,
     plan: Planned,
     /// The dry run that failed while planning.
     plan_failures: Vec<Failure>,
@@ -93,6 +97,12 @@ impl<'a> Cleanup<'a> {
             home,
             deadlines,
             name: display::escaped(&target.name),
+            command: shown(&target.command),
+            title: if super::label(&target.name).is_some() {
+                shown(&target.command)
+            } else {
+                display::escaped(&target.name)
+            },
             plan: Planned::Nothing,
             plan_failures: Vec::new(),
             ran: Ran::default(),
@@ -102,7 +112,7 @@ impl<'a> Cleanup<'a> {
     /// The skipped check when the target's program isn't on `PATH`.
     fn not_installed(&self) -> String {
         let program = display::escaped(&self.target.requires);
-        format!("{}: can't find {program}", self.name)
+        format!("{}: {program} isn't installed", self.title)
     }
 
     fn failure(&self, error: anyhow::Error) -> Failure {
@@ -128,12 +138,12 @@ impl Target for Cleanup<'_> {
             return;
         }
         let Some(dry_run) = &self.target.dry_run else {
-            self.plan = Planned::Run(shown(&self.target.command));
+            self.plan = Planned::Run(self.command.clone());
             return;
         };
         progress.phase(Phase::Counted {
             activity: DRY_RUN,
-            items: vec![self.name.clone()],
+            items: vec![self.title.clone()],
         });
         match execute(dry_run, Some(self.home), self.deadlines.dry_run).map(Written::joined) {
             Ok(output) if display::lines(&output).next().is_none() => {}
@@ -152,7 +162,7 @@ impl Target for Cleanup<'_> {
 
     fn dry_run_work(&self) -> Vec<String> {
         match self.plan {
-            Planned::Run(_) => vec![format!("run {}", self.name)],
+            Planned::Run(_) => vec![format!("run {}", self.title)],
             Planned::Nothing | Planned::NotInstalled => Vec::new(),
         }
     }
@@ -165,7 +175,7 @@ impl Target for Cleanup<'_> {
         if !matches!(self.plan, Planned::Run(_)) {
             return Ok(());
         }
-        self.ran = match prompt.confirm(&format!("Run {}?", shown(&self.target.command)))? {
+        self.ran = match prompt.confirm(&format!("Run {}?", self.command))? {
             true => Ran::Approved,
             false => Ran::Declined,
         };
@@ -178,7 +188,7 @@ impl Target for Cleanup<'_> {
         }
         applying.start_progress(Phase::Counted {
             activity: RUNNING,
-            items: vec![self.name.clone()],
+            items: vec![self.title.clone()],
         });
         applying.progress().started(0);
         let command = execute(
@@ -340,8 +350,8 @@ impl Render for Listing<'_> {
                     decision,
                     self.width,
                     (style::DONE_MARK, style::DONE),
-                    &format!("Run {}", cleanup.name),
-                    "size unknown",
+                    &format!("Run {}", cleanup.title),
+                    "size unknown until it runs",
                 )?;
                 for line in display::lines(shown) {
                     writeln!(f, "  {}", display::escaped(line))?;
@@ -350,7 +360,7 @@ impl Render for Listing<'_> {
             Planned::NotInstalled => {
                 writeln!(f)?;
                 let heading = decision.style(style::HEADING);
-                writeln!(f, "{heading}Skipped checks{heading:#}")?;
+                writeln!(f, "{heading}Couldn't check{heading:#}")?;
                 let program = display::escaped(&cleanup.target.requires);
                 writeln!(f, "  {}", cleanup.not_installed())?;
                 plan::write_hint(
@@ -381,17 +391,17 @@ struct Outcome<'a> {
 
 impl Render for Outcome<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let name = &self.cleanup.name;
+        let name = &self.cleanup.title;
         match &self.cleanup.ran {
             Ran::NotAsked => {}
             Ran::Declined | Ran::Approved => {
                 writeln!(f)?;
-                writeln!(f, "Didn't run {name}.")?;
+                writeln!(f, "Skipped {name}")?;
             }
             Ran::Succeeded(output) => {
                 writeln!(f)?;
                 let heading = decision.style(style::HEADING);
-                for line in display::wrap_hanging(&format!("Ran {name}."), self.width, 2) {
+                for line in display::wrap_hanging(&format!("Ran {name}"), self.width, 2) {
                     writeln!(f, "{heading}{line}{heading:#}")?;
                 }
                 let muted = decision.style(style::MUTED);
@@ -477,7 +487,8 @@ mod tests {
 
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\n+ Run tool-clean  size unknown\n  would remove node@20\n  from stderr\n"
+            "\n+ Run tool-clean  size unknown until it runs\n  would remove node@20\n  \
+             from stderr\n"
         );
         assert_eq!(cleanup.dry_run_work(), ["run tool-clean"]);
         assert_eq!(cleanup.planned_size(), Some(Size::UNKNOWN));
@@ -505,7 +516,7 @@ mod tests {
 
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\n+ Run tool-clean  size unknown\n  printf %s 'a b'\n"
+            "\n+ Run tool-clean  size unknown until it runs\n  printf %s 'a b'\n"
         );
     }
 
@@ -537,7 +548,7 @@ mod tests {
         assert!(script.questions.is_empty());
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\nSkipped checks\n  tool-clean: can't find balai-test-not-installed\n    \
+            "\nCouldn't check\n  tool-clean: balai-test-not-installed isn't installed\n    \
              hint: install balai-test-not-installed or add it to PATH, or set enabled = false \
              in [targets.tool-clean]\n"
         );
@@ -545,7 +556,7 @@ mod tests {
         assert!(!cleanup.has_failed_steps());
         assert_eq!(
             cleanup.left_behind().skipped_checks,
-            ["tool-clean: can't find balai-test-not-installed"]
+            ["tool-clean: balai-test-not-installed isn't installed"]
         );
     }
 
@@ -609,7 +620,7 @@ mod tests {
         applied.unwrap();
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
-            "\nRan tool-clean.\n  a b|\n  $HOME; rm -rf x|\n"
+            "\nRan tool-clean\n  a b|\n  $HOME; rm -rf x|\n"
         );
         assert_eq!(cleanup.freed(), Some(Size::UNKNOWN));
         assert!(!cleanup.has_failed_steps());
@@ -629,10 +640,7 @@ mod tests {
 
         applied.unwrap();
         assert!(!marker.exists());
-        assert_eq!(
-            render(&*cleanup.outcome(VIEW)),
-            "\nDidn't run tool-clean.\n"
-        );
+        assert_eq!(render(&*cleanup.outcome(VIEW)), "\nSkipped tool-clean\n");
     }
 
     #[test]
@@ -686,11 +694,11 @@ mod tests {
         let shown = home.display();
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            format!("\n+ Run tool-clean  size unknown\n  {shown}\n")
+            format!("\n+ Run tool-clean  size unknown until it runs\n  {shown}\n")
         );
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
-            format!("\nRan tool-clean.\n  {shown}\n")
+            format!("\nRan tool-clean\n  {shown}\n")
         );
     }
 
@@ -704,7 +712,7 @@ mod tests {
         assert_eq!(cleanup.name(), "tool\\u{1b}[2J");
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\n+ Run tool\\u{1b}[2J  size unknown\n  a\\u{1b}[2Jb\n"
+            "\n+ Run tool\\u{1b}[2J  size unknown until it runs\n  a\\u{1b}[2Jb\n"
         );
     }
 }

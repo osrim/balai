@@ -23,7 +23,7 @@ use crate::worktrees::Found;
 /// Worktrunk stages a removed worktree here, as `<name>-<unix time>`.
 const TRASH: &str = "wt/trash";
 const MINIMUM_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-const REMOVING: &str = "Removing Worktrunk trash";
+const REMOVING: &str = "Removing worktrees in Worktrunk's trash";
 
 /// The entries Worktrunk staged for deletion more than 24 hours ago, in each repository.
 pub struct WorktrunkTrash<'a> {
@@ -64,10 +64,7 @@ impl<'a> WorktrunkTrash<'a> {
             entries: Vec::new(),
             skipped_checks: unreported_discovery.skipped_checks,
             failures: unreported_discovery.failures,
-            noun: Noun {
-                one: "Worktrunk trash entry".to_owned(),
-                many: "Worktrunk trash entries".to_owned(),
-            },
+            noun: Noun::of("worktrunk-trash"),
             removal: Removal::default(),
         }
     }
@@ -430,7 +427,10 @@ mod tests {
 
         assert_eq!(names(&trash), ["old-1733000000"]);
         assert!(trash.entries[0].size.bytes >= 10_000, "{:?}", trash.entries);
-        assert_eq!(trash.dry_run_work(), ["remove 1 Worktrunk trash entry"]);
+        assert_eq!(
+            trash.dry_run_work(),
+            ["remove 1 worktree in Worktrunk's trash"]
+        );
     }
 
     #[test]
@@ -504,7 +504,7 @@ mod tests {
 
         assert_eq!(
             render(&*trash.listing(VIEW)),
-            "\n+ Remove 2 Worktrunk trash entries  1.2 GB\n  \
+            "\n+ Remove 2 worktrees in Worktrunk's trash  1.2 GB\n  \
              app    feature-x-1733000000  400.0 MB\n  \
              infra  old-1732000000        800.0 MB\n"
         );
@@ -526,12 +526,14 @@ mod tests {
         applied.unwrap();
         assert_eq!(
             script.questions,
-            [format!("Remove 2 Worktrunk trash entries ({total})?")]
+            [format!(
+                "Remove 2 worktrees in Worktrunk's trash ({total})?"
+            )]
         );
         assert!(!one.exists() && !two.exists());
         assert_eq!(
             render(&*trash.outcome(VIEW)),
-            format!("\nRemoved 2 Worktrunk trash entries. Freed {total}.\n")
+            format!("\nRemoved 2 worktrees in Worktrunk's trash. Freed {total}.\n")
         );
         assert_eq!(trash.freed(), Some(total));
         assert!(!trash.has_failed_steps());
@@ -551,7 +553,7 @@ mod tests {
         assert!(one.exists());
         assert_eq!(
             render(&*trash.outcome(VIEW)),
-            "\nKept 1 Worktrunk trash entry.\n"
+            "\nKept 1 worktree in Worktrunk's trash.\n"
         );
         assert_eq!(trash.freed(), None);
     }
@@ -579,12 +581,12 @@ mod tests {
         assert!(trash.has_failed_steps());
         let outcome = render(&*trash.outcome(VIEW));
         assert!(
-            outcome.starts_with("\nRemoved 1 Worktrunk trash entry. Freed "),
+            outcome.starts_with("\nRemoved 1 worktree in Worktrunk's trash. Freed "),
             "{outcome}"
         );
         assert!(
             outcome.ends_with(&format!(
-                "\nFailed\n  x {}: refused to remove a path outside your home folder\n",
+                "\nFailed\n  x {}: won't remove a path outside your home folder\n",
                 kept.display()
             )),
             "{outcome}"

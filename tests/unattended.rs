@@ -41,7 +41,7 @@ fn removes_the_landed_worktrees_and_keeps_every_review_without_a_terminal() {
     );
     assert!(!landed.exists(), "{stdout}");
     assert!(review.exists(), "{stdout}");
-    assert!(stdout.contains("Kept 1 unreviewed worktree"), "{stdout}");
+    assert!(stdout.contains("Kept 1 undecided worktree"), "{stdout}");
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn says_another_run_holds_the_lock_and_exits_0_without_removing() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert_eq!(
         stderr,
-        "another balai run is in progress, so this unattended run removes nothing\n"
+        "balai is already running, so this automatic run removes nothing\n"
     );
     assert!(landed.exists(), "{stderr}");
     assert!(!fixture.run_record().exists(), "{stderr}");
@@ -378,7 +378,7 @@ fn records_a_failed_step_as_an_interactive_run_does() {
     assert!(
         failed_steps[0]
             .as_str()
-            .is_some_and(|step| step.contains("refused to remove a path outside your home folder")),
+            .is_some_and(|step| step.contains("won't remove a path outside your home folder")),
         "{record}"
     );
 }
@@ -439,7 +439,7 @@ fn a_dry_run_prints_the_unattended_plan_and_removes_nothing() {
     let stderr = text(&output.stderr);
     assert!(
         stderr.starts_with(
-            "\nDry run, nothing removed. Run balai clean --unattended to remove 1 worktree.\n"
+            "\nDry run complete, nothing removed. Run balai clean --unattended to remove 1\nworktree.\n"
         ),
         "{stderr}"
     );
@@ -498,7 +498,7 @@ fn logs_a_held_lock_as_one_line() {
     assert!(is_header(header), "{log}");
     assert_eq!(
         held,
-        "another balai run is in progress, so this unattended run removes nothing"
+        "balai is already running, so this automatic run removes nothing"
     );
 }
 
@@ -631,7 +631,7 @@ fn reports_a_missing_scan_folder_when_only_worktrunk_trash_runs() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(stdout.contains("scan folder not found: ~/gone"), "{stdout}");
+    assert!(stdout.contains("folder not found: ~/gone"), "{stdout}");
 }
 
 #[test]
@@ -678,7 +678,7 @@ fn reports_a_missing_scan_folder_when_only_git_tmp_runs() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(stdout.contains("scan folder not found: ~/gone"), "{stdout}");
+    assert!(stdout.contains("folder not found: ~/gone"), "{stdout}");
 }
 
 #[test]
@@ -705,5 +705,5 @@ fn keeps_a_landed_worktree_outside_every_scan_folder() {
     );
     assert!(!code.join("under").exists(), "{stdout}");
     assert!(outside.exists(), "{stdout}");
-    assert!(stdout.contains("Kept 1 unreviewed worktree"), "{stdout}");
+    assert!(stdout.contains("Kept 1 undecided worktree"), "{stdout}");
 }

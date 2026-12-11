@@ -197,7 +197,7 @@ fn a_number_starts_its_entry_from_a_screen_erased_from_the_top() {
         assert_eq!(ended.status.code(), Some(0), "{key}: {}", screen(&ended));
         assert_eq!(ended.screen.lines(), run.screen.lines(), "{key}");
         assert!(
-            ended.screen.lines()[0].starts_with("Clean worktrees"),
+            ended.screen.lines()[0].starts_with("Clean"),
             "{key}: {}",
             screen(&ended)
         );
@@ -226,7 +226,7 @@ fn a_first_run_opens_setup_in_place_of_the_home_screen() {
     let command = home_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question("Folder to look in");
+    session.wait_for_question("Folder");
     session.send(ESCAPE);
     let ended = session.finish();
 
@@ -249,7 +249,7 @@ fn a_config_balai_cannot_parse_stops_bare_balai_before_the_home_screen() {
 
     assert_eq!(ended.status.code(), Some(1), "{}", screen(&ended));
     assert!(
-        screen(&ended).contains("error: invalid config"),
+        screen(&ended).contains("error: the config at ~/.config/balai/config.toml has a mistake"),
         "{}",
         screen(&ended)
     );
@@ -427,7 +427,7 @@ fn every_line_fits_80_columns_with_ascii_glyphs_and_no_colour() {
     }
 }
 
-const FOLDERS_QUESTION: &str = "? Which folders should balai look in for repositories?";
+const FOLDERS_QUESTION: &str = "? Where are your repositories?";
 
 /// Starts `command` on `pty`, sends `keys` once each is waited for, then leaves setup with
 /// Ctrl-C at its first question.

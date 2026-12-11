@@ -11,8 +11,8 @@ use fixture::{Fixture, age_worktree, commit, git, idle_worktree_at, init_repo, r
 use pty::{Ended, Pty, QUIT_HINT, Session};
 use rustix::termios::LocalModes;
 
-const LANDED_QUESTION: &str = "? Remove 1 landed worktree (";
-const REVIEW_QUESTION: &str = "? What should balai do with this worktree?";
+const LANDED_QUESTION: &str = "? Remove 1 merged worktree (";
+const REVIEW_QUESTION: &str = "? What should happen to this worktree?";
 const CTRL_C: &str = "\x03";
 const ESCAPE: &str = "\x1b";
 const DOWN: &str = "\x1b[B";
@@ -47,7 +47,7 @@ impl Worktrees {
     }
 
     fn landed(&self) -> &Path {
-        self.landed.as_deref().expect("a landed worktree")
+        self.landed.as_deref().expect("a merged worktree")
     }
 
     fn review(&self) -> &Path {
@@ -114,7 +114,7 @@ fn scrollback(ended: &Ended) -> Vec<String> {
         .collect()
 }
 
-/// One landed worktree whose `git worktree remove` waits a second, on a UTF-8 terminal.
+/// One merged worktree whose `git worktree remove` waits a second, on a UTF-8 terminal.
 fn slow_removal() -> (Worktrees, Pty, Command) {
     let worktrees = Worktrees::new(true, false);
     worktrees
@@ -172,7 +172,9 @@ fn with_stdout_in_a_file_each_removal_names_its_folder_first_and_the_live_line_s
     assert!(ended.output.contains(REMOVING), "{:?}", ended.output);
     let record = fs::read_to_string(record).expect("record");
     assert!(
-        record.starts_with("Removing ~/worktrees/landed\n\nRemoved 1 landed worktree."),
+        record.starts_with(
+            "Removing ~/worktrees/landed\n\nCleanup complete\n\nRemoved 1 merged worktree."
+        ),
         "{record:?}"
     );
     assert!(!record.contains("removed"), "{record:?}");
@@ -226,7 +228,7 @@ fn yes_on_a_piped_stdin_removes_nothing() {
 
     assert_eq!(status.code(), Some(1), "{output}");
     assert!(
-        output.contains("no flag removes without asking"),
+        output.contains("run balai clean --dry-run to see what it would remove"),
         "{output}"
     );
     assert_eq!(fs::read_to_string(&stdout).expect("stdout"), "");
@@ -306,7 +308,7 @@ fn keys_typed_before_the_landed_question_do_not_answer_it() {
     assert!(worktrees.landed().exists());
 }
 
-/// A landed worktree and a stale record, so the landed question has three clauses and wraps.
+/// A merged worktree and a stale record, so the landed question has three clauses and wraps.
 fn with_a_stale_record() -> (Worktrees, PathBuf) {
     let worktrees = Worktrees::new(true, false);
     let repo = worktrees.fixture.projects().join("app");
@@ -327,7 +329,9 @@ fn ctrl_c_at_the_landed_question_with_a_stale_record_prunes_nothing() {
     let ended = session.finish();
 
     assert!(
-        asked.contains(", delete 1 branch and prune stale records in\n  1 repository?"),
+        asked.contains(
+            "delete its branch and clean up git's\n  records of deleted worktrees in 1 repository?"
+        ),
         "{asked}"
     );
     assert_eq!(ended.status.code(), Some(130), "{:?}", ended.output);
@@ -348,15 +352,16 @@ fn y_confirms_the_landed_question_and_prunes_the_stale_record() {
     let screen = below.join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(below[0].contains("removed  app  landed  "), "{screen}");
-    let freed = below[1]
-        .strip_prefix("Removed 1 landed worktree. Freed ")
+    assert_eq!(below[1], "Cleanup complete", "{screen}");
+    let freed = below[2]
+        .strip_prefix("Removed 1 merged worktree. Freed ")
         .and_then(|rest| rest.strip_suffix('.'))
         .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
-        below[2..],
+        below[3..],
         [
             "Deleted 1 branch: app landed",
-            "Pruned 1 stale record.",
+            "Cleaned up git's records of 1 deleted worktree.",
             &format!("Freed {freed} in total."),
         ],
         "{screen}"
@@ -391,10 +396,7 @@ fn repo_prunes_and_removes_only_in_the_repositories_it_names() {
 
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
-    assert!(
-        plan.contains("Limited to 1 of 2 repositories: app"),
-        "{plan}"
-    );
+    assert!(plan.contains("Only 1 of 2 repositories: app"), "{plan}");
     assert!(!fixture.worktrees().join("app-landed").exists(), "{screen}");
     assert!(!gone[0].exists(), "{screen}");
     assert!(
@@ -477,19 +479,20 @@ fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
     age_worktree(&later);
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
-    let ended = answer(open(pty, command), &[("Review 1 of 2", DOWN)]);
+    let ended = answer(open(pty, command), &[("Worktree 1 of 2", DOWN)]);
 
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert!(
-        !ended.output.contains("Review 2 of 2"),
+        !ended.output.contains("Worktree 2 of 2"),
         "{:?}",
         ended.output
     );
     assert_eq!(
         scrollback(&ended),
         [
+            "Cleanup complete",
             "Nothing removed.",
-            "Kept 1 reviewed worktree and 1 unreviewed worktree.",
+            "Kept 1 worktree you decided on and 1 undecided worktree.",
         ]
     );
     assert!(worktrees.review().exists());
@@ -519,7 +522,11 @@ fn up_at_keep_it_stays_on_keep_it() {
 
     assert!(moved.contains("> k  Keep it"), "{moved}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
-    assert!(!ended.output.contains("Delete it?"), "{:?}", ended.output);
+    assert!(
+        !ended.output.contains("Delete this worktree?"),
+        "{:?}",
+        ended.output
+    );
     assert!(draft.exists());
 }
 
@@ -538,10 +545,10 @@ fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
     session.send("\r");
     let ended = session.finish();
 
-    assert!(delete_it.contains("? Delete it?"), "{delete_it}");
+    assert!(delete_it.contains("? Delete this worktree?"), "{delete_it}");
     assert!(delete_it.contains("> n  No"), "{delete_it}");
     assert!(
-        delete_it.contains("and permanently discards 1 uncommitted file. The branch is kept."),
+        delete_it.contains("and its 1 uncommitted file, for good. Keeps the branch."),
         "{delete_it}"
     );
     assert!(asked_again.contains(REVIEW_QUESTION), "{asked_again}");
@@ -549,7 +556,11 @@ fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert_eq!(
         scrollback(&ended),
-        ["Nothing removed.", "Kept 1 reviewed worktree."]
+        [
+            "Cleanup complete",
+            "Nothing removed.",
+            "Kept 1 worktree you decided on."
+        ]
     );
     assert!(draft.exists());
 }
@@ -600,7 +611,11 @@ fn no_keys_without_y_then_enter_at_delete_it_remove_the_review() {
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert_eq!(
         scrollback(&ended),
-        ["Nothing removed.", "Kept 1 reviewed worktree."]
+        [
+            "Cleanup complete",
+            "Nothing removed.",
+            "Kept 1 worktree you decided on."
+        ]
     );
     assert!(draft.exists());
 }
@@ -669,7 +684,7 @@ fn removing_a_linked_worktree_that_sorts_before_its_main_checkout_keeps_the_rest
     let command = worktrees.clean_on(&pty);
     let ended = answer(
         open(pty, command),
-        &[("? Remove 2 landed worktrees (", "y")],
+        &[("? Remove 2 merged worktrees (", "y")],
     );
 
     let screen = ended.screen.lines().join("\n");
@@ -684,13 +699,16 @@ fn removing_a_linked_worktree_that_sorts_before_its_main_checkout_keeps_the_rest
         "{screen}"
     );
     assert!(!main.join(".git/worktrees/gone").exists(), "{screen}");
-    assert!(screen.contains("Pruned 1 stale record."), "{screen}");
+    assert!(
+        screen.contains("Cleaned up git's records of 1 deleted worktree."),
+        "{screen}"
+    );
 }
 
-const TRASH_QUESTION: &str = "? Remove 1 Worktrunk trash entry (";
+const TRASH_QUESTION: &str = "? Remove 1 worktree in Worktrunk's trash (";
 const A_DAY_AND_AN_HOUR: Duration = Duration::from_secs(25 * 60 * 60);
 
-/// A repository under `~/code` with a landed worktree and an old Worktrunk trash entry.
+/// A repository under `~/code` with a merged worktree and an old worktree in Worktrunk's trash.
 fn landed_and_trash() -> (Worktrees, PathBuf) {
     let fixture = Fixture::new();
     let code = fixture.code_scan_folder();
@@ -722,13 +740,13 @@ fn asks_once_about_the_trash_after_the_landed_question_and_removes_it_on_yes() {
     assert!(
         summary
             .iter()
-            .any(|line| line.starts_with("Removed 1 landed worktree. Freed ")),
+            .any(|line| line.starts_with("Removed 1 merged worktree. Freed ")),
         "{screen}"
     );
     assert!(
         summary
             .iter()
-            .any(|line| line.starts_with("Removed 1 Worktrunk trash entry. Freed ")),
+            .any(|line| line.starts_with("Removed 1 worktree in Worktrunk's trash. Freed ")),
         "{screen}"
     );
     assert!(
@@ -756,13 +774,13 @@ fn no_at_the_trash_question_keeps_the_trash_and_leaves_the_worktrees_removed() {
     let summary = scrollback(&ended);
     let freed = summary
         .iter()
-        .find_map(|line| line.strip_prefix("Removed 1 landed worktree. Freed "))
+        .find_map(|line| line.strip_prefix("Removed 1 merged worktree. Freed "))
         .and_then(|rest| rest.strip_suffix('.'))
         .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
         summary[summary.len() - 2..],
         [
-            "Kept 1 Worktrunk trash entry.".to_owned(),
+            "Kept 1 worktree in Worktrunk's trash.".to_owned(),
             format!("Freed {freed} in total.")
         ],
         "{screen}"
@@ -810,7 +828,7 @@ fn trash_outside_the_home_folder_is_kept_as_a_failed_step_and_exits_1() {
     assert!(
         ended
             .output
-            .contains("refused to remove a path outside your home folder"),
+            .contains("won't remove a path outside your home folder"),
         "{screen}"
     );
     assert!(trash.exists(), "{screen}");
@@ -820,7 +838,7 @@ fn trash_outside_the_home_folder_is_kept_as_a_failed_step_and_exits_1() {
     assert!(
         failed_steps[0]
             .as_str()
-            .is_some_and(|step| step.contains("refused to remove a path outside your home folder")),
+            .is_some_and(|step| step.contains("won't remove a path outside your home folder")),
         "{record}"
     );
 }
@@ -947,8 +965,8 @@ fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allo
         &[
             (LANDED_QUESTION, "y"),
             (TRASH_QUESTION, "y"),
-            ("? Remove 1 codex-tmp path (", "y"),
-            ("? Remove 1 t3-logs path (", "n"),
+            ("? Remove 1 Codex temporary checkout (", "y"),
+            ("? Remove 1 T3 Code log (", "n"),
         ],
     );
 
@@ -958,11 +976,11 @@ fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allo
     assert!(
         summary
             .iter()
-            .any(|line| line.starts_with("Removed 1 codex-tmp path. Freed ")),
+            .any(|line| line.starts_with("Removed 1 Codex temporary checkout. Freed ")),
         "{screen}"
     );
     assert!(
-        summary.iter().any(|line| line == "Kept 1 t3-logs path."),
+        summary.iter().any(|line| line == "Kept 1 T3 Code log."),
         "{screen}"
     );
     assert!(
@@ -1021,7 +1039,7 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
     let summary = scrollback(&ended);
     let ran = summary
         .iter()
-        .position(|line| line == "Ran brew-autoremove.")
+        .position(|line| line == "Ran brew autoremove")
         .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
         summary[ran + 1..ran + 3],
@@ -1030,7 +1048,7 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
     );
     assert_eq!(
         summary[summary.len() - 2..],
-        ["Didn't run mise-prune.", "Freed at least 0 B in total."],
+        ["Skipped mise prune --yes", "Freed at least 0 B in total."],
         "{screen}"
     );
 }
@@ -1089,7 +1107,7 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
     );
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
-    let question = "? Remove 1 stopped container with its data from Docker?";
+    let question = "? Remove 1 stopped container and its data from Docker?";
     let ended = answer(
         open(pty, command),
         &[
@@ -1116,15 +1134,16 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
         summary[0].starts_with("  ✓ removed  app  landed"),
         "{screen}"
     );
+    assert_eq!(summary[1], "Cleanup complete", "{screen}");
     assert!(
-        summary[1].starts_with("Removed 1 landed worktree. Freed "),
+        summary[2].starts_with("Removed 1 merged worktree. Freed "),
         "{screen}"
     );
     assert_eq!(
-        summary[2..],
+        summary[3..],
         [
             "Deleted 1 branch: app landed",
-            "Kept 1 Worktrunk trash entry.",
+            "Kept 1 worktree in Worktrunk's trash.",
             "Pruned Docker. Freed 1.2 GB.",
             "Freed 1.2 GB in total.",
         ],
@@ -1153,7 +1172,7 @@ fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
     let summary = scrollback(&ended);
     let freed = summary
         .iter()
-        .find_map(|line| line.strip_prefix("Removed 1 landed worktree. Freed "))
+        .find_map(|line| line.strip_prefix("Removed 1 merged worktree. Freed "))
         .and_then(|rest| rest.strip_suffix('.'))
         .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
@@ -1178,9 +1197,10 @@ fn no_to_every_question_shows_no_freed_total() {
     assert_eq!(
         scrollback(&ended)[..],
         [
+            "Cleanup complete",
             "Nothing removed.",
-            "Kept 1 landed worktree.",
-            "Kept 1 Worktrunk trash entry."
+            "Kept 1 merged worktree.",
+            "Kept 1 worktree in Worktrunk's trash."
         ],
         "{screen}"
     );
@@ -1212,9 +1232,9 @@ fn deleting_a_landed_worktree_outside_every_scan_folder_shows_its_reason_and_rem
 
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
-    assert!(asked.starts_with("Review 1 of 1  app other "), "{asked}");
+    assert!(asked.starts_with("Worktree 1 of 1  app other "), "{asked}");
     assert!(
-        asked.contains("\n  ~/elsewhere/other\n  Reason         outside every scan folder\n"),
+        asked.contains("\n  ~/elsewhere/other\n  Why it's here  outside your folders\n"),
         "{asked}"
     );
     assert!(!outside.exists(), "{screen}");
@@ -1250,7 +1270,7 @@ fn deleting_a_changed_worktree_outside_home_is_refused_and_kept() {
     assert!(
         ended
             .output
-            .contains("refused to remove a path outside your home folder"),
+            .contains("won't remove a path outside your home folder"),
         "{screen}"
     );
     assert!(outside.join("draft.txt").exists(), "{screen}");

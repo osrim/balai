@@ -840,7 +840,7 @@ fn triage(repo: &Path, entry: Entry, scope: Scope) -> Linked {
         } else {
             Settled::Skip(Skipped {
                 identity,
-                reason: "not pruned: main checkout outside scan folders".to_owned(),
+                reason: "not cleaned up: main checkout outside your folders".to_owned(),
             })
         });
     }
@@ -1217,10 +1217,10 @@ mod tests {
             events,
             [
                 r#"Checking worktrees ["app landed", "app work"]"#,
-                r#"Fetching repositories ["app"]"#,
+                r#"Fetching latest changes ["app"]"#,
                 "started 0",
                 "finished 0",
-                r#"Looking up pull requests ["app"]"#,
+                r#"Checking pull requests on GitHub ["app"]"#,
                 "started 0",
                 "finished 0",
                 r#"Measuring sizes ["app landed", "app work"]"#,
@@ -1513,7 +1513,7 @@ mod tests {
         assert!(fixture.has_branch("feature"));
         assert_eq!(summary.removed, 0);
         let failure = format!("{:#}", summary.failures[0].error);
-        assert!(failure.contains("HEAD moved"), "{failure}");
+        assert!(failure.contains("new commit since"), "{failure}");
     }
 
     #[test]

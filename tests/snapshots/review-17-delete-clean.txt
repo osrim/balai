@@ -1,9 +1,9 @@
   ~/.codex/worktrees/8c1e/webapp
-  Reason         not in the default branch
+  Why it's here  not in the default branch
   Last commit    Try the new checkout flow (2026-12-04)
-  Ahead of main  1 commit
+  Not in main    1 commit
                    d4e8a17  Try the new checkout flow
-  ! Warning: 1 commit is in no branch
-  Deleting removes ~/.codex/worktrees/8c1e/webapp
+  ! 1 commit is in no branch, deleting loses it
+  Deletes ~/.codex/worktrees/8c1e/webapp
   and its 1 commit that is in no branch.
   ✓ deleted  webapp  (detached HEAD)  40.0 MB

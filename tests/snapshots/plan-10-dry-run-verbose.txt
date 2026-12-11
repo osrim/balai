@@ -1,6 +1,6 @@
-Clean worktrees  dry run
+Clean  dry run, nothing will be removed
 
-+ Remove 4 landed worktrees  44.9 MB · deletes 4 branches
++ Remove 4 merged worktrees  44.9 MB · and their 4 branches
   balai   feat/deliver-mvp-milestone-issues    2.2 MB
   ~/worktrees/balai/t3-9d360a56-fe4ff326ff0aa0e8
   infra   feat/alerts-v2                     401.4 kB
@@ -10,18 +10,18 @@ Clean worktrees  dry run
   webapp  fix/login-redirect                  42.0 MB
   ~/.cursor/worktrees/webapp/k3f9x
 
-? Review 5 worktrees  83.8 MB
-  * uncommitted  balai   feat/start-balai-cli    1.9 MB  landed
+? Decide on 5 worktrees  83.8 MB
+  * uncommitted  balai   feat/start-balai-cli    1.9 MB  merged
                  ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35
   * uncommitted  webapp  oscar/checkout-v2      39.4 MB  PR #64 open
                  ~/conductor/workspaces/webapp/lisbon
-  o not landed   webapp  (detached HEAD)        40.0 MB
+  o not merged   webapp  (detached HEAD)        40.0 MB
                  ~/.codex/worktrees/8c1e/webapp
   > PR open      balai   fix/size-lower-bound    2.0 MB  #67
                  ~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54
   x PR closed    infra   spike/eks-karpenter   475.1 kB  #74
                  ~/worktrees/infra/t3-0f4e5d6c-2a1b9e8d7c6f5a43
 
-- Skip 1 worktree
+- Leave 1 worktree alone
   balai  chore/inquire-switch  locked (t3code session)
   ~/worktrees/balai/t3-c0ffee12-88aa7d3e5f19b260
