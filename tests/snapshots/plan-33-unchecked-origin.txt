@@ -1,10 +1,15 @@
 Clean  dry run, nothing will be removed
 
 + Would remove 1 merged worktree  300.0 kB · and its branch
-  in alpha
+  alpha  fix/typo  300.0 kB
+  ~/worktrees/alpha/typo
 
 ? Decide on 4 worktrees  43.0 MB
   o not merged  alpha   feat/search         1.2 MB  no PR check on gitlab.com
+                ~/worktrees/alpha/search
   o not merged  alpha   feat/export         1.2 MB  no PR check on gitlab.com
+                ~/worktrees/alpha/export
   o not merged  notes   draft/outline       1.2 MB  no PR check, local remote
+                ~/worktrees/notes/outline
   > PR open     webapp  oscar/checkout-v2  39.4 MB  #64
+                ~/conductor/workspaces/webapp/lisbon

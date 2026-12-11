@@ -15,7 +15,7 @@ use crate::landed::{self, PullRequestSkip, UncheckedOrigin};
 use crate::scope::Scope;
 use crate::screen::Render;
 use crate::size::Size;
-use crate::target::command;
+use crate::target::{Detail, command};
 use anstyle::Style;
 use console::measure_text_width;
 
@@ -515,6 +515,13 @@ impl Plan {
         (!clauses.is_empty()).then(|| display::sentence_case(&join_and(&clauses)))
     }
 
+    fn reviews_size(&self) -> Size {
+        self.reviews
+            .iter()
+            .map(|review| review.candidate.size)
+            .sum()
+    }
+
     /// The branches deleted with the merged worktrees: `their 4 branches`, `its branch` or `1 of
     /// their 2 branches`, counted in the plan and not in the question; `None` when none goes.
     fn their_branches(&self, counted: bool) -> Option<String> {
@@ -579,8 +586,7 @@ pub struct Listing<'a> {
     pub idle_days: u32,
     pub width: usize,
     pub dry_run: bool,
-    /// Lists every worktree, each with its folder.
-    pub verbose: bool,
+    pub detail: Detail,
     /// Starts with the title, `Clean worktrees`.
     pub titled: bool,
 }
@@ -630,20 +636,18 @@ impl Render for Listing<'_> {
             sections.start(f)?;
             self.write_remove(f, decision)?;
         }
-        if !plan.reviews.is_empty() {
+        if !plan.reviews.is_empty() && self.detail == Detail::Short {
             sections.start(f)?;
-            let total: Size = plan
-                .reviews
-                .iter()
-                .map(|review| review.candidate.size)
-                .sum();
+            self.write_reviews_line(f, decision)?;
+        } else if !plan.reviews.is_empty() {
+            sections.start(f)?;
             write_heading(
                 f,
                 decision,
                 self.width,
                 (style::QUESTION_MARK, style::WARN),
                 &format!("Decide on {}", count(plan.reviews.len(), "worktree")),
-                &total.to_string(),
+                &plan.reviews_size().to_string(),
             )?;
             let rows: Vec<Row> = plan
                 .reviews
@@ -659,7 +663,7 @@ impl Render for Listing<'_> {
                 .collect();
             self.write_rows(f, decision, &rows)?;
         }
-        if self.verbose && !plan.skipped.is_empty() {
+        if self.detail == Detail::Verbose && !plan.skipped.is_empty() {
             sections.start(f)?;
             write_heading(
                 f,
@@ -1097,7 +1101,7 @@ impl Listing<'_> {
         Ok(())
     }
 
-    /// The landed worktrees and stale records; a dry run sums them up unless `--verbose`.
+    /// The landed worktrees and stale records; the short plan sums them up.
     fn write_remove(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let plan = self.plan;
         let stale = plan.repositories_with_stale_records();
@@ -1124,7 +1128,7 @@ impl Listing<'_> {
             &heading,
             &details.join(" · "),
         )?;
-        if self.dry_run && !self.verbose {
+        if self.detail == Detail::Short {
             let muted = decision.style(style::MUTED);
             let identities: Vec<&Identity> = plan
                 .to_remove
@@ -1180,6 +1184,20 @@ impl Listing<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `? 21 worktrees need your decision  4.2 GB`: the reviews as one line.
+    fn write_reviews_line(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let reviews = self.plan.reviews.len();
+        let need = if reviews == 1 { "needs" } else { "need" };
+        write_heading(
+            f,
+            decision,
+            self.width,
+            (style::QUESTION_MARK, style::WARN),
+            &format!("{} {need} your decision", count(reviews, "worktree")),
+            &self.plan.reviews_size().to_string(),
+        )
     }
 
     /// `balai, infra (2) and webapp`: each repository once, in plan order, with its count.
@@ -1298,7 +1316,7 @@ impl Listing<'_> {
                     }
                 }
             }
-            if self.verbose {
+            if self.detail == Detail::Verbose {
                 writeln!(f, "{:folder_indent$}{muted}{}{muted:#}", "", row.folder)?;
             }
         }
@@ -1313,7 +1331,7 @@ impl Listing<'_> {
     fn not_listed(&self) -> Option<String> {
         let mut parts = Vec::new();
         let skipped = self.plan.skipped.len();
-        if !self.verbose && skipped > 0 {
+        if self.detail != Detail::Verbose && skipped > 0 {
             parts.push(format!("{skipped} left alone"));
         }
         let active = self.plan.seen.active;
@@ -1400,10 +1418,7 @@ impl Render for DryRunFooter<'_> {
             writeln!(f, "{line}")?;
         }
         if !self.verbose {
-            writeln!(
-                f,
-                "{muted}Add --verbose to see every worktree and its folder.{muted:#}"
-            )?;
+            writeln!(f, "{muted}Add --verbose to see every item.{muted:#}")?;
         }
         Ok(())
     }
@@ -1623,7 +1638,7 @@ correct access rights\nand the repository exists."
         }
     }
 
-    fn show(plan: &Plan, decision: Decision, dry_run: bool, verbose: bool) -> String {
+    fn show(plan: &Plan, decision: Decision, dry_run: bool, detail: Detail) -> String {
         let scan_folders = [scan_folder("/Users/dev/projects")];
         let listing = Listing {
             plan,
@@ -1633,7 +1648,7 @@ correct access rights\nand the repository exists."
             idle_days: 3,
             width: 80,
             dry_run,
-            verbose,
+            detail,
             titled: true,
         };
         Styled::new(&listing, decision).to_string()
@@ -1641,7 +1656,7 @@ correct access rights\nand the repository exists."
 
     /// A dry run's plan.
     fn listing(plan: &Plan, decision: Decision) -> String {
-        show(plan, decision, true, false)
+        show(plan, decision, true, Detail::Short)
     }
 
     fn plain(plan: &Plan) -> String {
@@ -1649,12 +1664,12 @@ correct access rights\nand the repository exists."
     }
 
     fn verbose(plan: &Plan) -> String {
-        show(plan, Decision::PLAIN, true, true)
+        show(plan, Decision::PLAIN, true, Detail::Verbose)
     }
 
-    /// The plan before the landed question.
-    fn interactive(plan: &Plan) -> String {
-        show(plan, Decision::PLAIN, false, false)
+    /// The plan as the plan view lists it, each worktree on its row.
+    fn items(plan: &Plan, decision: Decision) -> String {
+        show(plan, decision, false, Detail::Items)
     }
 
     fn failed(failures: &[Failure], repositories: &[&Path], decision: Decision) -> String {
@@ -1669,7 +1684,7 @@ correct access rights\nand the repository exists."
         Styled::new(&failed, decision).to_string()
     }
 
-    const VERBOSE_HINT: &str = "Add --verbose to see every worktree and its folder.\n";
+    const VERBOSE_HINT: &str = "Add --verbose to see every item.\n";
 
     fn footer(plan: &Plan) -> String {
         let footer = DryRunFooter {
@@ -1748,7 +1763,7 @@ correct access rights\nand the repository exists."
         assert_screen(
             "plan-11-landed-question.txt",
             &plan,
-            &format!("{}\n? {heading}? (y/N) \n", interactive(&plan)),
+            &format!("{}\n? {heading}? (y/N) \n", items(&plan, Decision::PLAIN)),
         );
     }
 
@@ -1807,7 +1822,7 @@ correct access rights\nand the repository exists."
                 idle_days: 1,
                 width,
                 dry_run: true,
-                verbose: false,
+                detail: Detail::Short,
                 titled: true,
             };
             Styled::new(&listing, STYLED).to_string()
@@ -1844,7 +1859,7 @@ correct access rights\nand the repository exists."
             idle_days: 3,
             width: 80,
             dry_run: true,
-            verbose: false,
+            detail: Detail::Short,
             titled: true,
         };
         let shown = Styled::new(&listing, decision).to_string();
@@ -1992,7 +2007,7 @@ hint: rename the branch with git branch -m, then run balai again\n"
     fn renders_screen_33_a_review_row_names_an_origin_without_pull_request_checks() {
         let plan = unchecked_origins();
 
-        let shown = plain(&plan);
+        let shown = verbose(&plan);
 
         assert_screen("plan-33-unchecked-origin.txt", &plan, &shown);
         assert!(!shown.contains("Couldn't check"), "{shown}");
@@ -2047,7 +2062,7 @@ hint: rename the branch with git branch -m, then run balai again\n"
     fn outside_scan_folders_is_muted_like_no_commits() {
         let plan = outside_and_the_reviews_it_follows();
 
-        let shown = listing(&plan, STYLED);
+        let shown = items(&plan, STYLED);
 
         let tag_style = |label: &str| {
             let line = shown
@@ -2067,7 +2082,7 @@ hint: rename the branch with git branch -m, then run balai again\n"
     fn a_review_detail_is_faint_after_its_size() {
         let plan = unchecked_origins();
 
-        let shown = listing(&plan, STYLED);
+        let shown = items(&plan, STYLED);
 
         assert!(
             shown.contains("1.2 MB  \u{1b}[2mno PR check on gitlab.com\u{1b}[0m\n"),
@@ -2407,7 +2422,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
     fn the_title_is_bold_magenta_headings_bold_and_the_failed_heading_bold_red() {
         let mut plan = rich();
         plan.failures = failed_fetch().failures;
-        let styled = listing(&plan, STYLED);
+        let styled = show(&plan, STYLED, true, Detail::Verbose);
 
         for span in [
             "\x1b[1m\x1b[35mClean\x1b[0m  \x1b[2mdry run, nothing will be removed\x1b[0m\n",
@@ -2435,7 +2450,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             ..Plan::default()
         };
 
-        let styled = listing(&plan, STYLED);
+        let styled = items(&plan, STYLED);
 
         for span in [
             "  \x1b[2m999.0 kB\x1b[0m\n",
@@ -2509,7 +2524,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             idle_days: 3,
             width: 48,
             dry_run: true,
-            verbose: false,
+            detail: Detail::Items,
             titled: true,
         };
 
@@ -2536,7 +2551,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
             idle_days: 3,
             width: 48,
             dry_run: true,
-            verbose: false,
+            detail: Detail::Items,
             titled: true,
         };
 
@@ -2562,7 +2577,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
     fn a_review_row_tags_its_riskiest_reason_and_lists_the_rest() {
         let plan = failed_fetch();
 
-        let shown = plain(&plan);
+        let shown = items(&plan, Decision::PLAIN);
 
         let row = shown.lines().find(|line| line.contains("spike")).unwrap();
         assert!(row.starts_with("  x fetch failed  infra"), "{shown}");
@@ -2803,7 +2818,7 @@ decide on 1.\n{VERBOSE_HINT}"
             idle_days: 1,
             width: 80,
             dry_run: true,
-            verbose: false,
+            detail: Detail::Short,
             titled: true,
         };
 
@@ -2825,7 +2840,7 @@ all used in the last 1 day.\n"
             idle_days: 3,
             width: 80,
             dry_run: true,
-            verbose: false,
+            detail: Detail::Short,
             titled: true,
         };
         Styled::new(&listing, Decision::PLAIN).to_string()
@@ -2923,7 +2938,7 @@ all used in the last 1 day.\n"
             idle_days: 3,
             width: 48,
             dry_run: true,
-            verbose: false,
+            detail: Detail::Short,
             titled: true,
         };
 

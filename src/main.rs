@@ -70,7 +70,7 @@ use target::containers::{Containers, Runtime};
 use target::git_tmp::GitTmp;
 use target::paths::Paths;
 use target::worktrunk_trash::WorktrunkTrash;
-use target::{Completion, FreedTotal, LeftOut, PlanTotal, Target, View};
+use target::{Completion, Detail, FreedTotal, LeftOut, PlanTotal, Target, View};
 use term::Decision;
 
 const SUCCEEDED: u8 = 0;
@@ -186,7 +186,13 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     let view = View {
         width: env.width(stdout_columns),
         dry_run: args.dry_run,
-        verbose: args.verbose,
+        detail: if args.verbose {
+            Detail::Verbose
+        } else if args.unattended && !args.dry_run {
+            Detail::Items
+        } else {
+            Detail::Short
+        },
         plan_view: false,
     };
     let wrong_repos = |no_match: NoMatch, screen: &mut Screen| {
@@ -218,7 +224,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
             work: &work,
             repos: &args.repos,
             unattended: args.unattended,
-            verbose: view.verbose,
+            verbose: view.detail == Detail::Verbose,
             width: view.width,
         })?;
         return Ok(Cleaned::Ended(exit_code(!run.has_failed_steps())));
@@ -236,6 +242,7 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     } else {
         let view = View {
             plan_view: true,
+            detail: view.detail.max(Detail::Items),
             ..view
         };
         match run.ask_in_plan_view(view, questions, screen)? {

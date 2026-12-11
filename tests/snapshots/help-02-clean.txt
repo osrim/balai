@@ -7,7 +7,7 @@ Options:
           Show what would be removed, remove nothing
 
   -v, --verbose
-          List every worktree in the plan, with its folder
+          List every item of every target
 
       --repo <REPO>
           Look only at this repository, by folder name or path

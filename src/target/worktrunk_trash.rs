@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 
 use super::entries::{self, Batch, Noun, Removal};
-use super::{Target, View};
+use super::{Detail, Target, View};
 use crate::display;
 use crate::plan::{self, FailedSection, Failure, Plan, SkippedCheck, Step};
 use crate::progress::{self, Phase, Progress};
@@ -143,6 +143,7 @@ impl Target for WorktrunkTrash<'_> {
             trash: self,
             width: view.width,
             dry_run: view.dry_run,
+            lists_items: view.detail != Detail::Short,
         })
     }
 
@@ -266,6 +267,8 @@ struct Listing<'a> {
     trash: &'a WorktrunkTrash<'a>,
     width: usize,
     dry_run: bool,
+    /// Lists each item under its heading.
+    lists_items: bool,
 }
 
 impl Render for Listing<'_> {
@@ -280,6 +283,8 @@ impl Render for Listing<'_> {
                 &format!("Remove {}", trash.noun.count(trash.entries.len())),
                 &trash.total().to_string(),
             )?;
+        }
+        if !trash.entries.is_empty() && self.lists_items {
             let repositories = trash.repository_names();
             let names: Vec<String> = trash
                 .entries
@@ -342,7 +347,7 @@ mod tests {
     const VIEW: View = View {
         width: 80,
         dry_run: false,
-        verbose: false,
+        detail: Detail::Items,
         plan_view: false,
     };
 

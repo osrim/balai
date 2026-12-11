@@ -1,4 +1,5 @@
 mod fixture;
+mod pty;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -8,6 +9,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
 use fixture::*;
+use pty::assert_snapshot;
 
 /// The first lines of every dry run's plan.
 const TITLE: &str = "Clean  dry run, nothing will be removed\n";
@@ -2552,7 +2554,7 @@ fn lists_worktrunk_trash_older_than_a_day_in_its_own_section() {
     trash_entry(&infra, "spike-1732000000", A_DAY_AND_AN_HOUR);
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .output()
         .expect("balai runs");
 
@@ -2714,7 +2716,7 @@ fn lists_each_built_in_path_target_in_its_own_section() {
     fixture.home_file(".t3/userdata/logs/provider.old/events.log", FIFTEEN_DAYS);
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .output()
         .expect("balai runs");
 
@@ -2757,7 +2759,7 @@ fn the_tmp_target_lists_old_entries_after_the_other_built_in_path_targets() {
     let tmp = fixture.tmp();
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .output()
         .expect("balai runs");
 
@@ -2787,7 +2789,7 @@ fn a_path_target_from_the_config_has_its_own_section() {
     ));
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .output()
         .expect("balai runs");
 
@@ -2812,7 +2814,7 @@ fn a_path_target_match_outside_the_home_folder_is_skipped_in_the_plan() {
     std::os::unix::fs::symlink(&outside, fixture.root.join("home/.codex")).expect("link");
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .output()
         .expect("balai runs");
 
@@ -2879,7 +2881,7 @@ fn a_built_in_command_target_shows_its_dry_run_in_its_own_section() {
     );
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .output()
         .expect("balai runs");
 
@@ -2934,7 +2936,7 @@ fn the_container_target_lists_what_each_runtime_would_prune() {
     );
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .output()
         .expect("balai runs");
 
@@ -2998,7 +3000,7 @@ fn enabled_false_turns_the_container_target_off() {
 }
 
 #[test]
-fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
+fn a_verbose_command_target_from_the_config_without_a_dry_run_shows_its_command() {
     let fixture = Fixture::new();
     fixture.write_script("tool", "touch \"$HOME/ran\"\n");
     fixture.write_config(&format!(
@@ -3008,7 +3010,7 @@ fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
     ));
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .output()
         .expect("balai runs");
 
@@ -3034,7 +3036,7 @@ fn a_command_target_runs_from_the_home_folder_whatever_folder_balai_starts_in() 
     ));
 
     let output = fixture
-        .command(&["clean", "--dry-run"])
+        .command(&["clean", "--dry-run", "--verbose"])
         .current_dir(fixture.projects())
         .output()
         .expect("balai runs");
@@ -3193,4 +3195,58 @@ fn a_dry_run_writes_no_run_record() {
 
     assert!(listing.contains("landed"), "{listing}");
     assert!(!fixture.run_record().exists());
+}
+
+/// A plan with a merged worktree, a worktree to decide on, a path target with a path left alone,
+/// a command target with a dry run, and a scan folder that isn't there.
+fn every_kind_of_target() -> Fixture {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "merged");
+    let unmerged = fixture.worktree(&repo, "unmerged");
+    commit(&unmerged, "work");
+    age_worktree(&unmerged);
+    fixture.home_file("logs/old.log", FIFTEEN_DAYS);
+    let outside = fixture.root.join("elsewhere.log");
+    fs::write(&outside, "log\n").expect("outside file");
+    std::os::unix::fs::symlink(&outside, fixture.root.join("home/logs/external.log"))
+        .expect("link");
+    fixture.write_script(
+        "brew",
+        "echo \"==> Would autoremove 1 unneeded formula:\"\necho jq\n",
+    );
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}, {:?}]\n\n[targets.worktrees]\nidle_days = 3\n\n\
+         [targets.build-logs]\npaths = [\"~/logs/*\"]\nolder_than = \"1d\"\n",
+        fixture.projects(),
+        fixture.root.join("nowhere"),
+    ));
+    fixture
+}
+
+/// The dry run's stdout then stderr, with sizes and the fixture's root replaced.
+fn dry_run_screen(fixture: &Fixture, args: &[&str]) -> String {
+    let output = fixture.command(args).output().expect("balai runs");
+    let screen = text(&output.stdout) + &text(&output.stderr);
+    without_sizes(&screen).replace(&fixture.root.display().to_string(), "<root>")
+}
+
+#[test]
+fn a_dry_run_shows_each_target_on_one_line() {
+    let fixture = every_kind_of_target();
+
+    assert_snapshot(
+        "plan-10-every-target.txt",
+        &dry_run_screen(&fixture, &["clean", "--dry-run"]),
+    );
+}
+
+#[test]
+fn a_verbose_dry_run_lists_every_item_of_every_target() {
+    let fixture = every_kind_of_target();
+
+    assert_snapshot(
+        "plan-10-every-target-verbose.txt",
+        &dry_run_screen(&fixture, &["clean", "--dry-run", "--verbose"]),
+    );
 }

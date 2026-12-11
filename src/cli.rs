@@ -121,7 +121,7 @@ pub struct CleanArgs {
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// List every worktree in the plan, with its folder.
+    /// List every item of every target.
     #[arg(short = 'v', long)]
     pub verbose: bool,
 
