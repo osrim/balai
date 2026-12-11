@@ -3002,3 +3002,93 @@ fn a_dry_run_past_the_deadline_is_a_failed_step() {
         "{stdout}"
     );
 }
+
+#[test]
+fn reviews_a_landed_worktree_outside_every_scan_folder_of_a_main_checkout_outside_them() {
+    let fixture = Fixture::new();
+    let code = fixture.code_scan_folder();
+    let main = fixture.projects().join("app");
+    init_repo(&main);
+    idle_worktree_at(&main, &code.join("feature"), "feature");
+    let outside = idle_worktree_at(&main, &fixture.root.join("home/elsewhere/other"), "other");
+
+    let listing = fixture.listing();
+
+    assert_eq!(
+        without_sizes(section(&listing, "Review")),
+        "  o outside scan folders  app  other  <size>\n                          ~/elsewhere/other\n",
+        "{listing}"
+    );
+    assert!(
+        !section(&listing, "Remove").contains(&fixture.shown(&outside)),
+        "{listing}"
+    );
+}
+
+/// A repository in `~/../projects` whose only worktree under the scan folder `~/code` is busy.
+fn main_checkout_outside_the_scan_folders(fixture: &Fixture) -> PathBuf {
+    let code = fixture.code_scan_folder();
+    let main = fixture.projects().join("app");
+    init_repo(&main);
+    run(git(&main, &["worktree", "add", "-q", "-b", "busy"]).arg(code.join("busy")));
+    main
+}
+
+#[test]
+fn an_outside_worktree_that_is_already_a_review_keeps_its_own_reason_and_sorts_first() {
+    let fixture = Fixture::new();
+    let main = main_checkout_outside_the_scan_folders(&fixture);
+    let elsewhere = fixture.root.join("home/elsewhere");
+    idle_worktree_at(&main, &elsewhere.join("landed"), "landed");
+    let changed = elsewhere.join("changed");
+    run(git(&main, &["worktree", "add", "-q", "-b", "changed"]).arg(&changed));
+    fs::write(changed.join("draft.txt"), "unsaved\n").expect("draft");
+    age_worktree(&changed);
+    let locked = idle_worktree_at(&main, &elsewhere.join("locked"), "locked");
+    run(git(&main, &["worktree", "lock"]).arg(&locked));
+
+    let listing = fixture.listing();
+
+    assert_eq!(
+        without_sizes(section(&listing, "Review")),
+        "  * uncommitted           app  changed  <size>  landed\n\
+         \x20                         ~/elsewhere/changed\n\
+         \x20 o outside scan folders  app  landed  <size>\n\
+         \x20                         ~/elsewhere/landed\n",
+        "{listing}"
+    );
+    assert!(line_for(&fixture, section(&listing, "Skip"), &locked).contains("locked"));
+}
+
+#[test]
+fn lists_the_stale_records_under_a_scan_folder_of_a_main_checkout_outside_them_as_not_pruned() {
+    let fixture = Fixture::new();
+    let main = main_checkout_outside_the_scan_folders(&fixture);
+    let stale = idle_worktree_at(&main, &fixture.root.join("home/code/stale"), "stale");
+    let gone = idle_worktree_at(&main, &fixture.root.join("home/elsewhere/gone"), "gone");
+    fs::remove_dir_all(&stale).expect("remove stale");
+    fs::remove_dir_all(&gone).expect("remove gone");
+
+    let listing = fixture.listing();
+
+    assert_eq!(
+        section(&listing, "Skip"),
+        "  app  stale  not pruned: main checkout outside scan folders\n  ~/code/stale\n",
+        "{listing}"
+    );
+    assert!(!listing.contains("Prune"), "{listing}");
+    assert!(!listing.contains("elsewhere"), "{listing}");
+}
+
+#[test]
+fn skips_a_landed_worktree_outside_every_scan_folder_and_outside_home() {
+    let fixture = Fixture::new();
+    let main = main_checkout_outside_the_scan_folders(&fixture);
+    let outside = idle_worktree_at(&main, &fixture.root.join("elsewhere/other"), "other");
+
+    let listing = fixture.listing();
+
+    let line = line_for(&fixture, section(&listing, "Skip"), &outside);
+    assert!(line.contains("outside your home folder"), "{listing}");
+    assert_eq!(section(&listing, "Review"), "", "{listing}");
+}

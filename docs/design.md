@@ -444,8 +444,9 @@ inferred and needs a source before it's built.
   counts the records that went.
 - The plan lists the reviews by what deleting them would lose: uncommitted
   changes, submodules, commits not in the default branch, a failed fetch, an
-  open pull request, no commits, then a closed pull request. The review
-  questions follow the same order.
+  open pull request, no commits, a closed pull request, then a worktree
+  outside every scan folder, which loses nothing. The review questions follow
+  the same order.
 - The plan and the final summary show the size of each candidate they list
   and each target's total. The plan ends with `Total` and the sum across
   targets. When a target removed or ran something, the summary ends with the

@@ -320,6 +320,7 @@ enum Concern {
     PullRequestOpen,
     NoCommits,
     PullRequestClosed,
+    OutsideScanFolders,
 }
 
 impl Concern {
@@ -332,6 +333,7 @@ impl Concern {
             "pull request open" => Self::PullRequestOpen,
             "no commits" => Self::NoCommits,
             "pull request closed without merging" => Self::PullRequestClosed,
+            "outside every scan folder" => Self::OutsideScanFolders,
             _ => return None,
         })
     }
@@ -345,6 +347,7 @@ impl Concern {
             Self::PullRequestOpen => "PR open",
             Self::NoCommits => "no commits",
             Self::PullRequestClosed => "PR closed",
+            Self::OutsideScanFolders => "outside scan folders",
         }
     }
 
@@ -358,7 +361,7 @@ impl Concern {
             Self::NotLanded => (style::EMPTY_MARK, Style::new()),
             Self::FetchFailed => (style::FAIL_MARK, style::FAIL),
             Self::PullRequestOpen => (style::OPEN_MARK, style::OPEN),
-            Self::NoCommits => (style::EMPTY_MARK, style::MUTED),
+            Self::NoCommits | Self::OutsideScanFolders => (style::EMPTY_MARK, style::MUTED),
             Self::PullRequestClosed => (style::CLOSED_MARK, style::CLOSED),
         };
         Tag {
@@ -433,7 +436,8 @@ impl Plan {
     pub fn sort_reviews(&mut self) {
         self.reviews.sort_by_key(|review| {
             let risk = review.concerns().first().copied();
-            (risk.is_none(), risk)
+            let outside_only = risk == Some(Concern::OutsideScanFolders);
+            (outside_only, risk.is_none(), risk)
         });
     }
 
@@ -1889,6 +1893,68 @@ hint: rename the branch with git branch -m, then run balai again\n"
         assert!(shown.contains("o not landed  alpha"), "{shown}");
         assert!(shown.contains("  no PR check for gitlab.com\n"), "{shown}");
         assert!(shown.contains("  no PR check, local origin\n"), "{shown}");
+    }
+
+    fn outside_and_the_reviews_it_follows() -> Plan {
+        let reviewed = |branch, reasons, pull_request| {
+            let path = format!("/Users/dev/worktrees/app/{branch}");
+            review("app", Some(branch), &path, 1_000, reasons, pull_request)
+        };
+        let mut plan = Plan {
+            reviews: vec![
+                reviewed("outside", &["outside every scan folder"], None),
+                reviewed("gone", &["default branch not found"], None),
+                reviewed(
+                    "closed",
+                    &["pull request closed without merging"],
+                    Some((State::Closed, 74)),
+                ),
+                reviewed("empty", &["no commits"], None),
+            ],
+            ..Plan::default()
+        };
+        plan.sort_reviews();
+        plan
+    }
+
+    #[test]
+    fn outside_every_scan_folder_sorts_after_every_other_review() {
+        let plan = outside_and_the_reviews_it_follows();
+
+        let branches: Vec<String> = plan
+            .reviews
+            .iter()
+            .map(|review| {
+                review
+                    .candidate
+                    .identity
+                    .lossy_branch()
+                    .unwrap()
+                    .into_owned()
+            })
+            .collect();
+
+        assert_eq!(branches, ["empty", "closed", "gone", "outside"], "{plan}");
+    }
+
+    #[test]
+    fn outside_scan_folders_is_muted_like_no_commits() {
+        let plan = outside_and_the_reviews_it_follows();
+
+        let shown = listing(&plan, STYLED);
+
+        let tag_style = |label: &str| {
+            let line = shown
+                .lines()
+                .find(|line| line.contains(label))
+                .unwrap_or_else(|| panic!("no {label:?} in {shown:?}"));
+            line[..line.find(label).unwrap()].to_owned()
+        };
+        assert_eq!(
+            tag_style("outside scan folders"),
+            tag_style("no commits"),
+            "{shown:?}"
+        );
     }
 
     #[test]
