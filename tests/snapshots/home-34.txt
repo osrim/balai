@@ -1,4 +1,4 @@
-balai <version>                           Cleans up after git and your coding agents
+balai <version>                                   Sweeps up after your coding agents
 ────────────────────────────────────────────────────────────────────────────────
 Last clean  never                         Automatic  off
 

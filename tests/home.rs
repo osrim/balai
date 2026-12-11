@@ -303,10 +303,10 @@ fn clean_typed_directly_starts_at_the_cursor_and_clears_nothing() {
     assert!(!ended.output.contains("\x1b[H"), "{:?}", ended.output);
 }
 
-const TOO_SMALL: &str = "Make the window at least 52x12 (now 52x10).  Q Quit";
+const TOO_SMALL: &str = "Make the window at least 52x11 (now 52x10).  Q Quit";
 
 /// Opens the home screen without colour, shrinks the terminal to 52x10, where the screen wraps
-/// to 12 rows, and waits for the line that asks for a bigger window.
+/// to 11 rows, and waits for the line that asks for a bigger window.
 fn shrunk_home(fixture: &Fixture, vars: &[(&str, &str)]) -> pty::Session {
     let pty = Pty::open();
     let mut command = home_on(fixture, &pty);
@@ -346,7 +346,7 @@ fn narrower_than_40_columns_the_short_line_names_the_rows_the_screen_needs_at_40
     session.wait_for_frame(QUIT_HINT);
 
     session.set_columns(36);
-    session.wait_for_frame("Need 40x15 (now 36x24).  Q Quit");
+    session.wait_for_frame("Need 40x14 (now 36x24).  Q Quit");
     session.send("q");
     let ended = session.finish();
 
