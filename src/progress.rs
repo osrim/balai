@@ -210,7 +210,7 @@ struct Drawing {
     state: State,
     writer: Box<dyn Write + Send>,
     decision: Decision,
-    width: usize,
+    width: Box<dyn Fn() -> usize + Send>,
     frame: usize,
     drawn: String,
     stopped: bool,
@@ -225,7 +225,7 @@ impl Drawing {
         let text = self
             .state
             .line(Instant::now(), frame)
-            .render(self.width, self.decision);
+            .render((self.width)(), self.decision);
         if text != self.drawn {
             let _ = write!(self.writer, "\r{text}\x1b[K");
             let _ = self.writer.flush();
@@ -235,11 +235,12 @@ impl Drawing {
 }
 
 impl LiveLine {
-    /// Draws the first frame of `phase` on `writer` at once, then starts the ticker.
+    /// Draws the first frame of `phase` on `writer` at once, then starts the ticker. Each draw
+    /// fits the columns `width` returns then.
     pub fn start(
         writer: Box<dyn Write + Send>,
         decision: Decision,
-        width: usize,
+        width: impl Fn() -> usize + Send + 'static,
         phase: Phase,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -247,7 +248,7 @@ impl LiveLine {
                 state: State::new(phase, Instant::now()),
                 writer,
                 decision,
-                width,
+                width: Box::new(width),
                 frame: 0,
                 drawn: String::new(),
                 stopped: false,
@@ -647,7 +648,7 @@ mod tests {
     #[test]
     fn the_first_frame_is_drawn_at_start() {
         let written = Shared::default();
-        let live = LiveLine::start(Box::new(written.clone()), NO_COLOR, 80, discovery());
+        let live = LiveLine::start(Box::new(written.clone()), NO_COLOR, || 80, discovery());
 
         assert!(
             written
@@ -662,7 +663,7 @@ mod tests {
     #[test]
     fn the_ticker_turns_the_frame_and_shows_new_events() {
         let written = Shared::default();
-        let live = LiveLine::start(Box::new(written.clone()), NO_COLOR, 80, discovery());
+        let live = LiveLine::start(Box::new(written.clone()), NO_COLOR, || 80, discovery());
 
         live.phase(Phase::Counted {
             activity: CHECKING,
@@ -682,7 +683,7 @@ mod tests {
     #[test]
     fn without_a_spinner_the_line_is_drawn_again_only_when_it_changes() {
         let written = Shared::default();
-        let live = LiveLine::start(Box::new(written.clone()), ASCII, 80, discovery());
+        let live = LiveLine::start(Box::new(written.clone()), ASCII, || 80, discovery());
 
         thread::sleep(Duration::from_millis(350));
         drop(live);
@@ -696,7 +697,7 @@ mod tests {
     #[test]
     fn dropping_the_line_clears_it_and_stops_the_ticker() {
         let written = Shared::default();
-        let live = LiveLine::start(Box::new(written.clone()), NO_COLOR, 80, discovery());
+        let live = LiveLine::start(Box::new(written.clone()), NO_COLOR, || 80, discovery());
 
         drop(live);
         let cleared = written.text();
@@ -709,7 +710,7 @@ mod tests {
     #[test]
     fn a_line_written_above_the_live_line_clears_it_first_and_the_line_is_drawn_again() {
         let written = Shared::default();
-        let live = LiveLine::start(Box::new(written.clone()), ASCII, 80, discovery());
+        let live = LiveLine::start(Box::new(written.clone()), ASCII, || 80, discovery());
         let mut above = written.clone();
 
         live.above(|| writeln!(above, "  + removed  app  feature  1.2 kB"))
@@ -726,7 +727,7 @@ mod tests {
     #[test]
     fn the_line_never_hides_the_cursor() {
         let written = Shared::default();
-        let live = LiveLine::start(Box::new(written.clone()), STYLED, 80, discovery());
+        let live = LiveLine::start(Box::new(written.clone()), STYLED, || 80, discovery());
 
         thread::sleep(Duration::from_millis(150));
         drop(live);

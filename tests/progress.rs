@@ -133,6 +133,29 @@ fn at_40_columns_the_live_line_never_takes_more_than_39() {
 }
 
 #[test]
+fn after_a_resize_to_40_columns_the_live_line_takes_at_most_39() {
+    let fixture =
+        landed_worktree_with_slow_fetches("漢字-a-repository-with-a-rather-long-name", "3");
+    let pty = Pty::open();
+    let command = dry_run_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for(", 0 of 1");
+    let resized = session.written();
+    session.set_columns(40);
+    session.wait_for("(2 s)");
+    let drawn_after = drawn_lines(&session.output_since(resized));
+    let ended = session.finish();
+
+    assert!(ended.status.success(), "{:?}", ended.output);
+    let widest = drawn_after
+        .iter()
+        .map(|line| console::measure_text_width(line))
+        .max();
+    assert!(widest.is_some_and(|widest| widest <= 39), "{drawn_after:?}");
+}
+
+#[test]
 fn a_plan_written_to_a_pipe_keeps_the_live_line_on_the_terminal() {
     let fixture = landed_worktree_with_slow_fetches("app", "0");
     let pty = Pty::open();

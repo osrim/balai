@@ -4,7 +4,7 @@ use std::fmt;
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
@@ -62,9 +62,14 @@ pub fn seconds(duration: Duration) -> String {
     format!("{} s", duration.as_secs())
 }
 
-/// On Ctrl-C, SIGTERM or SIGHUP, kills every running call, then lets the signal end balai.
-/// The calls run in their own sessions, so the terminal's signals no longer reach them.
+/// On Ctrl-C, SIGTERM or SIGHUP, restores the terminal, kills every running call, then lets the
+/// signal end balai. The calls run in their own sessions, so the terminal's signals no longer
+/// reach them. Watches once however often it is called.
 pub fn end_calls_on_interrupt() -> io::Result<()> {
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
     for signal in INTERRUPTS {
         record_interrupt(signal)?;
     }
@@ -108,6 +113,7 @@ pub fn halt_if_interrupted() {
 }
 
 fn end_by(signal: c_int) {
+    crate::keys::restore_terminal();
     kill_all();
     let _ = signal_hook::low_level::emulate_default_handler(signal);
 }

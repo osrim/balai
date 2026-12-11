@@ -6,6 +6,7 @@ use anstyle::Style;
 use crate::style::Glyph;
 
 /// The variables that decide how balai styles a stream, read once at start.
+#[derive(Clone)]
 pub struct Env {
     no_color: Option<OsString>,
     clicolor_force: Option<OsString>,
