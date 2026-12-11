@@ -32,6 +32,7 @@ impl Fixture {
         fs::create_dir_all(root.join("tmp")).expect("tmp dir");
         fs::create_dir_all(root.join("tmpdir")).expect("TMPDIR");
         symlink(installed("git"), root.join("bin/git")).expect("git on the test PATH");
+        symlink(installed("plutil"), root.join("bin/plutil")).expect("plutil on the test PATH");
         let fixture = Self { _dir: dir, root };
         fixture.write_script(
             "ssh",
@@ -290,6 +291,7 @@ exec \"{real}\" \"$@\"\n",
             .env("BALAI_TEST_TMP", self.tmp())
             .env("TMPDIR", self.root.join("tmpdir"))
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("T3CODE_HOME")
             .env_remove("COLUMNS")
             .env_remove("NO_COLOR")
             .env_remove("CLICOLOR_FORCE");

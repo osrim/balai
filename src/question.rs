@@ -109,6 +109,8 @@ pub const CHECKLIST_KEYS: &str =
 /// an action.
 pub struct Checklist {
     rows: Vec<Row>,
+    /// Dimmed lines below the rows, which the highlight skips.
+    notes: Vec<String>,
     action: Option<&'static str>,
     highlight: usize,
 }
@@ -173,9 +175,14 @@ impl Checklist {
     pub fn of(rows: Vec<Row>) -> Self {
         Self {
             rows,
+            notes: Vec::new(),
             action: None,
             highlight: 0,
         }
+    }
+
+    pub fn with_notes(self, notes: Vec<String>) -> Self {
+        Self { notes, ..self }
     }
 
     /// Adds a last row that Enter answers with `action` instead of going on.
@@ -227,13 +234,22 @@ impl Field for Checklist {
             .iter()
             .map(|row| format!("[{}] {}", row.mark.shown(), row.text));
         let action = self.action.map(|action| format!("+   {action}"));
-        let rows = boxes.chain(action).enumerate().map(|(at, row)| {
-            if at == self.highlight {
-                format!("{strong}> {row}{strong:#}")
-            } else {
-                format!("  {row}")
-            }
-        });
+        let mut rows: Vec<String> = boxes
+            .chain(action)
+            .enumerate()
+            .map(|(at, row)| {
+                if at == self.highlight {
+                    format!("{strong}> {row}{strong:#}")
+                } else {
+                    format!("  {row}")
+                }
+            })
+            .collect();
+        let notes = self
+            .notes
+            .iter()
+            .map(|note| format!("  {muted}{note}{muted:#}"));
+        rows.splice(self.rows.len()..self.rows.len(), notes);
         let about = self
             .rows
             .get(self.highlight)
