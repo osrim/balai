@@ -177,6 +177,44 @@ fn the_first_question_shows_the_plan_with_the_asked_section_marked() {
 }
 
 #[test]
+fn v_expands_the_asked_section_to_its_verbose_listing_and_folds_it_again() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    let folded = frame(&session);
+
+    session.press("v");
+    assert_snapshot("plan-view-06-details.txt", &frame(&session));
+    session.press("v");
+
+    assert_eq!(frame(&session), folded);
+    ending_with(session, "q");
+}
+
+#[test]
+fn the_next_question_and_backspace_show_each_section_folded() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    let folded = frame(&session);
+
+    session.press("v");
+    session.press("y");
+    session.press(ENTER);
+    session.press("k");
+    session.press(ENTER);
+    let next = frame(&session);
+    session.press(BACKSPACE);
+    session.press(BACKSPACE);
+
+    let body = |frame: &str| frame.lines().take(20).collect::<Vec<_>>().join("\n");
+    assert!(
+        next.contains("➤ Remove 1 Codex temporary checkout  <size>\n\n"),
+        "{next}"
+    );
+    assert_eq!(body(&frame(&session)), body(&folded));
+    ending_with(session, "q");
+}
+
+#[test]
 fn ascii_glyphs_draw_the_same_frame() {
     let plan = Plan::new();
     let session = plan.open(&[ASCII]);
@@ -488,20 +526,26 @@ fn a_long_plan_scrolls_by_page_and_counts_the_lines_out_of_sight() {
             .home_file(&format!(".codex/.tmp/git-{n:02}/HEAD"), FIFTEEN_DAYS);
     }
     let mut session = plan.open(&[]);
-    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+    session.press("y");
+    session.press(ENTER);
+    session.press("k");
+    session.press(ENTER);
+    session.press("v");
+    session.press(HOME);
+    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
 
     session.press(RIGHT);
-    assert_eq!(rules(&session), rules_of("↑ 17 more", "↓ 5 more"));
+    assert_eq!(rules(&session), rules_of("↑ 17 more", "↓ 2 more"));
     session.press(PAGE_DOWN);
-    assert_eq!(rules(&session), rules_of("↑ 22 more", ""));
+    assert_eq!(rules(&session), rules_of("↑ 19 more", ""));
     session.press(LEFT);
-    assert_eq!(rules(&session), rules_of("↑ 5 more", "↓ 17 more"));
+    assert_eq!(rules(&session), rules_of("↑ 2 more", "↓ 17 more"));
     session.press(PAGE_UP);
-    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
     session.press(END);
-    assert_eq!(rules(&session), rules_of("↑ 22 more", ""));
+    assert_eq!(rules(&session), rules_of("↑ 19 more", ""));
     session.press(HOME);
-    assert_eq!(rules(&session), rules_of("", "↓ 22 more"));
+    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
     session.press(END);
     let ended = ending_with(session, "q");
 
@@ -522,6 +566,7 @@ fn the_folded_lines_stay_in_sight_above_a_section_that_fits() {
     session.press(ENTER);
     session.press("k");
     session.press(ENTER);
+    session.press("v");
     let asked = frame(&session);
 
     let body: Vec<&str> = asked.lines().skip(2).take(6).collect();
@@ -553,6 +598,7 @@ fn a_section_too_long_to_fit_starts_the_body_with_the_folded_lines_out_of_sight(
     session.press(ENTER);
     session.press("k");
     session.press(ENTER);
+    session.press("v");
     let asked = frame(&session);
 
     assert_eq!(
@@ -593,7 +639,7 @@ fn colour_marks_the_asked_section_and_the_folded_lines() {
         "\x1b[32m✓ Decided on 1 worktree: deleting 0, keeping 1\x1b[0m",
         "\x1b[1m\x1b[36m➤\x1b[0m \x1b[1mRemove 1 Codex temporary checkout\x1b[0m",
         "\x1b[1m> n  No\x1b[0m",
-        "\x1b[90m↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit\x1b[0m",
+        "\x1b[90m↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit\x1b[0m",
     ] {
         assert!(drawn.contains(coloured), "{coloured:?} in {drawn:?}");
     }

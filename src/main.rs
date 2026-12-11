@@ -242,7 +242,6 @@ fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::Resu
     } else {
         let view = View {
             plan_view: true,
-            detail: view.detail.max(Detail::Items),
             ..view
         };
         match run.ask_in_plan_view(view, questions, screen)? {
@@ -556,8 +555,12 @@ impl Run<'_> {
             target::run_total(self.targets.iter().map(|target| target.planned_size())),
             with_questions,
         );
-        let plans_at = |width| {
-            let view = View { width, ..view };
+        let plans_at = |width, detail| {
+            let view = View {
+                width,
+                detail,
+                ..view
+            };
             let mut plans: Vec<Box<dyn Render + '_>> = self
                 .targets
                 .iter()
