@@ -856,7 +856,7 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
 }
 
 #[test]
-fn a_tools_folder_starts_unchecked_says_the_weekly_check_asks_again_and_saving_writes_the_date() {
+fn a_tools_folder_starts_unchecked_and_saving_writes_the_date() {
     let fixture = first_run();
     let home = fixture.root.join("home");
     init_repo(&home.join("conductor/workspaces/app/feature"));
@@ -880,8 +880,7 @@ fn a_tools_folder_starts_unchecked_says_the_weekly_check_asks_again_and_saving_w
     );
     assert!(
         ended.output.contains(
-            "~/conductor/workspaces: used by Conductor, 1 repo, looks 2 levels deep. \
-             Unchecked, balai asks again next week."
+            "~/conductor/workspaces: used by Conductor, 1 repo, looks 2 levels deep.\r\n"
         ),
         "{:?}",
         ended.output
@@ -976,10 +975,9 @@ fn space_keeps_a_too_shallow_scan_folders_depth_then_removes_it() {
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
     assert!(
-        ended.output.contains(
-            "~/conductor/workspaces: used by Conductor, 1 repo, looks 1 level deep. \
-             Stays at 1 level, balai asks again next week."
-        ),
+        ended
+            .output
+            .contains("~/conductor/workspaces: used by Conductor, 1 repo, looks 1 level deep.\r\n"),
         "{:?}",
         ended.output
     );
@@ -993,7 +991,7 @@ fn space_keeps_a_too_shallow_scan_folders_depth_then_removes_it() {
     assert!(
         ended
             .output
-            .contains("~/conductor/workspaces: used by Conductor, 1 repo. Unchecked, balai stops looking here."),
+            .contains("~/conductor/workspaces: used by Conductor, 1 repo.\r\n"),
         "{:?}",
         ended.output
     );

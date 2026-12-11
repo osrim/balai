@@ -572,39 +572,17 @@ impl Row {
 
     /// The line about the row while it has `mark`.
     fn about(&self, mark: Mark) -> String {
-        let (depth, state) = match (&self.origin, mark) {
-            (Origin::Configured { .. }, Mark::Unchecked) => (
-                None,
-                Some("Unchecked, balai stops looking here.".to_owned()),
-            ),
+        let depth = match (&self.origin, mark) {
+            (Origin::Configured { .. } | Origin::Typed(_), Mark::Unchecked) => None,
             (
                 Origin::Configured {
                     raise: Some(raise), ..
                 },
                 Mark::Checked,
-            ) => (Some(raise.change.depth()), None),
-            (
-                Origin::Configured {
-                    depth,
-                    raise: Some(_),
-                    ..
-                },
-                Mark::Kept,
-            ) => (
-                Some(*depth),
-                Some(format!(
-                    "Stays at {}, balai asks again next week.",
-                    display::count(depth.get() as usize, "level")
-                )),
-            ),
-            (Origin::Configured { depth, .. }, _) => (Some(*depth), None),
-            (Origin::Suggested(suggested), Mark::Checked) => (Some(suggested.change.depth()), None),
-            (Origin::Suggested(suggested), _) => (
-                Some(suggested.change.depth()),
-                Some("Unchecked, balai asks again next week.".to_owned()),
-            ),
-            (Origin::Typed(_), Mark::Checked) => (Some(NonZeroU32::MIN), None),
-            (Origin::Typed(_), _) => (None, Some("Unchecked, not added.".to_owned())),
+            ) => Some(raise.change.depth()),
+            (Origin::Configured { depth, .. }, _) => Some(*depth),
+            (Origin::Suggested(suggested), _) => Some(suggested.change.depth()),
+            (Origin::Typed(_), _) => Some(NonZeroU32::MIN),
         };
         let sources = self
             .suggested()
@@ -629,14 +607,10 @@ impl Row {
         .into_iter()
         .flatten()
         .collect();
-        let about = if parts.is_empty() {
+        if parts.is_empty() {
             format!("{}.", self.shown)
         } else {
             format!("{}: {}.", self.shown, parts.join(", "))
-        };
-        match state {
-            Some(state) => format!("{about} {state}"),
-            None => about,
         }
     }
 }
@@ -1311,14 +1285,12 @@ mod tests {
             ],
             [
                 "~/worktrees: used by Conductor, 2 repos, looks 2 levels deep.",
-                "~/worktrees: used by Conductor, 2 repos, looks 1 level deep. Stays at 1 level, \
-                 balai asks again next week.",
-                "~/worktrees: used by Conductor, 2 repos. Unchecked, balai stops looking here.",
+                "~/worktrees: used by Conductor, 2 repos, looks 1 level deep.",
+                "~/worktrees: used by Conductor, 2 repos.",
                 "~/code: 3 repos, looks 1 level deep.",
-                "~/code: 3 repos. Unchecked, balai stops looking here.",
+                "~/code: 3 repos.",
                 "~/.windsurf/worktrees: used by Windsurf, 14 repos, looks 2 levels deep.",
-                "~/.windsurf/worktrees: used by Windsurf, 14 repos, looks 2 levels deep. \
-                 Unchecked, balai asks again next week.",
+                "~/.windsurf/worktrees: used by Windsurf, 14 repos, looks 2 levels deep.",
             ]
         );
     }

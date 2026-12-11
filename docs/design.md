@@ -812,12 +812,12 @@ its prompt on the normal screen.
 - Scan folders lists the suggested scan folders and the scan folders in the
   config, each with a `[x]` or `[ ]` box and the weekly check's four columns,
   then `+   Add a folder...`. A scan folder in the config starts
-  checked, and a suggested folder unchecked (see [Runs](#runs)). On an
-  unchecked suggested folder, the line about the row ends with `Unchecked, balai
-  asks again next week.` A scan folder too shallow for a tool's folder is
-  one row, and Space cycles its box through `[x]` (new depth), `[~]` (keep its
-  depth) and `[ ]` (remove the scan folder). The line about the row names the
-  state. A tool config setup can't read adds its `tool config unreadable`
+  checked, and a suggested folder unchecked (see [Runs](#runs)). A scan
+  folder too shallow for a tool's folder is one row, and Space cycles its box
+  through `[x]` (new depth), `[~]` (keep its depth) and `[ ]` (remove the scan
+  folder). The line about the row says what the box leaves balai scanning,
+  with no sentence about the box itself. A tool config setup can't read adds
+  its `tool config unreadable`
   lines (see [Known tools](#known-tools)) below the rows, dimmed, before the
   last row. The last row opens a field in the footer,
   `? Folder: ~/`. Enter adds the folder, checked, when it follows the rules for scan folders.
