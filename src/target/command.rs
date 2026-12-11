@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 
 use super::entries;
-use super::{Detail, Target, View};
+use super::{Action, Detail, Heading, Section, Target, Verb, View};
 use crate::config::CommandTarget;
 use crate::detached;
 use crate::display;
@@ -24,6 +24,8 @@ use crate::term::Decision;
 
 const DRY_RUN: &str = "Checking what would be removed";
 const RUNNING: &str = "Running";
+/// What a plan shows in place of the size of what a command would free.
+pub const SIZE_UNKNOWN: &str = "size unknown until it runs";
 
 /// How long a dry run and a command may take.
 #[derive(Debug, Clone, Copy)]
@@ -168,13 +170,33 @@ impl Target for Cleanup<'_> {
         progress.end(end);
     }
 
-    fn listing(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Listing {
-            cleanup: self,
-            width: view.width,
-            dry_run: view.dry_run,
-            lists_items: view.detail != Detail::Short,
-        })
+    fn sections(&self, view: View) -> Vec<Section<'_>> {
+        let mut sections = Vec::new();
+        match &self.plan {
+            Planned::Nothing => {}
+            Planned::Run(shown) => {
+                let lists_output = view.detail != Detail::Short;
+                let run = Action {
+                    verb: Verb::Run,
+                    object: self.title.clone(),
+                    size: Some(SIZE_UNKNOWN.to_owned()),
+                    more: Vec::new(),
+                };
+                sections.push(Section::new(Heading::Action(run), move |f, _| {
+                    for line in display::lines(shown).filter(|_| lists_output) {
+                        writeln!(f, "  {}", display::escaped(line))?;
+                    }
+                    Ok(())
+                }));
+            }
+            Planned::NotInstalled => {
+                sections.push(Section::new(Heading::Plain, |f, decision| {
+                    self.write_not_installed(f, decision)
+                }));
+            }
+        }
+        sections.extend(entries::failed_section(&self.plan_failures, self.home));
+        sections
     }
 
     fn dry_run_work(&self) -> Vec<String> {
@@ -357,58 +379,21 @@ pub fn execute(arguments: &[String], folder: Option<&Path>, deadline: Duration) 
     Ok(written)
 }
 
-/// The plan's sections for one command target: what it would do, the check it skipped, and
-/// the dry run that failed.
-struct Listing<'a> {
-    cleanup: &'a Cleanup<'a>,
-    width: usize,
-    dry_run: bool,
-    /// Shows the dry run's output under the heading.
-    lists_items: bool,
-}
-
-impl Render for Listing<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let cleanup = self.cleanup;
-        match &cleanup.plan {
-            Planned::Nothing => {}
-            Planned::Run(shown) => {
-                writeln!(f)?;
-                plan::write_action(
-                    f,
-                    decision,
-                    (self.width, self.dry_run),
-                    &format!("Run {}", cleanup.title),
-                    "size unknown until it runs",
-                )?;
-                if self.lists_items {
-                    for line in display::lines(shown) {
-                        writeln!(f, "  {}", display::escaped(line))?;
-                    }
-                }
-            }
-            Planned::NotInstalled => {
-                writeln!(f)?;
-                let heading = decision.style(style::HEADING);
-                writeln!(f, "{heading}Couldn't check{heading:#}")?;
-                let program = display::escaped(&cleanup.target.requires);
-                writeln!(f, "  {}", cleanup.not_installed())?;
-                plan::write_hint(
-                    f,
-                    decision,
-                    &format!(
-                        "install {program} or add it to PATH, or set enabled = false in \
-                         [targets.{}]",
-                        cleanup.name
-                    ),
-                )?;
-            }
-        }
-        if !cleanup.plan_failures.is_empty() {
-            writeln!(f)?;
-            entries::failed(&cleanup.plan_failures, &[], cleanup.home).render(f, decision)?;
-        }
-        Ok(())
+impl Cleanup<'_> {
+    fn write_not_installed(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let heading = decision.style(style::HEADING);
+        writeln!(f, "{heading}Couldn't check{heading:#}")?;
+        let program = display::escaped(&self.target.requires);
+        writeln!(f, "  {}", self.not_installed())?;
+        plan::write_hint(
+            f,
+            decision,
+            &format!(
+                "install {program} or add it to PATH, or set enabled = false in \
+                 [targets.{}]",
+                self.name
+            ),
+        )
     }
 }
 

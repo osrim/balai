@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{Detail, Target, View};
+use super::{Detail, Section, Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
@@ -95,8 +95,8 @@ impl Target for Worktrees<'_> {
         );
     }
 
-    fn listing(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Listing {
+    fn sections(&self, view: View) -> Vec<Section<'_>> {
+        let listing = Listing {
             plan: &self.plan,
             home: self.home,
             scan_folders: self.scan_folders,
@@ -106,7 +106,8 @@ impl Target for Worktrees<'_> {
             dry_run: view.dry_run,
             detail: view.detail,
             plan_view: view.plan_view,
-        })
+        };
+        listing.sections()
     }
 
     fn dry_run_work(&self) -> Vec<String> {

@@ -46,22 +46,28 @@ pub trait Applying {
 /// A question as the plan view asks it.
 #[derive(Debug, Clone, Copy)]
 pub enum Question<'a> {
+    /// A target's yes or no question about what it removes or runs.
     Confirm(&'a str),
+    /// What to do with the review under way.
     Choose(&'a str, &'a [Choice]),
+    /// Whether to delete the review under way, after its Delete choice.
+    ConfirmDelete(&'a str),
 }
 
 impl Question<'_> {
     /// What Esc answers: no, or Keep it.
     pub fn safe_answer(&self) -> Answer {
         match self {
-            Question::Confirm(_) => Answer::Confirmed(false),
+            Question::Confirm(_) | Question::ConfirmDelete(_) => Answer::Confirmed(false),
             Question::Choose(..) => Answer::Chosen(Choice::Keep),
         }
     }
 
     pub fn text(&self) -> &str {
         match self {
-            Question::Confirm(text) | Question::Choose(text, _) => text,
+            Question::Confirm(text) | Question::Choose(text, _) | Question::ConfirmDelete(text) => {
+                text
+            }
         }
     }
 }
@@ -179,8 +185,8 @@ struct Back;
 pub struct Quit;
 
 impl Conversation<'_> {
-    fn confirm_answer(&mut self, question: &str, deleting: Option<u64>) -> Result<bool> {
-        match self.next(Question::Confirm(question), deleting)? {
+    fn confirm_answer(&mut self, question: Question, deleting: Option<u64>) -> Result<bool> {
+        match self.next(question, deleting)? {
             Answer::Confirmed(yes) => Ok(yes),
             Answer::Chosen(choice) => panic!("{choice:?} answers {question:?}"),
         }
@@ -258,11 +264,11 @@ impl Prompt for Conversation<'_> {
     }
 
     fn confirm(&mut self, question: &str) -> Result<bool> {
-        self.confirm_answer(question, None)
+        self.confirm_answer(Question::Confirm(question), None)
     }
 
     fn confirm_delete(&mut self, deleting: u64) -> Result<bool> {
-        self.confirm_answer(DELETE_QUESTION, Some(deleting))
+        self.confirm_answer(Question::ConfirmDelete(DELETE_QUESTION), Some(deleting))
     }
 
     fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice> {
@@ -440,7 +446,7 @@ mod tests {
     use crate::progress::Progress;
     use crate::run_record::LeftBehind;
     use crate::size::Size;
-    use crate::target::View;
+    use crate::target::{Section, View};
     use crate::test_support::{Reply as Replied, answer_then_apply_all};
 
     const REMOVE: &str = "Remove 1 Codex temporary checkout (1.2 kB)?";
@@ -471,8 +477,8 @@ mod tests {
 
         fn plan(&mut self, _: &dyn Progress) {}
 
-        fn listing(&self, _: View) -> Box<dyn Render + '_> {
-            Box::new(String::new())
+        fn sections(&self, _: View) -> Vec<Section<'_>> {
+            Vec::new()
         }
 
         fn dry_run_work(&self) -> Vec<String> {
@@ -557,6 +563,47 @@ mod tests {
 
     fn question(text: &str, selected: Option<Answer>) -> Shown {
         (text.to_owned(), selected)
+    }
+
+    /// Answers yes and Delete, and keeps the kind of each question that reached it.
+    #[derive(Default)]
+    struct Deleting(Vec<&'static str>);
+
+    impl Ask for Deleting {
+        fn width(&self) -> usize {
+            80
+        }
+
+        fn restart(&mut self) {}
+
+        fn start_target(&mut self) {}
+
+        fn review(&mut self, _: &str, _: &dyn Reflow) {}
+
+        fn note(&mut self, _: &dyn Reflow) {}
+
+        fn replay(&mut self, _: Question, _: Answer) {}
+
+        fn ask(&mut self, question: Question, _: Option<Answer>, _: bool) -> Result<Reply> {
+            let (kind, answer) = match question {
+                Question::Confirm(_) => ("confirm", Answer::Confirmed(true)),
+                Question::Choose(..) => ("choose", Answer::Chosen(Choice::Delete)),
+                Question::ConfirmDelete(_) => ("confirm delete", Answer::Confirmed(true)),
+            };
+            self.0.push(kind);
+            Ok(Reply::Answered(answer))
+        }
+    }
+
+    #[test]
+    fn a_reviews_delete_confirmation_reaches_the_view_apart_from_a_targets_yes_or_no() {
+        let mut targets: Vec<Box<dyn Target>> = vec![Box::new(Asking::default())];
+        let mut deleting = Deleting::default();
+
+        let asked = ask_every(&mut targets, &mut deleting, &mut System).unwrap();
+
+        assert_eq!(asked, Asked::Answered);
+        assert_eq!(deleting.0, ["confirm", "choose", "confirm delete"]);
     }
 
     #[test]
