@@ -407,15 +407,18 @@ impl<'a> Planner<'a> {
                 not_unattended.push(paths);
             }
         }
-        // shortcut: command and container targets that don't run unattended stay unplanned, so
-        // an unattended run never starts their programs, and the run record lacks their candidates.
+        // shortcut: a command target with a dry run and the container target, when they don't run
+        // unattended, stay unplanned, so the run starts none of their programs, and the record lacks them.
         let deadlines = Deadlines {
             dry_run: detached::deadline(),
             command: COMMAND_DEADLINES * detached::deadline(),
         };
         for command_target in &targets.commands {
+            let cleanup = Box::new(Cleanup::new(command_target, self.home, deadlines));
             if self.runs(command_target.unattended) {
-                planned.push(Box::new(Cleanup::new(command_target, self.home, deadlines)));
+                planned.push(cleanup);
+            } else if self.records(command_target.unattended) && command_target.dry_run.is_none() {
+                not_unattended.push(cleanup);
             }
         }
         let containers = &targets.containers;

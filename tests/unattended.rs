@@ -292,6 +292,43 @@ fn holds_the_worktrees_without_fetching_when_they_dont_run_unattended() {
 }
 
 #[test]
+fn holds_a_command_target_without_a_dry_run_and_starts_no_program() {
+    let fixture = Fixture::new();
+    fixture.write_script("tool", "touch \"$HOME/ran\"\n");
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n\
+         [targets.tool-clean]\ncommand = [\"tool\", \"clean\"]\nrequires = \"tool\"\n\n\
+         [targets.probed-clean]\ncommand = [\"tool\"]\nrequires = \"tool\"\ndry_run = [\"tool\"]\n",
+        fixture.projects()
+    ));
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(!fixture.root.join("home/ran").exists(), "{stdout}");
+    let record = fixture.read_run_record();
+    let held = record["held"].as_array().expect("held candidates");
+    assert_eq!(held.len(), 1, "{record}");
+    assert_eq!(held[0]["target"].as_str(), Some("tool-clean"), "{record}");
+    assert_eq!(
+        held[0]["candidate"].as_str(),
+        Some("tool clean"),
+        "{record}"
+    );
+    assert_eq!(
+        held[0]["reason"].as_str(),
+        Some("not-unattended"),
+        "{record}"
+    );
+}
+
+#[test]
 fn records_a_failed_step_as_an_interactive_run_does() {
     let fixture = Fixture::new();
     let app = fixture.repo("app");
