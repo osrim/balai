@@ -93,8 +93,14 @@ pub trait Ask {
     fn note(&mut self, value: &dyn Render);
     /// Takes an answer given before going back, without asking.
     fn replay(&mut self, question: Question, answer: Answer);
-    /// Asks `question` with `selected` highlighted, or the safe answer when `None`.
-    fn ask(&mut self, question: Question, selected: Option<Answer>) -> Result<Reply>;
+    /// Asks `question` with `selected` highlighted, or the safe answer when `None`; Backspace
+    /// goes back only when `can_go_back`.
+    fn ask(
+        &mut self,
+        question: Question,
+        selected: Option<Answer>,
+        can_go_back: bool,
+    ) -> Result<Reply>;
 }
 
 /// How asking every target's questions ended.
@@ -178,7 +184,9 @@ impl Conversation<'_> {
             self.selected = None;
         }
         loop {
-            let reply = self.ask.ask(question, self.selected.take())?;
+            let reply = self
+                .ask
+                .ask(question, self.selected.take(), !self.given.is_empty())?;
             let answer = match reply {
                 Reply::Answered(answer) => answer,
                 Reply::Back if self.given.is_empty() => continue,

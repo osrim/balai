@@ -684,3 +684,19 @@ fn keys_typed_before_the_view_opens_answer_nothing() {
     assert_eq!(ended.status.code(), Some(0));
     assert!(plan.landed.exists());
 }
+
+#[test]
+fn backspace_at_the_first_question_keeps_the_choice_and_the_section() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.press("y");
+    let asked = frame(&session);
+
+    session.press(BACKSPACE);
+
+    assert_eq!(frame(&session), asked);
+    session.press(ENTER);
+    let review = frame(&session);
+    assert!(review.contains("Review 1 of 1"), "{review}");
+    ending_with(session, "q");
+}

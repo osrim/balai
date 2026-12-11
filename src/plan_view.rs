@@ -401,7 +401,12 @@ impl Ask for PlanView {
         self.settle(question, answer);
     }
 
-    fn ask(&mut self, question: Question, selected: Option<Answer>) -> Result<Reply> {
+    fn ask(
+        &mut self,
+        question: Question,
+        selected: Option<Answer>,
+        can_go_back: bool,
+    ) -> Result<Reply> {
         self.arrive(question);
         let options: Vec<Answer> = match question {
             Question::Confirm(_) => vec![Answer::Confirmed(true), Answer::Confirmed(false)],
@@ -435,7 +440,7 @@ impl Ask for PlanView {
                 Key::Char('q') => break Reply::Quit,
                 Key::CtrlC => break Reply::Stop,
                 _ if too_small.is_some() => {}
-                Key::Backspace => break Reply::Back,
+                Key::Backspace if can_go_back => break Reply::Back,
                 Key::ArrowLeft
                 | Key::ArrowRight
                 | Key::PageUp

@@ -208,7 +208,12 @@ impl Ask for Script {
 
     fn replay(&mut self, _: Question, _: Answer) {}
 
-    fn ask(&mut self, question: Question, selected: Option<Answer>) -> Result<prompt::Reply> {
+    fn ask(
+        &mut self,
+        question: Question,
+        selected: Option<Answer>,
+        _: bool,
+    ) -> Result<prompt::Reply> {
         match self.reply(question, selected) {
             Err(error) if error.is::<Interrupted>() => Ok(prompt::Reply::Stop),
             reply => reply,
