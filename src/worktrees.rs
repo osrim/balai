@@ -406,7 +406,7 @@ impl Repository {
 struct Compared {
     repositories: Vec<(Repository, Option<Comparison>)>,
     commits: Vec<Result<Commits>>,
-    /// The repositories whose pull requests are looked up.
+    /// The repositories with a GitHub origin, whose pull requests may need a lookup.
     lookups: usize,
 }
 
@@ -478,13 +478,17 @@ fn check_landing(
         })
         .collect();
     if compared.lookups > 0 {
-        progress.end(match landed_rule.gh_answer() {
-            Some(Err(unavailable)) => End::Skipped(format!(
+        let looked_up = landed_rule.looked_up();
+        match landed_rule.gh_answer() {
+            Some(Err(unavailable)) => progress.end(End::Skipped(format!(
                 "Pull requests on GitHub · skipped, {}",
                 PullRequestSkip::Gh(unavailable).reason()
-            )),
-            _ => lookups_row(compared.lookups, landed_rule.failed_lookups()),
-        });
+            ))),
+            _ if looked_up > 0 => {
+                progress.end(lookups_row(looked_up, landed_rule.failed_lookups()));
+            }
+            _ => {}
+        }
     }
     checked
 }
@@ -1307,6 +1311,25 @@ mod tests {
         let events = recorder.events();
         assert!(
             events.contains(&r#"Failed("Checked 1 worktree · 1 failed")"#.to_owned()),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn leaves_no_lookups_row_when_every_worktree_landed_without_a_lookup() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        fixture.worktree("landed");
+        let recorder = Recorder::default();
+
+        let plan = fixture.plan_reporting(&recorder);
+
+        assert_eq!(plan.to_remove.len(), 1, "{plan:?}");
+        let events = recorder.events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.contains("pull requests on GitHub for")),
             "{events:?}"
         );
     }
