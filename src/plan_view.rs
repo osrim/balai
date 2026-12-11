@@ -5,7 +5,7 @@ use console::{Key, measure_text_width, strip_ansi_codes, truncate_str};
 use rustix::termios::{self, QueueSelector};
 
 use crate::display;
-use crate::keys::{self, Event, Keys, NARROWEST, WIDEST};
+use crate::keys::{self, ERASE_FROM_THE_TOP, Event, Keys, NARROWEST, Size, WIDEST};
 use crate::prompt::{Answer, Ask, Choice, Question, Reply};
 use crate::question::{self, Field, List, Pressed};
 use crate::screen::{Reflow, Styled};
@@ -19,8 +19,6 @@ const TALLEST_NEEDED: usize = 24;
 /// The shortest a review's worktree is cut to before the header takes a second row.
 const SHORTEST_WORKTREE: usize = 12;
 
-const TO_THE_TOP: &str = "\x1b[H";
-const ERASE_BELOW: &str = "\x1b[J";
 const GAP: &str = "  ";
 
 const KEPT_MARK: Glyph = Glyph {
@@ -34,10 +32,6 @@ const HIDDEN_ABOVE: Glyph = Glyph {
 const HIDDEN_BELOW: Glyph = Glyph {
     unicode: "↓",
     ascii: "v",
-};
-const MOVE_KEYS: Glyph = Glyph {
-    unicode: "↑↓",
-    ascii: "up/down",
 };
 const SCROLL_KEYS: Glyph = Glyph {
     unicode: "←→",
@@ -56,6 +50,12 @@ const BACK_KEY: Glyph = Glyph {
 /// card, above the question. Dropping it leaves the alternate screen and restores the terminal.
 pub struct PlanView {
     keys: Keys,
+    layout: Layout,
+}
+
+/// What the plan view shows at a terminal size: the header, the plan or a review's card in a
+/// body that scrolls, and the question. It reads no key and draws nothing.
+struct Layout {
     decision: Decision,
     /// The left of the header outside a review, such as `Clean  2.6 GB in 8 targets`.
     title: String,
@@ -65,10 +65,8 @@ pub struct PlanView {
     expanded: bool,
     /// The first body line in sight.
     top: usize,
-    /// The columns the last frame laid out at.
-    width: usize,
     /// The terminal's size at the last frame, which a resize changes.
-    size: (u16, u16),
+    size: Size,
 }
 
 /// Lines laid out at each width the view can take, from `NARROWEST` to `WIDEST` columns.
@@ -381,21 +379,40 @@ impl PlanView {
         keys::enter_alternate_screen()?;
         Ok(Self {
             keys,
-            decision,
-            title,
-            questions,
-            outline: Outline::new(decision, view, sections_at),
-            expanded: false,
-            top: 0,
-            width: keys::layout_width(),
-            size: keys::size(),
+            layout: Layout {
+                decision,
+                title,
+                questions,
+                outline: Outline::new(decision, view, sections_at),
+                expanded: false,
+                top: 0,
+                size: Size::read(),
+            },
         })
+    }
+
+    fn draw(&mut self, drawn: &str) -> io::Result<()> {
+        let mut err = io::stderr();
+        write!(err, "{ERASE_FROM_THE_TOP}{drawn}")?;
+        err.flush()
+    }
+}
+
+impl Layout {
+    fn width(&self) -> usize {
+        self.size.layout_width()
+    }
+
+    /// Lays out at `size` and brings the asked section back into sight.
+    fn fit(&mut self, size: Size, question: &str, choices: &List<Answer>) {
+        self.size = size;
+        self.focus(&self.footer(question, choices));
     }
 
     /// Brings the current section into sight, with the folded lines above it when they fit, or
     /// the question when it scrolls with the body.
     fn focus(&mut self, footer: &Footer) {
-        let body = self.outline.body(self.width, self.expanded);
+        let body = self.outline.body(self.width(), self.expanded);
         let height = self.body_height(footer);
         self.top = if !footer.scrolled.is_empty() {
             body.lines.len() + 1
@@ -408,13 +425,13 @@ impl PlanView {
 
     /// The rows between the header's rule and the rule above the footer.
     fn body_height(&self, footer: &Footer) -> usize {
-        usize::from(keys::size().1).saturating_sub(self.header().len() + 2 + footer.fixed.len())
+        usize::from(self.size.rows).saturating_sub(self.header().len() + 2 + footer.fixed.len())
     }
 
     /// The rows the view needs to show the whole question with its choices: the header, the
     /// rules, the question, the choices and the hint, and one body row, up to `TALLEST_NEEDED`.
     fn rows_needed(&self, question: &str, choices: &List<Answer>) -> usize {
-        let footer = question_rows(question, self.width, self.decision).len()
+        let footer = question_rows(question, self.width(), self.decision).len()
             + choices.rows(self.decision).len()
             + self.hint().len();
         (self.header().len() + 2 + footer + 1).min(TALLEST_NEEDED)
@@ -426,13 +443,13 @@ impl PlanView {
             .pass
             .notes
             .iter()
-            .flat_map(|note| note.at(self.width).iter().cloned())
+            .flat_map(|note| note.at(self.width()).iter().cloned())
             .collect();
-        asked.extend(question_rows(question, self.width, self.decision));
+        asked.extend(question_rows(question, self.width(), self.decision));
         let mut fixed = choices.rows(self.decision);
         fixed.extend(self.hint());
         let around = self.header().len() + 2;
-        let fits_with_a_body_row = around + asked.len() + fixed.len() < usize::from(keys::size().1);
+        let fits_with_a_body_row = around + asked.len() + fixed.len() < usize::from(self.size.rows);
         if fits_with_a_body_row {
             asked.extend(fixed);
             return Footer {
@@ -458,14 +475,14 @@ impl PlanView {
             None => self.title.split_once(GAP).unwrap_or((&self.title, "")),
         };
         let beside = self
-            .width
+            .width()
             .saturating_sub(measure_text_width(name) + 2 * GAP.len() + measure_text_width(&right));
         let cut_to_fit = review.is_some() && beside >= SHORTEST_WORKTREE;
         let one_row = measure_text_width(rest) <= beside || cut_to_fit;
         let room = if one_row {
             beside
         } else {
-            self.width
+            self.width()
                 .saturating_sub(measure_text_width(name) + GAP.len())
         };
         let rest = truncate_str(rest, room, self.decision.glyph(ELLIPSIS));
@@ -474,7 +491,7 @@ impl PlanView {
             return vec![left, right];
         }
         let padding = self
-            .width
+            .width()
             .saturating_sub(measure_text_width(&left) + right.len());
         vec![format!("{left}{:padding$}{right}", "")]
     }
@@ -486,7 +503,7 @@ impl PlanView {
         } else {
             String::new()
         };
-        let length = self.width.saturating_sub(measure_text_width(&count));
+        let length = self.width().saturating_sub(measure_text_width(&count));
         let rule = self.decision.glyph(style::RULE).repeat(length);
         format!("{hint}{rule}{count}{hint:#}")
     }
@@ -497,19 +514,22 @@ impl PlanView {
         let hint = decision.style(style::HINT);
         let in_review = self.outline.pass.review.is_some();
         let details = (!in_review).then(|| "V Details".to_owned());
-        let keys = [decision.glyph(MOVE_KEYS).to_owned(), "Enter".to_owned()]
-            .into_iter()
-            .chain(details)
-            .chain([
-                format!("{} Scroll", decision.glyph(SCROLL_KEYS)),
-                format!("{} Back", decision.glyph(BACK_KEY)),
-                "Q Quit".to_owned(),
-            ]);
+        let keys = [
+            decision.glyph(style::MOVE_KEYS).to_owned(),
+            "Enter".to_owned(),
+        ]
+        .into_iter()
+        .chain(details)
+        .chain([
+            format!("{} Scroll", decision.glyph(SCROLL_KEYS)),
+            format!("{} Back", decision.glyph(BACK_KEY)),
+            "Q Quit".to_owned(),
+        ]);
         let mut rows: Vec<String> = Vec::new();
         for key in keys {
             match rows.last_mut() {
                 Some(row)
-                    if measure_text_width(row) + 5 + measure_text_width(&key) <= self.width =>
+                    if measure_text_width(row) + 5 + measure_text_width(&key) <= self.width() =>
                 {
                     row.push_str("  |  ");
                     row.push_str(&key);
@@ -526,7 +546,7 @@ impl PlanView {
     fn frame(&mut self, question: &str, choices: &List<Answer>) -> String {
         let footer = self.footer(question, choices);
         let height = self.body_height(&footer);
-        let mut body = self.outline.body(self.width, self.expanded).lines;
+        let mut body = self.outline.body(self.width(), self.expanded).lines;
         if !footer.scrolled.is_empty() {
             body.push(String::new());
             body.extend(footer.scrolled);
@@ -552,37 +572,31 @@ impl PlanView {
             _ => usize::MAX,
         };
     }
-
-    fn draw(&mut self, drawn: &str) -> io::Result<()> {
-        let mut err = io::stderr();
-        write!(err, "{TO_THE_TOP}{ERASE_BELOW}{drawn}")?;
-        err.flush()
-    }
 }
 
 impl Ask for PlanView {
     fn width(&self) -> usize {
-        keys::layout_width()
+        Size::read().layout_width()
     }
 
     fn restart(&mut self) {
-        self.outline.restart();
+        self.layout.outline.restart();
     }
 
     fn start_target(&mut self) {
-        self.outline.start_target();
+        self.layout.outline.start_target();
     }
 
     fn review(&mut self, heading: &str, card: &dyn Reflow) {
-        self.outline.review(heading, card);
+        self.layout.outline.review(heading, card);
     }
 
     fn note(&mut self, value: &dyn Reflow) {
-        self.outline.note(value);
+        self.layout.outline.note(value);
     }
 
     fn replay(&mut self, question: Question, answer: Answer) {
-        self.outline.replay(question, answer);
+        self.layout.outline.replay(question, answer);
     }
 
     fn ask(
@@ -591,8 +605,8 @@ impl Ask for PlanView {
         selected: Option<Answer>,
         can_go_back: bool,
     ) -> Result<Reply> {
-        self.outline.arrive(question);
-        self.expanded = false;
+        self.layout.outline.arrive(question);
+        self.layout.expanded = false;
         let options: Vec<Answer> = match question {
             Question::Confirm(_) | Question::ConfirmDelete(_) => {
                 vec![Answer::Confirmed(true), Answer::Confirmed(false)]
@@ -606,19 +620,17 @@ impl Ask for PlanView {
             choices = choices.highlighting(index);
         }
         let text = question.text().to_owned();
-        self.width = keys::layout_width();
-        self.size = keys::size();
-        self.focus(&self.footer(&text, &choices));
+        self.layout.fit(Size::read(), &text, &choices);
         let reply = loop {
-            if keys::size() != self.size {
-                self.size = keys::size();
-                self.width = keys::layout_width();
-                self.focus(&self.footer(&text, &choices));
+            let size = Size::read();
+            if size != self.layout.size {
+                self.layout.fit(size, &text, &choices);
             }
-            let too_small = keys::too_small(self.rows_needed(&text, &choices));
+            let rows_needed = self.layout.rows_needed(&text, &choices);
+            let too_small = self.layout.size.too_small(rows_needed);
             let drawn = match &too_small {
                 Some(line) => line.clone(),
-                None => self.frame(&text, &choices),
+                None => self.layout.frame(&text, &choices),
             };
             self.draw(&drawn)?;
             let Event::Key(key) = self.keys.next()? else {
@@ -629,16 +641,18 @@ impl Ask for PlanView {
                 Key::CtrlC => break Reply::Stop,
                 _ if too_small.is_some() => {}
                 Key::Backspace if can_go_back => break Reply::Back,
-                Key::Char('v') if self.outline.pass.review.is_none() => {
-                    self.expanded = !self.expanded;
-                    self.focus(&self.footer(&text, &choices));
+                Key::Char('v') if self.layout.outline.pass.review.is_none() => {
+                    self.layout.expanded = !self.layout.expanded;
+                    self.layout.focus(&self.layout.footer(&text, &choices));
                 }
                 Key::ArrowLeft
                 | Key::ArrowRight
                 | Key::PageUp
                 | Key::PageDown
                 | Key::Home
-                | Key::End => self.scroll(&key, &self.footer(&text, &choices)),
+                | Key::End => self
+                    .layout
+                    .scroll(&key, &self.layout.footer(&text, &choices)),
                 key => {
                     if let Pressed::Answered(answer) = choices.press(&key) {
                         break Reply::Answered(answer);
@@ -647,7 +661,7 @@ impl Ask for PlanView {
             }
         };
         if let Reply::Answered(answer) = reply {
-            self.outline.settle(question, answer);
+            self.layout.outline.settle(question, answer);
         }
         Ok(reply)
     }
@@ -1114,5 +1128,217 @@ mod tests {
                 "trees in 2 repositories",
             ]
         );
+    }
+
+    const YES_OR_NO: [Answer; 2] = [Answer::Confirmed(true), Answer::Confirmed(false)];
+    const REVIEW_CHOICES: [Answer; 3] = [
+        Answer::Chosen(Choice::Keep),
+        Answer::Chosen(Choice::KeepWithNext(3)),
+        Answer::Chosen(Choice::Delete),
+    ];
+
+    fn layout(outline: Outline, columns: u16, rows: u16) -> Layout {
+        Layout {
+            decision: Decision::PLAIN,
+            title: "Clean  2.6 GB to free in 2 cleanups".to_owned(),
+            questions: 7,
+            outline,
+            expanded: false,
+            top: 0,
+            size: keys::Size { columns, rows },
+        }
+    }
+
+    /// The plan with the merged question asked.
+    fn asking_to_remove() -> Outline {
+        let mut outline = outline();
+        outline.start_target();
+        outline.arrive(REMOVE);
+        outline
+    }
+
+    /// A review's card in place of the plan, with the review's question asked.
+    fn reviewing() -> Outline {
+        let mut outline = outline();
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(true));
+        let card: String = (1..=12).map(|row| format!("card row {row}\n")).collect();
+        outline.review("app  feat/a-branch-with-a-long-name-to-cut", &card);
+        outline.arrive(REVIEW);
+        outline
+    }
+
+    fn frame(layout: &mut Layout, question: Question, choices: &[Answer]) -> Vec<String> {
+        let choices = List::starting_on(choices, 0, "");
+        let frame = layout.frame(question.text(), &choices);
+        frame.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_frame_has_as_many_rows_as_the_terminal_and_none_wider_than_the_layout() {
+        let fits_at_every_size = |outline: Outline, question: Question, answers: &[Answer]| {
+            let choices = List::starting_on(answers, 0, "");
+            let mut layout = layout(outline, 40, 30);
+            for columns in 40..=100 {
+                layout.size.columns = columns;
+                let rows_needed = layout.rows_needed(question.text(), &choices);
+                for rows in rows_needed..=30 {
+                    let rows = u16::try_from(rows).unwrap();
+                    layout.fit(keys::Size { columns, rows }, question.text(), &choices);
+
+                    let frame = frame(&mut layout, question, answers);
+
+                    assert_eq!(frame.len(), usize::from(rows), "at {columns}x{rows}");
+                    let widest = frame.iter().map(|row| measure_text_width(row)).max();
+                    assert!(
+                        widest <= Some(usize::from(columns).min(80)),
+                        "at {columns}x{rows}: {frame:#?}"
+                    );
+                }
+            }
+        };
+
+        fits_at_every_size(asking_to_remove(), REMOVE, &YES_OR_NO);
+        fits_at_every_size(reviewing(), REVIEW, &REVIEW_CHOICES);
+    }
+
+    #[test]
+    fn the_rules_count_the_body_lines_out_of_sight_above_and_below() {
+        let outline = asking_to_remove();
+        assert_eq!(plan(&outline).len(), 9);
+        let mut layout = layout(outline, 80, 12);
+        layout.fit(
+            layout.size,
+            REMOVE.text(),
+            &List::starting_on(&YES_OR_NO, 0, ""),
+        );
+
+        let frame = frame(&mut layout, REMOVE, &YES_OR_NO);
+
+        assert_eq!(
+            frame[1..8],
+            [
+                "----------------------------------------------------------------------- ^ 2 more",
+                "",
+                "> Remove 4 merged worktrees  44.9 MB · and their 4 branches",
+                "? 5 worktrees need your decision  2.0 kB",
+                "",
+                "Couldn't check",
+                "----------------------------------------------------------------------- v 2 more",
+            ]
+        );
+    }
+
+    #[test]
+    fn scrolling_moves_by_a_page_and_stops_at_either_end() {
+        let mut layout = layout(reviewing(), 80, 12);
+        let choices = List::starting_on(&REVIEW_CHOICES, 0, "");
+        let mut top_after = |key: Key| {
+            let footer = layout.footer(REVIEW.text(), &choices);
+            layout.scroll(&key, &footer);
+            let frame = frame(&mut layout, REVIEW, &REVIEW_CHOICES);
+            frame[2..6].join(", ")
+        };
+
+        let first_page = ", card row 1, card row 2, card row 3";
+        let last_page = "card row 9, card row 10, card row 11, card row 12";
+        assert_eq!(
+            top_after(Key::ArrowRight),
+            "card row 4, card row 5, card row 6, card row 7"
+        );
+        assert_eq!(
+            top_after(Key::PageDown),
+            "card row 8, card row 9, card row 10, card row 11"
+        );
+        assert_eq!(top_after(Key::ArrowRight), last_page);
+        assert_eq!(top_after(Key::ArrowRight), last_page);
+        assert_eq!(
+            top_after(Key::ArrowLeft),
+            "card row 5, card row 6, card row 7, card row 8"
+        );
+        assert_eq!(
+            top_after(Key::PageUp),
+            "card row 1, card row 2, card row 3, card row 4"
+        );
+        assert_eq!(top_after(Key::ArrowLeft), first_page);
+        assert_eq!(top_after(Key::ArrowLeft), first_page);
+        assert_eq!(top_after(Key::End), last_page);
+        assert_eq!(top_after(Key::Home), first_page);
+    }
+
+    #[test]
+    fn a_terminal_too_short_for_the_whole_question_scrolls_it_under_the_plan_and_keeps_the_choices()
+    {
+        let mut outline = reviewing();
+        outline.note(&"The worktree has changes you haven't committed".to_owned());
+        let mut layout = layout(outline, 80, 9);
+        let choices = List::starting_on(&REVIEW_CHOICES, 0, "");
+        assert_eq!(
+            layout
+                .size
+                .too_small(layout.rows_needed(REVIEW.text(), &choices)),
+            None
+        );
+        layout.fit(layout.size, REVIEW.text(), &choices);
+
+        let frame = frame(&mut layout, REVIEW, &REVIEW_CHOICES);
+
+        assert_eq!(
+            frame,
+            [
+                "app  feat/a-branch-with-a-long-name-to-cut                       question 2 of 7",
+                "---------------------------------------------------------------------- ^ 14 more",
+                "The worktree has changes you haven't committed",
+                "? What should happen to this worktree?",
+                "--------------------------------------------------------------------------------",
+                "> k  Keep it",
+                "  a  Keep it and the other 3",
+                "  d  Delete the worktree...",
+                "up/down  |  Enter  |  left/right Scroll  |  Bksp Back  |  Q Quit",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_view_needs_its_header_rules_question_choices_hint_and_one_body_row_up_to_24() {
+        let yes_or_no = List::starting_on(&YES_OR_NO, 0, "");
+        let review = List::starting_on(&REVIEW_CHOICES, 0, "");
+        let long = "word ".repeat(200);
+
+        let wide = layout(asking_to_remove(), 80, 24);
+        let narrow = layout(asking_to_remove(), 40, 24);
+        let reviewing = layout(reviewing(), 80, 24);
+
+        assert_eq!(
+            wide.rows_needed(REMOVE.text(), &yes_or_no),
+            1 + 2 + 1 + 2 + 1 + 1
+        );
+        assert_eq!(
+            narrow.rows_needed(REMOVE.text(), &yes_or_no),
+            2 + 2 + 1 + 2 + 3 + 1
+        );
+        assert_eq!(
+            reviewing.rows_needed(REVIEW.text(), &review),
+            1 + 2 + 1 + 3 + 1 + 1
+        );
+        assert_eq!(narrow.rows_needed(&long, &yes_or_no), 24);
+    }
+
+    #[test]
+    fn a_new_size_brings_the_asked_section_back_into_sight() {
+        let asked = "> Remove 4 merged worktrees  44.9 MB · and their 4 branches".to_owned();
+        let choices = List::starting_on(&YES_OR_NO, 0, "");
+        let mut layout = layout(asking_to_remove(), 80, 9);
+        let footer = layout.footer(REMOVE.text(), &choices);
+        layout.scroll(&Key::Home, &footer);
+        assert!(!frame(&mut layout, REMOVE, &YES_OR_NO).contains(&asked));
+
+        let taller = keys::Size {
+            columns: 80,
+            rows: 10,
+        };
+        layout.fit(taller, REMOVE.text(), &choices);
+
+        assert!(frame(&mut layout, REMOVE, &YES_OR_NO).contains(&asked));
     }
 }
