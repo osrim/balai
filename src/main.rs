@@ -1,6 +1,7 @@
 mod cli;
 mod config;
 mod detached;
+mod discovery;
 mod display;
 mod error;
 mod fetch;

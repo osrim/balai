@@ -2,24 +2,30 @@ use std::env;
 use std::fs;
 use std::io::{self, IsTerminal};
 use std::iter;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use console::measure_text_width;
-use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, value};
 
 use crate::config::{self, Config};
+use crate::discovery::{self, Change, Suggested};
 use crate::display;
-use crate::home_scan;
 use crate::prompt::{Interrupted, Left, Prompt};
-use crate::question::{Checklist, Leaving, Lettered, List, Typed, YesNo};
+use crate::question::{
+    self, Checklist, Leaving, Lettered, List, Mark, THREE_STATES, TWO_STATES, Typed, YesNo,
+};
+use crate::run_log;
 use crate::schedule::{self, Days, Schedule, Time};
 use crate::screen::Screen;
+use crate::style;
+use crate::term::Decision;
+use crate::worktrees;
 use crate::{STOPPED_BY_CTRL_C, SUCCEEDED, Terminal, term};
 
-/// How long the scan of the home folder looks for repositories.
-const SCAN_TIME: Duration = Duration::from_secs(10);
+const WEEKLY_CHECK: &str = "Library/Application Support/balai/weekly-check.toml";
 const FOLDERS_QUESTION: &str = "Which folders should balai look in for repositories?";
 const TARGETS_QUESTION: &str = "Which targets should run unattended?";
 const FETCH_QUESTION: &str = "Fetch before each unattended run?";
@@ -87,6 +93,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
     }
     fs::write(&path, document.to_string()).with_context(|| format!("can't write {shown}"))?;
+    write_weekly_check(&home)?;
     terminal.screen.show(&format!("\nSaved {shown}\n"))?;
     match (answers.schedule, current_schedule) {
         (Some(schedule), _) => schedule::turn_on(&home, schedule)?,
@@ -102,6 +109,20 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     Ok(SUCCEEDED)
 }
 
+/// Writes today's date as the last weekly check's, so the next run doesn't ask again about the
+/// folders setup listed.
+// shortcut: the date is UTC, so near midnight it can be a day off the local date.
+fn write_weekly_check(home: &Path) -> Result<()> {
+    let path = home.join(WEEKLY_CHECK);
+    let shown = display::folder(&path, home);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
+    }
+    let date = run_log::utc_date(SystemTime::now());
+    fs::write(&path, format!("last_check = {date}\n"))
+        .with_context(|| format!("can't write {shown}"))
+}
+
 /// The config's text, empty when there is no config yet.
 fn read_text(path: &Path) -> Result<String> {
     match fs::read_to_string(path) {
@@ -111,12 +132,18 @@ fn read_text(path: &Path) -> Result<String> {
 }
 
 struct Answers {
-    /// The `scan_folders` entries, as the config writes them.
-    scan_folders: Vec<Value>,
+    scan_folders: ScanFolderAnswers,
     /// `None` while the schedule is off.
     schedule: Option<Schedule>,
     /// Asked only while the schedule is on; `None` leaves the keys as they are.
     unattended: Option<Unattended>,
+}
+
+/// The `scan_folders` entries, as the config writes them.
+struct ScanFolderAnswers {
+    /// One per entry in the config, in its order: `None` removes it.
+    configured: Vec<Option<Value>>,
+    added: Vec<Value>,
 }
 
 struct Unattended {
@@ -160,12 +187,25 @@ impl std::fmt::Display for ScheduleChoice {
     }
 }
 
-/// A scan folder setup offers: one in the config, or one it found.
+/// A scan folder setup offers.
 struct Row {
     path: PathBuf,
-    written: Value,
+    /// As the list shows it.
+    shown: String,
+    origin: Origin,
     repositories: Option<usize>,
-    checked: bool,
+    mark: Mark,
+}
+
+enum Origin {
+    /// An entry of the config, as written, with a tool's deeper depth when it is too shallow.
+    Configured {
+        written: Value,
+        depth: NonZeroU32,
+        raise: Option<Suggested>,
+    },
+    Suggested(Suggested),
+    Typed(String),
 }
 
 fn ask(
@@ -249,7 +289,8 @@ fn ask_scan_folders(
     terminal: &mut Terminal,
     mut rows: Vec<Row>,
     home: &Path,
-) -> Result<Vec<Value>> {
+) -> Result<ScanFolderAnswers> {
+    let decision = terminal.screen.decisions().1;
     loop {
         if rows.is_empty() {
             match ask_folder(terminal, home)? {
@@ -258,10 +299,10 @@ fn ask_scan_folders(
                 Folder::Closed => return Err(Left.into()),
             }
         }
-        let checklist = Checklist::new(folder_lines(&rows, home)).with_action(ANOTHER_FOLDER);
+        let checklist = Checklist::of(folder_rows(&rows, decision)).with_action(ANOTHER_FOLDER);
         let checked = terminal.ask(FOLDERS_QUESTION, Leaving(checklist))?;
-        for (row, checked) in rows.iter_mut().zip(checked.boxes) {
-            row.checked = checked;
+        for (row, mark) in rows.iter_mut().zip(checked.marks) {
+            row.mark = mark;
         }
         if checked.action.is_none() {
             break;
@@ -271,15 +312,54 @@ fn ask_scan_folders(
                 .iter_mut()
                 .find(|row| same_folder(&row.path, &typed.path))
             {
-                Some(row) => row.checked = true,
+                Some(row) => row.mark = Mark::Checked,
                 None => rows.push(*typed),
             }
         }
     }
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| row.checked.then_some(row.written))
-        .collect())
+    let mut answers = ScanFolderAnswers {
+        configured: Vec::new(),
+        added: Vec::new(),
+    };
+    for row in rows {
+        match (row.origin, row.mark) {
+            (Origin::Configured { .. }, Mark::Unchecked) => answers.configured.push(None),
+            (
+                Origin::Configured {
+                    written,
+                    raise: Some(raise),
+                    ..
+                },
+                Mark::Checked,
+            ) => answers
+                .configured
+                .push(Some(with_depth(written, raise.change.depth()))),
+            (Origin::Configured { written, .. }, _) => answers.configured.push(Some(written)),
+            (Origin::Suggested(suggested), Mark::Checked) => answers.added.push(with_depth(
+                suggested.written.as_str().into(),
+                suggested.change.depth(),
+            )),
+            (Origin::Typed(typed), Mark::Checked) => answers.added.push(typed.into()),
+            (Origin::Suggested(_) | Origin::Typed(_), _) => {}
+        }
+    }
+    Ok(answers)
+}
+
+/// The scan folder `written` with `depth`, as a plain path for depth 1 and a table otherwise.
+fn with_depth(written: Value, depth: NonZeroU32) -> Value {
+    let mut table = match written {
+        Value::InlineTable(table) => table,
+        path if depth == NonZeroU32::MIN => return path,
+        path => {
+            let mut table = InlineTable::new();
+            table.insert("path", path);
+            table
+        }
+    };
+    table.insert("depth", i64::from(depth.get()).into());
+    table.fmt();
+    Value::InlineTable(table)
 }
 
 fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(String, bool)>> {
@@ -291,8 +371,8 @@ fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(Strin
     let checked = terminal.ask(TARGETS_QUESTION, Leaving(Checklist::new(lines)))?;
     Ok(targets
         .iter()
-        .zip(checked.boxes)
-        .map(|((name, _), checked)| ((*name).to_owned(), checked))
+        .zip(checked.marks)
+        .map(|((name, _), mark)| ((*name).to_owned(), mark == Mark::Checked))
         .collect())
 }
 
@@ -334,10 +414,11 @@ fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Folder> {
         }
         if let Some(path) = config::scan_folder(Path::new(typed), home) {
             return Ok(Folder::Typed(Box::new(Row {
+                shown: display::folder(&path, home),
                 path,
-                written: typed.into(),
+                origin: Origin::Typed(typed.to_owned()),
                 repositories: None,
-                checked: true,
+                mark: Mark::Checked,
             })));
         }
         terminal.screen.show(&format!(
@@ -364,75 +445,206 @@ fn is_launchds(socket: &Path) -> bool {
         && parts.next().is_none()
 }
 
-/// The scan folders in the config, checked, then the folders the scan of the home folder found
-/// that `never_suggest` doesn't leave out.
+/// The scan folders in the config, checked, then the folders discovery suggests, unchecked.
 fn scan_folder_rows(
     terminal: &mut Terminal,
     config: &Config,
     document: &DocumentMut,
     home: &Path,
 ) -> Result<Vec<Row>> {
-    let written = written_scan_folders(document);
-    let mut rows: Vec<Row> = config
-        .scan_folders
-        .iter()
-        .zip(written)
-        .map(|(scan_folder, written)| Row {
-            path: scan_folder.path.clone(),
-            written,
-            repositories: None,
-            checked: true,
-        })
-        .collect();
-    let deadline = Instant::now() + SCAN_TIME;
-    let scan = home_scan::scan(home, deadline);
-    if scan.stopped_early {
+    let sources = discovery::read(home);
+    if sources.home_scan_stopped_early {
         terminal.screen.show(&format!(
             "The scan of the home folder stopped after {} s, so it may have missed some \
              folders.\n",
-            SCAN_TIME.as_secs()
+            discovery::HOME_SCAN_TIME.as_secs()
         ))?;
     }
-    let left_out = home_scan::LeftOut::new(&config.never_suggest, deadline);
-    for found in scan.found {
-        let same = |row: &&mut Row| same_folder(&row.path, &found.folder);
-        match rows.iter_mut().find(same) {
-            Some(row) => row.repositories = Some(found.repositories),
-            None if left_out.contains(&found.folder) => {}
-            None => rows.push(Row {
-                written: tilde(&found.folder, home).into(),
-                path: found.folder,
-                repositories: Some(found.repositories),
-                checked: false,
-            }),
-        }
-    }
+    let mut suggestions = sources.suggested(&config.scan_folders, &config.never_suggest);
+    let mut rows: Vec<Row> = config
+        .scan_folders
+        .iter()
+        .zip(written_scan_folders(document))
+        .map(|(scan_folder, written)| {
+            let raise = suggestions
+                .iter()
+                .position(|suggested| {
+                    matches!(suggested.change, Change::Raise { .. })
+                        && same_folder(&suggested.path, &scan_folder.path)
+                })
+                .map(|at| suggestions.remove(at));
+            let repositories = match &raise {
+                Some(raise) => raise.missed.len(),
+                None => worktrees::repository_folders(scan_folder).map_or(0, |found| found.len()),
+            };
+            Row {
+                path: scan_folder.path.clone(),
+                shown: display::folder(&scan_folder.path, home),
+                origin: Origin::Configured {
+                    written,
+                    depth: scan_folder.depth,
+                    raise,
+                },
+                repositories: Some(repositories),
+                mark: Mark::Checked,
+            }
+        })
+        .collect();
+    rows.extend(suggestions.into_iter().map(|suggested| Row {
+        path: suggested.path.clone(),
+        shown: display::escaped(&suggested.written),
+        repositories: Some(suggested.missed.len()),
+        origin: Origin::Suggested(suggested),
+        mark: Mark::Unchecked,
+    }));
     Ok(rows)
 }
 
-fn folder_lines(rows: &[Row], home: &Path) -> Vec<(String, bool)> {
-    let folders: Vec<String> = rows
+/// The checklist rows, in columns: the folder, the change, the sources and the repositories.
+fn folder_rows(rows: &[Row], decision: Decision) -> Vec<question::Row> {
+    let columns: Vec<[String; 4]> = rows
         .iter()
-        .map(|row| display::folder(&row.path, home))
+        .map(|row| {
+            [
+                row.shown.clone(),
+                row.change(decision),
+                row.sources(),
+                row.repositories
+                    .map(|repositories| display::count(repositories, "repo"))
+                    .unwrap_or_default(),
+            ]
+        })
         .collect();
-    let column = folders
-        .iter()
-        .map(|folder| measure_text_width(folder))
-        .max()
-        .unwrap_or_default();
+    let widths: Vec<usize> = (0..4)
+        .map(|column| {
+            columns
+                .iter()
+                .map(|cells| measure_text_width(&cells[column]))
+                .max()
+                .unwrap_or_default()
+        })
+        .collect();
     rows.iter()
-        .zip(folders)
-        .map(|(row, folder)| {
-            let line = match row.repositories {
-                Some(repositories) => {
-                    let pad = " ".repeat(column - measure_text_width(&folder));
-                    format!("{folder}{pad}  {}", display::count(repositories, "repo"))
-                }
-                None => folder,
+        .zip(columns)
+        .map(|(row, cells)| {
+            let text = cells
+                .iter()
+                .zip(&widths)
+                .filter(|(_, width)| **width > 0)
+                .map(|(cell, width)| {
+                    format!("{cell}{}", " ".repeat(width - measure_text_width(cell)))
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
+            let marks: &'static [Mark] = match row.origin {
+                Origin::Configured { raise: Some(_), .. } => &THREE_STATES,
+                _ => &TWO_STATES,
             };
-            (line, row.checked)
+            question::Row {
+                text: text.trim_end().to_owned(),
+                mark: row.mark,
+                marks,
+                about: marks.iter().map(|mark| (*mark, row.about(*mark))).collect(),
+            }
         })
         .collect()
+}
+
+impl Row {
+    fn change(&self, decision: Decision) -> String {
+        let change = match &self.origin {
+            Origin::Configured {
+                raise: Some(suggested),
+                ..
+            }
+            | Origin::Suggested(suggested) => suggested.change,
+            Origin::Configured { raise: None, .. } | Origin::Typed(_) => return String::new(),
+        };
+        match change {
+            Change::Add(_) => "add".to_owned(),
+            Change::Raise { from, to } => {
+                format!("depth {from} {} {to}", decision.glyph(style::ARROW))
+            }
+        }
+    }
+
+    /// The known tools that name the folder, `home scan`, or nothing for a folder no source names.
+    fn sources(&self) -> String {
+        match &self.origin {
+            Origin::Configured {
+                raise: Some(suggested),
+                ..
+            }
+            | Origin::Suggested(suggested) => {
+                if suggested.tools.is_empty() {
+                    "home scan".to_owned()
+                } else {
+                    suggested.tools.join(", ")
+                }
+            }
+            Origin::Configured { raise: None, .. } | Origin::Typed(_) => String::new(),
+        }
+    }
+
+    /// The line about the row while it has `mark`.
+    fn about(&self, mark: Mark) -> String {
+        let (depth, state) = match (&self.origin, mark) {
+            (Origin::Configured { .. }, Mark::Unchecked) => {
+                (None, Some("Unchecked, setup removes it.".to_owned()))
+            }
+            (
+                Origin::Configured {
+                    raise: Some(raise), ..
+                },
+                Mark::Checked,
+            ) => (Some(raise.change.depth()), None),
+            (
+                Origin::Configured {
+                    depth,
+                    raise: Some(_),
+                    ..
+                },
+                Mark::Kept,
+            ) => (
+                Some(*depth),
+                Some(format!(
+                    "Kept at depth {depth}, the weekly check asks again."
+                )),
+            ),
+            (Origin::Configured { depth, .. }, _) => (Some(*depth), None),
+            (Origin::Suggested(suggested), Mark::Checked) => (Some(suggested.change.depth()), None),
+            (Origin::Suggested(suggested), _) => (
+                Some(suggested.change.depth()),
+                Some("Unchecked, the weekly check asks again.".to_owned()),
+            ),
+            (Origin::Typed(_), Mark::Checked) => (Some(NonZeroU32::MIN), None),
+            (Origin::Typed(_), _) => (None, Some("Unchecked, setup leaves it out.".to_owned())),
+        };
+        let sources = self.sources();
+        let parts: Vec<String> = [
+            (!sources.is_empty()).then_some(sources),
+            self.repositories
+                .map(|repositories| display::count(repositories, "repo")),
+            depth.map(|depth| {
+                format!(
+                    "looks {} down",
+                    display::count(depth.get() as usize, "level")
+                )
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let about = if parts.is_empty() {
+            format!("{}.", self.shown)
+        } else {
+            format!("{}: {}.", self.shown, parts.join(", "))
+        };
+        match state {
+            Some(state) => format!("{about} {state}"),
+            None => about,
+        }
+    }
 }
 
 /// The `scan_folders` entries as the file writes them, without the comments and spaces around them.
@@ -470,24 +682,9 @@ fn written_scan_folders_in(scan_folders: &Item) -> Vec<Value> {
         .collect()
 }
 
-fn same_entries(a: &[Value], b: &[Value]) -> bool {
-    let texts = |entries: &[Value]| entries.iter().map(Value::to_string).collect::<Vec<_>>();
-    texts(a) == texts(b)
-}
-
 fn same_folder(a: &Path, b: &Path) -> bool {
     let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     a == b || resolved(a) == resolved(b)
-}
-
-/// The path from `~/` inside the home folder, as a scan folder in the config.
-// shortcut: a TOML string holds only UTF-8, so a path that isn't UTF-8 is written lossily.
-fn tilde(path: &Path, home: &Path) -> String {
-    match path.strip_prefix(home) {
-        Ok(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
-        Ok(inside) => format!("~/{}", inside.display()),
-        Err(_) => path.display().to_string(),
-    }
 }
 
 /// Every target the config turns on, in the order a run plans them, with whether it runs
@@ -518,18 +715,22 @@ fn unattended_targets(config: &Config) -> Vec<(&str, bool)> {
 impl Answers {
     /// Sets each key whose answer differs from the config, and leaves every other line as it is.
     fn write_to(&self, document: &mut DocumentMut, config: &Config) {
-        let folders = Value::Array(Array::from_iter(self.scan_folders.iter().cloned()));
         match document.get_mut("scan_folders") {
-            Some(old) if same_entries(&written_scan_folders_in(old), &self.scan_folders) => {}
-            // shortcut: a changed list loses the comments inside it.
-            Some(Item::Value(old)) => {
-                let decor = old.decor().clone();
-                *old = folders;
-                *old.decor_mut() = decor;
-            }
-            _ => {
-                document.remove("scan_folders");
-                document.insert("scan_folders", Item::Value(folders));
+            Some(Item::Value(Value::Array(written))) => self.scan_folders.write_to(written),
+            old => {
+                let tables = old.map(|old| written_scan_folders_in(old));
+                let mut folders = Array::from_iter(tables.iter().flatten().cloned());
+                self.scan_folders.write_to(&mut folders);
+                let unchanged = tables.is_some_and(|tables| {
+                    tables
+                        .iter()
+                        .map(Value::to_string)
+                        .eq(folders.iter().map(Value::to_string))
+                });
+                if !unchanged {
+                    document.remove("scan_folders");
+                    document.insert("scan_folders", value(folders));
+                }
             }
         }
         let Some(unattended) = &self.unattended else {
@@ -546,6 +747,51 @@ impl Answers {
                 "unattended_fetch",
                 unattended.fetch,
             );
+        }
+    }
+}
+
+impl ScanFolderAnswers {
+    /// Removes, changes and appends entries of `written`, keeping the comments of the others.
+    fn write_to(&self, written: &mut Array) {
+        for (at, answer) in self.configured.iter().enumerate().rev() {
+            match answer {
+                None => {
+                    let removed = written.remove(at);
+                    if let (0, Some(first), Some(prefix)) =
+                        (at, written.get_mut(0), removed.decor().prefix())
+                    {
+                        first.decor_mut().set_prefix(prefix.clone());
+                    }
+                }
+                Some(answer) => {
+                    let Some(entry) = written.get_mut(at) else {
+                        continue;
+                    };
+                    let mut bare = entry.clone();
+                    bare.decor_mut().clear();
+                    if bare.to_string() != answer.to_string() {
+                        let decor = entry.decor().clone();
+                        *entry = answer.clone();
+                        *entry.decor_mut() = decor;
+                    }
+                }
+            }
+        }
+        for added in &self.added {
+            let indent = written
+                .iter()
+                .last()
+                .and_then(|last| last.decor().prefix())
+                .and_then(|prefix| prefix.as_str())
+                .and_then(|prefix| prefix.rfind('\n').map(|at| &prefix[at..]))
+                .unwrap_or(" ")
+                .to_owned();
+            if written.is_empty() {
+                written.push(added.clone());
+            } else {
+                written.push_formatted(added.clone().decorated(indent, ""));
+            }
         }
     }
 }
@@ -583,12 +829,19 @@ fn target_table<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut dyn to
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::question::Field;
 
     const HOME: &str = "/Users/someone";
 
     /// `text` after setup writes `answers` to it, with the targets in the order setup asks.
-    /// Each scan folder is a TOML value, such as `"~/code"`.
-    fn written(text: &str, scan_folders: &[&str], unattended: &[bool], fetch: bool) -> String {
+    /// Each scan folder is a TOML value, such as `"~/code"`: `configured` has one per entry of
+    /// `text`, `None` to remove it.
+    fn written(
+        text: &str,
+        (configured, added): (&[Option<&str>], &[&str]),
+        unattended: &[bool],
+        fetch: bool,
+    ) -> String {
         let home = Path::new(HOME);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -596,10 +849,13 @@ mod tests {
         let config = config::read(&path, home).unwrap();
         let mut document: DocumentMut = text.parse().unwrap();
         let answers = Answers {
-            scan_folders: scan_folders
-                .iter()
-                .map(|folder| folder.parse().unwrap())
-                .collect(),
+            scan_folders: ScanFolderAnswers {
+                configured: configured
+                    .iter()
+                    .map(|folder| folder.map(|folder| folder.parse().unwrap()))
+                    .collect(),
+                added: added.iter().map(|folder| folder.parse().unwrap()).collect(),
+            },
             schedule: Some(Schedule {
                 days: Days::Weekdays,
                 time: Time::NOON,
@@ -626,7 +882,12 @@ mod tests {
                     [targets.containers]\nunattended = false # on purpose\n";
 
         assert_eq!(
-            written(text, &[r#""~/code""#, r#""/srv/work""#], &ALL_ON, false),
+            written(
+                text,
+                (&[Some(r#""~/code""#), Some(r#""/srv/work""#)], &[]),
+                &ALL_ON,
+                false
+            ),
             text
         );
     }
@@ -636,8 +897,53 @@ mod tests {
         let text = "scan_folders = [\"~/code\", \"/srv/work\"] # folders\n";
 
         assert_eq!(
-            written(text, &[r#""/srv/work""#, r#""~/new""#], &ALL_ON, false),
+            written(
+                text,
+                (&[None, Some(r#""/srv/work""#)], &[r#""~/new""#]),
+                &ALL_ON,
+                false
+            ),
             "scan_folders = [\"/srv/work\", \"~/new\"] # folders\n"
+        );
+    }
+
+    #[test]
+    fn a_removed_entry_takes_its_comment_and_a_raised_one_keeps_its_own() {
+        let text = "scan_folders = [\n  \"~/old\", # gone\n  \"~/wt\", # tools\n  \"~/code\",\n]\n";
+
+        assert_eq!(
+            written(
+                text,
+                (
+                    &[
+                        None,
+                        Some(r#"{ path = "~/wt", depth = 2 }"#),
+                        Some(r#""~/code""#)
+                    ],
+                    &[r#""~/new""#]
+                ),
+                &ALL_ON,
+                false
+            ),
+            "scan_folders = [\n  { path = \"~/wt\", depth = 2 }, # tools\n  \"~/code\",\n  \"~/new\",\n]\n"
+        );
+    }
+
+    #[test]
+    fn a_new_depth_turns_a_plain_scan_folder_into_a_table_and_sets_a_tables_depth() {
+        let depth = NonZeroU32::new(3).unwrap();
+
+        assert_eq!(
+            with_depth("~/wt".into(), depth).to_string(),
+            r#"{ path = "~/wt", depth = 3 }"#
+        );
+        assert_eq!(
+            with_depth(r#"{ path = "~/wt", depth = 2 }"#.parse().unwrap(), depth).to_string(),
+            r#"{ path = "~/wt", depth = 3 }"#
+        );
+        assert_eq!(
+            with_depth("~/wt".into(), NonZeroU32::MIN).to_string(),
+            r#""~/wt""#
         );
     }
 
@@ -648,11 +954,17 @@ mod tests {
         assert_eq!(
             written(
                 text,
-                &[r#"{ path = "~/worktrees", depth = 2 }"#, r#""~/new""#],
+                (
+                    &[
+                        Some(r#"{ path = "~/worktrees", depth = 2 }"#),
+                        Some(r#""/srv/work""#)
+                    ],
+                    &[r#""~/new""#]
+                ),
                 &ALL_ON,
                 false
             ),
-            "scan_folders = [{ path = \"~/worktrees\", depth = 2 }, \"~/new\"]\n"
+            "scan_folders = [{ path = \"~/worktrees\", depth = 2 }, \"/srv/work\", \"~/new\"]\n"
         );
     }
 
@@ -669,14 +981,14 @@ mod tests {
         assert_eq!(
             written(
                 text,
-                &[r#"{ path = "~/worktrees", depth = 2 }"#],
+                (&[Some(r#"{ path = "~/worktrees", depth = 2 }"#)], &[]),
                 &ALL_ON,
                 false
             ),
             text
         );
         assert_eq!(
-            written(text, &[r#""~/new""#], &ALL_ON, false),
+            written(text, (&[None], &[r#""~/new""#]), &ALL_ON, false),
             "scan_folders = [\"~/new\"]\n"
         );
     }
@@ -688,7 +1000,7 @@ mod tests {
         assert_eq!(
             written(
                 text,
-                &[],
+                (&[], &[]),
                 &[true, true, true, true, true, false, true, true, true],
                 false
             ),
@@ -701,8 +1013,136 @@ mod tests {
         let text = "scan_folders = []\n\n[targets.containers]\nunattended = true\n";
 
         assert_eq!(
-            written(text, &[], &ALL_ON, false),
+            written(text, (&[], &[]), &ALL_ON, false),
             "scan_folders = []\n\n[targets.containers]\nunattended = false\n"
+        );
+    }
+
+    fn depth(depth: u32) -> NonZeroU32 {
+        NonZeroU32::new(depth).unwrap()
+    }
+
+    fn suggested(
+        written: &str,
+        change: Change,
+        tools: &[&'static str],
+        missed: usize,
+    ) -> Suggested {
+        Suggested {
+            written: written.to_owned(),
+            path: Path::new(HOME).join(written.trim_start_matches("~/")),
+            change,
+            tools: tools.to_vec(),
+            missed: vec![PathBuf::from("/repo"); missed],
+        }
+    }
+
+    fn configured(shown: &str, raise: Option<Suggested>, repositories: usize) -> Row {
+        Row {
+            path: PathBuf::from(shown),
+            shown: shown.to_owned(),
+            origin: Origin::Configured {
+                written: shown.into(),
+                depth: depth(1),
+                raise,
+            },
+            repositories: Some(repositories),
+            mark: Mark::Checked,
+        }
+    }
+
+    fn suggestion(suggested: Suggested) -> Row {
+        Row {
+            path: suggested.path.clone(),
+            shown: suggested.written.clone(),
+            repositories: Some(suggested.missed.len()),
+            origin: Origin::Suggested(suggested),
+            mark: Mark::Unchecked,
+        }
+    }
+
+    #[test]
+    fn the_scan_folder_list_shows_the_four_columns_and_the_line_about_the_row() {
+        let rows = [
+            configured(
+                "~/worktrees",
+                Some(suggested(
+                    "~/worktrees",
+                    Change::Raise {
+                        from: depth(1),
+                        to: depth(2),
+                    },
+                    &["Conductor", "Windsurf"],
+                    2,
+                )),
+                2,
+            ),
+            configured("~/code", None, 3),
+            suggestion(suggested(
+                "~/conductor/workspaces",
+                Change::Add(depth(2)),
+                &["Conductor"],
+                1,
+            )),
+            suggestion(suggested("~/work", Change::Add(depth(1)), &[], 4)),
+        ];
+        for (name, decision) in [
+            ("setup-scan-folders.txt", crate::test_support::UNICODE_PLAIN),
+            ("setup-scan-folders.ascii.txt", Decision::PLAIN),
+        ] {
+            let checklist = Checklist::of(folder_rows(&rows, decision)).with_action(ANOTHER_FOLDER);
+
+            crate::test_support::assert_snapshot(
+                name,
+                &(checklist.lines(FOLDERS_QUESTION, 80, decision).join("\n") + "\n"),
+            );
+        }
+    }
+
+    #[test]
+    fn the_line_about_a_row_names_its_sources_repositories_depth_and_state() {
+        let raised = configured(
+            "~/worktrees",
+            Some(suggested(
+                "~/worktrees",
+                Change::Raise {
+                    from: depth(1),
+                    to: depth(2),
+                },
+                &["Conductor"],
+                2,
+            )),
+            2,
+        );
+        let plain = configured("~/code", None, 3);
+        let new = suggestion(suggested(
+            "~/.windsurf/worktrees",
+            Change::Add(depth(2)),
+            &["Windsurf"],
+            14,
+        ));
+
+        assert_eq!(
+            [
+                raised.about(Mark::Checked),
+                raised.about(Mark::Kept),
+                raised.about(Mark::Unchecked),
+                plain.about(Mark::Checked),
+                plain.about(Mark::Unchecked),
+                new.about(Mark::Checked),
+                new.about(Mark::Unchecked),
+            ],
+            [
+                "~/worktrees: Conductor, 2 repos, looks 2 levels down.",
+                "~/worktrees: Conductor, 2 repos, looks 1 level down. Kept at depth 1, the weekly \
+                 check asks again.",
+                "~/worktrees: Conductor, 2 repos. Unchecked, setup removes it.",
+                "~/code: 3 repos, looks 1 level down.",
+                "~/code: 3 repos. Unchecked, setup removes it.",
+                "~/.windsurf/worktrees: Windsurf, 14 repos, looks 2 levels down.",
+                "~/.windsurf/worktrees: Windsurf, 14 repos, looks 2 levels down. Unchecked, the \
+                 weekly check asks again.",
+            ]
         );
     }
 

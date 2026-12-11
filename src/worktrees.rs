@@ -631,7 +631,7 @@ fn find_repositories(scan_folders: &[ScanFolder], plan: &mut Plan) -> Vec<Found>
 }
 
 /// The folders that look like repositories up to the scan folder's depth, in path order.
-fn repository_folders(scan_folder: &ScanFolder) -> io::Result<Vec<PathBuf>> {
+pub fn repository_folders(scan_folder: &ScanFolder) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     add_repository_folders(&scan_folder.path, scan_folder.depth.get(), &mut found)?;
     Ok(found)

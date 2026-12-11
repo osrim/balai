@@ -80,6 +80,16 @@ pub fn folder(path: &Path, home: &Path) -> String {
     })
 }
 
+/// The path from `~/` inside the home folder, as a scan folder in the config.
+// shortcut: a TOML string holds only UTF-8, so a path that isn't UTF-8 is written lossily.
+pub fn tilde(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
+        Ok(inside) => format!("~/{}", inside.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 /// `folder` as one word that a POSIX shell reads back as the path.
 pub fn shell_folder(path: &Path, home: &Path) -> String {
     let folder = folder(path, home);
