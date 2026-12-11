@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
+use console::measure_text_width;
 use serde::Deserialize;
 use toml_edit::{Array, DocumentMut, Item, Value, value};
 
@@ -103,7 +104,8 @@ pub fn run(
     terminal.screen.err()?;
     if !suggested.is_empty() {
         let decision = terminal.screen.decisions().1;
-        let table = table(&suggested, sources.home_scan_stopped_early, decision);
+        let width = terminal.width();
+        let table = table(&suggested, sources.home_scan_stopped_early, decision, width);
         terminal.screen.show(&table)?;
         let mut saved = 0;
         let asked = ask_each(
@@ -222,7 +224,12 @@ fn expanded(suggested: &Suggested, home: &Path) -> PathBuf {
 }
 
 /// The heading and one row per suggested scan folder, then an empty line.
-fn table(suggested: &[Suggested], home_scan_stopped_early: bool, decision: Decision) -> String {
+fn table(
+    suggested: &[Suggested],
+    home_scan_stopped_early: bool,
+    decision: Decision,
+    width: usize,
+) -> String {
     let heading = style::HEADING;
     let folders = display::count(suggested.len(), "new folder");
     let stopped = if home_scan_stopped_early {
@@ -244,12 +251,35 @@ fn table(suggested: &[Suggested], home_scan_stopped_early: bool, decision: Decis
             ]
         })
         .collect();
-    let rows: String = display::columns(&cells)
-        .into_iter()
-        .map(|row| format!("  {row}\n"))
-        .collect();
+    let rows = rows(&cells, width);
     let heading = decision.style(heading);
     format!("{heading}Weekly check  {folders}{heading:#}{stopped}\n{rows}\n")
+}
+
+/// The rows indented by 2 in aligned columns or, when one is wider than `width`, each row's cells
+/// two spaces apart and wrapped with a hanging indent.
+fn rows(cells: &[[String; 4]], width: usize) -> String {
+    let inner = width.saturating_sub(2);
+    let aligned = display::columns(cells);
+    let lines: Vec<String> = if aligned.iter().all(|row| measure_text_width(row) <= inner) {
+        aligned
+    } else {
+        cells
+            .iter()
+            .flat_map(|row| {
+                let units: Vec<String> = row
+                    .iter()
+                    .filter(|cell| !cell.is_empty())
+                    .map(|cell| format!("{cell} "))
+                    .collect();
+                display::wrap_units(units.iter().map(String::as_str), inner, 2)
+            })
+            .collect()
+    };
+    lines
+        .iter()
+        .map(|line| format!("  {}\n", line.trim_end()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -268,6 +298,32 @@ mod tests {
         assert_eq!(
             document.to_string(),
             "never_suggest = [\n  \"~/Desktop\",\n  \"~/scratch\", # throwaway clones\n  \"~/worktrees\",\n]\n"
+        );
+    }
+
+    #[test]
+    fn rows_wider_than_the_terminal_wrap_with_a_hanging_indent() {
+        let cells = [
+            [
+                "~/work/developer-tools/conductor/workspaces",
+                "1 -> 2 levels deep",
+                "Conductor",
+                "3 repos",
+            ],
+            ["~/code", "new", "found in home folder", "2 repos"],
+        ]
+        .map(|row| row.map(str::to_owned));
+
+        assert_eq!(
+            rows(&cells, 80),
+            "  ~/work/developer-tools/conductor/workspaces  1 -> 2 levels deep  Conductor\n\
+             \x20   3 repos\n\
+             \x20 ~/code  new  found in home folder  2 repos\n"
+        );
+        assert_eq!(
+            rows(&cells, 100),
+            "  ~/work/developer-tools/conductor/workspaces  1 -> 2 levels deep  Conductor             3 repos\n\
+             \x20 ~/code                                       new                 found in home folder  2 repos\n"
         );
     }
 }
