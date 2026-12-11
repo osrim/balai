@@ -201,7 +201,7 @@ fn snapshot(dir: &Path, files: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
     }
 }
 
-/// The size after the plan's first heading, such as `44.9 MB` in `+ Remove 4 merged worktrees  44.9 MB · deletes 4 branches`.
+/// The size after the plan's first heading, such as `44.9 MB` in `+ Would remove 4 merged worktrees  44.9 MB · deletes 4 branches`.
 fn first_heading_size(listing: &str) -> &str {
     let heading = body(listing).lines().next().expect("a heading");
     let (_, details) = heading.split_once("  ").expect("details after the heading");
@@ -216,11 +216,11 @@ fn lists_an_idle_worktree_with_its_size_and_the_total_in_the_heading() {
 
     let listing = fixture.listing();
 
-    let line = line_for(&fixture, section(&listing, "Remove"), &worktree);
+    let line = line_for(&fixture, section(&listing, "Would remove"), &worktree);
     assert!(line.ends_with(" kB") || line.ends_with(" B"), "{listing}");
     let heading = body(&listing).lines().next().expect("a heading");
     assert!(
-        heading.starts_with("+ Remove 1 merged worktree  ") && heading.contains(" kB"),
+        heading.starts_with("+ Would remove 1 merged worktree  ") && heading.contains(" kB"),
         "{listing}"
     );
     let size = first_heading_size(&listing);
@@ -240,7 +240,7 @@ fn a_plan_with_two_measured_targets_ends_with_their_total() {
     let listing = fixture.listing();
 
     assert!(
-        listing.contains("\n+ Remove 1 Codex temporary checkout  "),
+        listing.contains("\n+ Would remove 1 Codex temporary checkout  "),
         "{listing}"
     );
     let total = listing
@@ -268,7 +268,7 @@ fn a_command_target_in_the_plan_makes_the_total_a_lower_bound() {
 
     let size = first_heading_size(&listing);
     assert!(
-        listing.contains("\n+ Run brew autoremove  size unknown until it runs\n"),
+        listing.contains("\n+ Would run brew autoremove  size unknown until it runs\n"),
         "{listing}"
     );
     assert!(
@@ -309,7 +309,7 @@ fn lists_landed_worktrees_with_submodules_git_wont_remove_as_reviews() {
 
     let listing = fixture.listing();
 
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     let review = section(&listing, "Decide on");
     line_for(&fixture, remove, &uninitialized);
     for worktree in [&initialized, &populated] {
@@ -490,7 +490,7 @@ fn lists_a_locked_worktree_as_skipped() {
         .unwrap_or_else(|| panic!("no skipped section in:\n{listing}"));
     assert!(skipped.contains(&fixture.shown(&worktree)), "{listing}");
     assert!(skipped.contains("locked"), "{listing}");
-    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    assert!(section(&listing, "Would remove").is_empty(), "{listing}");
 }
 
 #[test]
@@ -505,7 +505,7 @@ fn counts_records_whose_folders_are_gone_without_pruning_them() {
 
     assert!(
         body(&listing)
-            .starts_with("+ Clean up git's records of deleted worktrees in 1 repository\n  Records of deleted worktrees\n    app\n"),
+            .starts_with("+ Would clean up git's records of deleted worktrees in 1 repository\n  Records of deleted worktrees\n    app\n"),
         "{listing}"
     );
     assert!(record.exists(), "the dry run pruned the record");
@@ -637,7 +637,7 @@ fn plans_a_repository_under_its_main_checkout_when_a_linked_worktree_sorts_first
 
     let listing = fixture.listing();
 
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     line_for(&fixture, remove, &feature);
     assert_eq!(repository_labels(remove), ["b-main"], "{listing}");
     let calls = fs::read_to_string(log).expect("git call log");
@@ -670,7 +670,7 @@ fn resolves_the_folders_under_a_scan_folder_at_once_and_keeps_their_sorted_order
 
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     assert_eq!(
         repository_labels(remove),
         ["c-main", "b-other"],
@@ -700,7 +700,7 @@ fn plans_the_worktrees_of_a_bare_repository_under_its_folder_when_a_linked_workt
 
     let listing = fixture.listing();
 
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     line_for(&fixture, remove, &feature);
     assert_eq!(repository_labels(remove), ["app.git"], "{listing}");
 }
@@ -715,7 +715,7 @@ fn plans_the_worktrees_under_the_scan_folders_of_a_main_checkout_outside_them() 
 
     let listing = fixture.listing();
 
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     line_for(&fixture, remove, &feature);
     assert_eq!(repository_labels(remove), ["app"], "{listing}");
 }
@@ -843,7 +843,7 @@ fn reports_an_empty_scan_folder_next_to_a_good_one_and_exits_0() {
 
     let listing = text(&output.stdout);
     assert!(output.status.success(), "{listing}");
-    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Would remove"), &worktree);
     assert_eq!(
         skipped_checks(&listing),
         [
@@ -890,7 +890,7 @@ fn does_not_report_a_scan_folder_that_holds_only_linked_worktrees() {
 
     let listing = fixture.listing();
 
-    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Would remove"), &worktree);
     assert!(section(&listing, "Couldn't check").is_empty(), "{listing}");
 }
 
@@ -912,7 +912,7 @@ fn finds_repositories_as_deep_as_the_scan_folder_depth() {
 
     let listing = fixture.listing();
 
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     line_for(&fixture, remove, &two);
     line_for(&fixture, remove, &four);
     assert!(section(&listing, "Couldn't check").is_empty(), "{listing}");
@@ -959,7 +959,7 @@ fn repo_selects_a_repository_found_deep_under_a_scan_folder() {
 
     let listing = text(&output.stdout);
     assert!(output.status.success(), "{}", text(&output.stderr));
-    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Would remove"), &worktree);
     assert!(!listing.contains(&fixture.shown(&other)), "{listing}");
 }
 
@@ -1066,7 +1066,7 @@ fn removes_a_landed_clean_worktree() {
 
     let listing = fixture.listing();
 
-    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Would remove"), &worktree);
     assert!(section(&listing, "Decide on").is_empty(), "{listing}");
 }
 
@@ -1082,7 +1082,7 @@ fn reviews_a_worktree_that_is_not_in_the_default_branch() {
 
     let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
     assert!(line.contains("o not merged"), "{listing}");
-    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    assert!(section(&listing, "Would remove").is_empty(), "{listing}");
 }
 
 #[test]
@@ -1110,7 +1110,7 @@ fn reviews_a_landed_worktree_with_changes_or_untracked_files() {
             "{listing}"
         );
     }
-    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    assert!(section(&listing, "Would remove").is_empty(), "{listing}");
 }
 
 #[test]
@@ -1127,7 +1127,7 @@ fn reviews_the_worktrees_of_a_repository_whose_fetch_failed_and_exits_1() {
     assert_eq!(output.status.code(), Some(1), "{listing}");
     let line = line_for(&fixture, section(&listing, "Decide on"), &worktree);
     assert!(line.contains("fetch failed"), "{listing}");
-    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    assert!(section(&listing, "Would remove").is_empty(), "{listing}");
     assert_failed_fetch(&listing);
 }
 
@@ -1207,7 +1207,7 @@ fn plans_failed_fetches_and_every_kind_of_worktree_with_reviews_by_risk() {
     assert_eq!(
         without_sizes(body(plan)),
         "\
-+ Remove 1 merged worktree
++ Would remove 1 merged worktree
  <size> · and its branch · tidies git's records in 1 repository
   bravo  bravo-landed  <size>
   ~/worktrees/bravo-landed
@@ -1257,7 +1257,7 @@ fn skips_a_landed_worktree_outside_home() {
 
     let line = line_for(&fixture, section(&listing, "Leave"), &outside);
     assert!(line.contains("outside your home folder"), "{listing}");
-    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    assert!(section(&listing, "Would remove").is_empty(), "{listing}");
 }
 
 #[test]
@@ -1291,7 +1291,7 @@ fn removes_a_worktree_whose_head_is_a_merged_pull_request() {
 
     let listing = fixture.listing();
 
-    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Would remove"), &worktree);
     assert!(section(&listing, "Decide on").is_empty(), "{listing}");
 }
 
@@ -1351,7 +1351,7 @@ fn matches_pull_requests_to_branch_names_gh_could_read_as_files_numbers_or_field
     let listing = fixture.listing();
 
     for worktree in &worktrees {
-        line_for(&fixture, section(&listing, "Remove"), worktree);
+        line_for(&fixture, section(&listing, "Would remove"), worktree);
     }
     let lookups = fixture.pull_request_lookups();
     assert_eq!(lookups.len(), 1, "{lookups:?}");
@@ -1384,7 +1384,7 @@ fn fails_the_worktrees_of_a_gh_call_that_prints_a_merged_pull_request_and_exits_
 
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
-    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    assert!(section(&listing, "Would remove").is_empty(), "{listing}");
     let entry = failed_worktree(&fixture, &listing, &worktree);
     assert!(entry[0].ends_with(" feature: gh failed"), "{listing}");
     assert_eq!(entry[2], "    gh: Something went wrong", "{listing}");
@@ -1402,7 +1402,7 @@ fn fails_the_worktrees_of_a_gh_answer_without_its_last_page() {
 
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
-    assert!(section(&listing, "Remove").is_empty(), "{listing}");
+    assert!(section(&listing, "Would remove").is_empty(), "{listing}");
     failed_worktree(&fixture, &listing, &worktree);
 }
 
@@ -1575,7 +1575,7 @@ fn writes_no_escape_or_carriage_return_to_files() {
     assert_eq!(status.code(), Some(1), "{written}");
     assert!(
         written.starts_with(TITLE)
-            && written.contains("\n+ Remove 1 merged worktree  ")
+            && written.contains("\n+ Would remove 1 merged worktree  ")
             && written.contains("\nFailed\n"),
         "{written}"
     );
@@ -1598,7 +1598,7 @@ fn keeps_control_characters_in_paths_with_colour_off() {
         .expect("balai runs");
 
     let listing = text(&output.stdout);
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     line_for(&fixture, remove, &plain);
     line_for(&fixture, remove, &with_delete);
 }
@@ -1615,11 +1615,11 @@ fn lists_each_row_with_its_repository_branch_size_and_folder() {
 
     let heading = body(&listing).lines().next().expect("a heading");
     assert!(
-        heading.starts_with("+ Remove 2 merged worktrees  ")
+        heading.starts_with("+ Would remove 2 merged worktrees  ")
             && heading.ends_with(" · and their 2 branches"),
         "{listing}"
     );
-    let rows: Vec<&str> = section(&listing, "Remove").lines().collect();
+    let rows: Vec<&str> = section(&listing, "Would remove").lines().collect();
     assert_eq!(rows.len(), 4, "{listing}");
     assert!(rows[0].starts_with("  app  feature   "), "{listing}");
     assert_eq!(rows[1], "  ~/worktrees/feature", "{listing}");
@@ -1662,11 +1662,11 @@ fn labels_a_detached_head_and_counts_no_branch_for_it() {
 
     let listing = fixture.listing();
 
-    let row = line_for(&fixture, section(&listing, "Remove"), &worktree);
+    let row = line_for(&fixture, section(&listing, "Would remove"), &worktree);
     assert!(row.starts_with("  app  (detached HEAD)  "), "{listing}");
     let heading = body(&listing).lines().next().expect("a heading");
     assert!(
-        heading.starts_with("+ Remove 1 merged worktree  ") && !heading.contains("deletes"),
+        heading.starts_with("+ Would remove 1 merged worktree  ") && !heading.contains("branch"),
         "{listing}"
     );
 }
@@ -1685,14 +1685,14 @@ fn says_a_default_branch_remove_row_keeps_its_branch_and_leaves_it_out_of_the_co
 
     let listing = fixture.listing();
 
-    let row = line_for(&fixture, section(&listing, "Remove"), &on_main);
+    let row = line_for(&fixture, section(&listing, "Would remove"), &on_main);
     assert!(
         row.starts_with("  app  main ") && row.ends_with("  keeps the branch (default branch)"),
         "{listing}"
     );
     let heading = body(&listing).lines().next().expect("a heading");
     assert!(
-        heading.starts_with("+ Remove 2 merged worktrees  ")
+        heading.starts_with("+ Would remove 2 merged worktrees  ")
             && heading.ends_with(" · and 1 of their branches"),
         "{listing}"
     );
@@ -1713,10 +1713,10 @@ fn lists_stale_records_by_repository_in_the_remove_section() {
 
     assert_eq!(
         body(&listing).lines().next(),
-        Some("+ Remove 1 merged worktree"),
+        Some("+ Would remove 1 merged worktree"),
         "{listing}"
     );
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     assert!(
         remove.lines().next().is_some_and(|details| details
             .ends_with(" · and its branch · tidies git's records in 2 repositories")),
@@ -1814,7 +1814,7 @@ fn plans_with_one_remote_probe_and_at_most_five_git_calls_per_idle_worktree() {
     let listing = fixture.listing();
 
     for worktree in &worktrees {
-        line_for(&fixture, section(&listing, "Remove"), worktree);
+        line_for(&fixture, section(&listing, "Would remove"), worktree);
     }
     let calls = fs::read_to_string(log).expect("git call log");
     let repository_calls = calls_in(&calls, &repo);
@@ -1973,7 +1973,7 @@ fn lists_idle_sparse_checkouts_by_the_files_they_checked_out() {
 
     let listing = fixture.listing();
 
-    let remove = section(&listing, "Remove");
+    let remove = section(&listing, "Would remove");
     line_for(&fixture, remove, &sparse);
     line_for(&fixture, remove, &sparse_index);
 }
@@ -1993,7 +1993,7 @@ fn lists_an_idle_worktree_whose_skip_worktree_file_is_missing() {
 
     let listing = fixture.listing();
 
-    line_for(&fixture, section(&listing, "Remove"), &worktree);
+    line_for(&fixture, section(&listing, "Would remove"), &worktree);
 }
 
 /// The deadline of every fetch and gh call in these tests, in seconds.
@@ -2152,7 +2152,7 @@ fn a_fetch_that_fails_at_once_does_not_skip_its_host() {
     let listing = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{listing}");
     assert_eq!(events(&fetches).len(), 2, "{:?}", events(&fetches));
-    line_for(&fixture, section(&listing, "Remove"), &landed);
+    line_for(&fixture, section(&listing, "Would remove"), &landed);
     let entry = failed_entry(&listing, "app0: ");
     assert_eq!(
         entry[0], "  x app0: can't fetch main from origin",
@@ -2368,7 +2368,7 @@ fn repo_by_name_limits_the_plan_and_the_fetches_to_the_repositories_named() {
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
     assert!(
         stdout.starts_with(&format!(
-            "{TITLE}Only 2 of 3 repositories: infra, webapp\n\n+ Remove 2 merged worktrees  "
+            "{TITLE}Only 2 of 3 repositories: infra, webapp\n\n+ Would remove 2 merged worktrees  "
         )),
         "{stdout}"
     );
@@ -2559,7 +2559,7 @@ fn lists_worktrunk_trash_older_than_a_day_in_its_own_section() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert_eq!(
-        without_sizes(section(&stdout, "Remove")),
+        without_sizes(section(&stdout, "Would remove")),
         "  app    feature-1733000000  <size>\n  infra  spike-1732000000  <size>\n",
         "{stdout}"
     );
@@ -2638,7 +2638,7 @@ fn repo_limits_the_worktrunk_trash_to_the_repositories_it_names() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert_eq!(
-        without_sizes(section(&stdout, "Remove")),
+        without_sizes(section(&stdout, "Would remove")),
         "  app  app-1733000000  <size>\n",
         "{stdout}"
     );
@@ -2668,7 +2668,7 @@ fn lists_git_temporary_files_per_repository_after_the_worktrunk_trash() {
     assert!(
         stdout.contains(
             "  app  feature-1733000000  <size>\n\n\
-             + Remove 3 leftover git fetch files  <size>\n  \
+             + Would remove 3 leftover git fetch files  <size>\n  \
              app    2 files  <size>\n  \
              infra  1 file  <size>\n"
         ),
@@ -2692,7 +2692,7 @@ fn repo_limits_the_git_temporary_files_to_the_repositories_it_names() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert_eq!(
-        without_sizes(section(&stdout, "Remove")),
+        without_sizes(section(&stdout, "Would remove")),
         "  app  1 file  <size>\n",
         "{stdout}"
     );
@@ -2722,13 +2722,13 @@ fn lists_each_built_in_path_target_in_its_own_section() {
     let stdout = without_sizes(&text(&output.stdout));
     assert!(
         stdout.contains(
-            "\n+ Remove 1 Codex temporary checkout  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n"
+            "\n+ Would remove 1 Codex temporary checkout  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n"
         ),
         "{stdout}"
     );
     assert!(
         stdout.contains(
-            "\n+ Remove 4 T3 Code logs  <size>\n  \
+            "\n+ Would remove 4 T3 Code logs  <size>\n  \
              ~/.t3/userdata/logs/provider/events.old.log  <size>\n  \
              ~/.t3/userdata/logs/provider.old/events.log  <size>\n  \
              ~/.t3/userdata/logs/server.trace.ndjson.1  <size>\n  \
@@ -2765,8 +2765,8 @@ fn the_tmp_target_lists_old_entries_after_the_other_built_in_path_targets() {
     let stdout = without_sizes(&text(&output.stdout));
     assert!(
         stdout.contains(&format!(
-            "\n+ Remove 1 Codex temporary checkout  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n\
-             + Remove 2 old temporary files  <size>\n  \
+            "\n+ Would remove 1 Codex temporary checkout  <size>\n  ~/.codex/.tmp/git-old  <size>\n\n\
+             + Would remove 2 old temporary files  <size>\n  \
              {tmp}/claude-501/project/old-session  <size>\n  \
              {tmp}/pytest-of-someone  <size>\n",
             tmp = tmp.display()
@@ -2794,11 +2794,14 @@ fn a_path_target_from_the_config_has_its_own_section() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert_eq!(
-        without_sizes(section(&stdout, "Remove")),
+        without_sizes(section(&stdout, "Would remove")),
         "  ~/build/old.log  <size>\n",
         "{stdout}"
     );
-    assert!(stdout.contains("+ Remove 1 build-logs path  "), "{stdout}");
+    assert!(
+        stdout.contains("+ Would remove 1 build-logs path  "),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -2884,7 +2887,7 @@ fn a_built_in_command_target_shows_its_dry_run_in_its_own_section() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\n+ Run brew autoremove  size unknown until it runs\n  \
+            "\n+ Would run brew autoremove  size unknown until it runs\n  \
              ==> Would autoremove 1 unneeded formula:\n  \
              brew autoremove --dry-run\n\nTotal  at least 0 B\n"
         ),
@@ -2939,7 +2942,7 @@ fn the_container_target_lists_what_each_runtime_would_prune() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\n+ Prune Docker  size unknown until it runs\n  container  old-web-1\n  image      redis:7.0\n\n\
+            "\n+ Would prune Docker  size unknown until it runs\n  container  old-web-1\n  image      redis:7.0\n\n\
              Total  at least 0 B\n"
         ),
         "{stdout}"
@@ -3013,7 +3016,7 @@ fn a_command_target_from_the_config_without_a_dry_run_shows_its_command() {
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(
-            "\n+ Run tool-clean  size unknown until it runs\n  tool clean --all\n\nTotal  at least 0 B\n"
+            "\n+ Would run tool-clean  size unknown until it runs\n  tool clean --all\n\nTotal  at least 0 B\n"
         ),
         "{stdout}"
     );
@@ -3040,7 +3043,7 @@ fn a_command_target_runs_from_the_home_folder_whatever_folder_balai_starts_in() 
     let stdout = text(&output.stdout);
     assert!(
         stdout.ends_with(&format!(
-            "\n+ Run tool-clean  size unknown until it runs\n  {}\n\nTotal  at least 0 B\n",
+            "\n+ Would run tool-clean  size unknown until it runs\n  {}\n\nTotal  at least 0 B\n",
             fixture.root.join("home").display()
         )),
         "{stdout}"
@@ -3107,7 +3110,7 @@ fn reviews_a_landed_worktree_outside_every_scan_folder_of_a_main_checkout_outsid
         "{listing}"
     );
     assert!(
-        !section(&listing, "Remove").contains(&fixture.shown(&outside)),
+        !section(&listing, "Would remove").contains(&fixture.shown(&outside)),
         "{listing}"
     );
 }

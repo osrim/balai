@@ -1,6 +1,6 @@
 Clean  dry run, nothing will be removed
 
-+ Remove 4 merged worktrees  44.9 MB · and their 4 branches
++ Would remove 4 merged worktrees  44.9 MB · and their 4 branches
   balai   feat/deliver-mvp-milestone-issues    2.2 MB
   ~/worktrees/balai/t3-9d360a56-fe4ff326ff0aa0e8
   infra   feat/alerts-v2                     401.4 kB

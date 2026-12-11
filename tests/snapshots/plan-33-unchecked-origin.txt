@@ -1,6 +1,6 @@
 Clean  dry run, nothing will be removed
 
-+ Remove 1 merged worktree  300.0 kB · and its branch
++ Would remove 1 merged worktree  300.0 kB · and its branch
   in alpha
 
 ? Decide on 4 worktrees  43.0 MB

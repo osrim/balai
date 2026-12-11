@@ -197,6 +197,7 @@ impl Target for Paths<'_> {
         Box::new(Listing {
             paths: self,
             width: view.width,
+            dry_run: view.dry_run,
         })
     }
 
@@ -384,6 +385,7 @@ pub(super) fn unchanged_since(path: &Path, cutoff: SystemTime) -> bool {
 struct Listing<'a> {
     paths: &'a Paths<'a>,
     width: usize,
+    dry_run: bool,
 }
 
 impl Render for Listing<'_> {
@@ -391,11 +393,10 @@ impl Render for Listing<'_> {
         let paths = self.paths;
         if !paths.candidates.is_empty() {
             writeln!(f)?;
-            plan::write_heading(
+            plan::write_action(
                 f,
                 decision,
-                self.width,
-                (style::DONE_MARK, style::DONE),
+                (self.width, self.dry_run),
                 &format!("Remove {}", paths.noun.count(paths.candidates.len())),
                 &paths.total().to_string(),
             )?;

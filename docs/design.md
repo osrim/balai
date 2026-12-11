@@ -845,7 +845,9 @@ are documentation and follow the docs' style.
   `skipped`, `failed`, `pruned`, `stopped`.
 - **Headings:** a verb or noun, the count and the noun, then extras after two
   spaces, such as `Remove 4 merged worktrees  44.9 MB` or
-  `Weekly check  3 new folders`. Sentence case, no period.
+  `Weekly check  3 new folders`. Sentence case, no period. In a dry run, a
+  heading that removes or runs something starts with `Would`, such as
+  `Would remove 4 merged worktrees  44.9 MB`.
 - **Extras:** on one line, joined with ` · `, such as
   `44.9 MB · and their 4 branches`.
 - **Questions:** one clause that names the object exactly and ends with `?`,

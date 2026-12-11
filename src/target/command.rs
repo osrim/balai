@@ -157,6 +157,7 @@ impl Target for Cleanup<'_> {
         Box::new(Listing {
             cleanup: self,
             width: view.width,
+            dry_run: view.dry_run,
         })
     }
 
@@ -336,6 +337,7 @@ pub fn execute(arguments: &[String], folder: Option<&Path>, deadline: Duration) 
 struct Listing<'a> {
     cleanup: &'a Cleanup<'a>,
     width: usize,
+    dry_run: bool,
 }
 
 impl Render for Listing<'_> {
@@ -345,11 +347,10 @@ impl Render for Listing<'_> {
             Planned::Nothing => {}
             Planned::Run(shown) => {
                 writeln!(f)?;
-                plan::write_heading(
+                plan::write_action(
                     f,
                     decision,
-                    self.width,
-                    (style::DONE_MARK, style::DONE),
+                    (self.width, self.dry_run),
                     &format!("Run {}", cleanup.title),
                     "size unknown until it runs",
                 )?;

@@ -169,6 +169,7 @@ impl Target for GitTmp<'_> {
         Box::new(Listing {
             tmp: self,
             width: view.width,
+            dry_run: view.dry_run,
         })
     }
 
@@ -296,6 +297,7 @@ fn temporary_files(folder: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
 struct Listing<'a> {
     tmp: &'a GitTmp<'a>,
     width: usize,
+    dry_run: bool,
 }
 
 impl Render for Listing<'_> {
@@ -303,11 +305,10 @@ impl Render for Listing<'_> {
         let tmp = self.tmp;
         if !tmp.files.is_empty() {
             writeln!(f)?;
-            plan::write_heading(
+            plan::write_action(
                 f,
                 decision,
-                self.width,
-                (style::DONE_MARK, style::DONE),
+                (self.width, self.dry_run),
                 &format!("Remove {}", tmp.noun.count(tmp.files.len())),
                 &tmp.total().to_string(),
             )?;

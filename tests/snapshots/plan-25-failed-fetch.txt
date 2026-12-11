@@ -1,6 +1,6 @@
 Clean  dry run, nothing will be removed
 
-✓ Remove 1 merged worktree  42.0 MB · and its branch
+✓ Would remove 1 merged worktree  42.0 MB · and its branch
   in webapp
 
 ? Decide on 2 worktrees  876.5 kB

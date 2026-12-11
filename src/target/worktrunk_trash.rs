@@ -142,6 +142,7 @@ impl Target for WorktrunkTrash<'_> {
         Box::new(Listing {
             trash: self,
             width: view.width,
+            dry_run: view.dry_run,
         })
     }
 
@@ -264,6 +265,7 @@ fn staging_time(name: &OsStr) -> Option<SystemTime> {
 struct Listing<'a> {
     trash: &'a WorktrunkTrash<'a>,
     width: usize,
+    dry_run: bool,
 }
 
 impl Render for Listing<'_> {
@@ -271,11 +273,10 @@ impl Render for Listing<'_> {
         let trash = self.trash;
         if !trash.entries.is_empty() {
             writeln!(f)?;
-            plan::write_heading(
+            plan::write_action(
                 f,
                 decision,
-                self.width,
-                (style::DONE_MARK, style::DONE),
+                (self.width, self.dry_run),
                 &format!("Remove {}", trash.noun.count(trash.entries.len())),
                 &trash.total().to_string(),
             )?;

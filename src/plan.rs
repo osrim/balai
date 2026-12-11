@@ -739,6 +739,29 @@ pub fn write_skipped_checks(
 
 /// A section's first line: its mark, its bold heading, and faint details after it.
 /// Details that don't fit after the heading go on the lines under it.
+/// The heading of a section that removes or runs something, which a dry run words as what it
+/// would do.
+pub fn write_action(
+    f: &mut fmt::Formatter<'_>,
+    decision: Decision,
+    (width, dry_run): (usize, bool),
+    heading: &str,
+    details: &str,
+) -> fmt::Result {
+    let heading = match heading.split_at_checked(1) {
+        Some((first, rest)) if dry_run => format!("Would {}{rest}", first.to_lowercase()),
+        _ => heading.to_owned(),
+    };
+    write_heading(
+        f,
+        decision,
+        width,
+        (style::DONE_MARK, style::DONE),
+        &heading,
+        details,
+    )
+}
+
 pub fn write_heading(
     f: &mut fmt::Formatter<'_>,
     decision: Decision,
@@ -1082,11 +1105,10 @@ impl Listing<'_> {
             }
             format!("Remove {}", count(plan.to_remove.len(), "merged worktree"))
         };
-        write_heading(
+        write_action(
             f,
             decision,
-            self.width,
-            (style::DONE_MARK, style::DONE),
+            (self.width, self.dry_run),
             &heading,
             &details.join(" · "),
         )?;
@@ -2377,7 +2399,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
 
         for span in [
             "\x1b[1m\x1b[35mClean\x1b[0m  \x1b[2mdry run, nothing will be removed\x1b[0m\n",
-            "\x1b[32m✓\x1b[0m \x1b[1mRemove 4 merged worktrees\x1b[0m",
+            "\x1b[32m✓\x1b[0m \x1b[1mWould remove 4 merged worktrees\x1b[0m",
             "\x1b[33m?\x1b[0m \x1b[1mDecide on 5 worktrees\x1b[0m",
             "\x1b[33m✎ uncommitted\x1b[0m  \x1b[36mbalai \x1b[0m",
             "\x1b[34m↗ PR open    \x1b[0m",
@@ -2557,7 +2579,9 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let shown = verbose(&plan);
 
         assert!(
-            shown.contains("\n+ Remove 2 merged worktrees  2.6 MB · and 1 of their branches\n"),
+            shown.contains(
+                "\n+ Would remove 2 merged worktrees  2.6 MB · and 1 of their branches\n"
+            ),
             "{shown}"
         );
         assert!(
@@ -2585,7 +2609,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let shown = verbose(&plan);
 
         assert!(
-            shown.contains("\n+ Remove 1 merged worktree  840 B\n"),
+            shown.contains("\n+ Would remove 1 merged worktree  840 B\n"),
             "{shown}"
         );
         assert!(
@@ -2633,7 +2657,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
 
         assert!(
             shown.contains(
-                "\n+ Remove 4 merged worktrees\n  \
+                "\n+ Would remove 4 merged worktrees\n  \
 44.9 MB · and their 4 branches · tidies git's records in 2 repositories\n"
             ),
             "{shown}"
@@ -2668,10 +2692,10 @@ x /Volumes/work: Permission denied (os error 13)\n"
             "Clean up git's records of deleted worktrees in 1 repository"
         );
         assert!(plain(&plan).ends_with(
-            "\n+ Clean up git's records of deleted worktrees in 1 repository\n  in balai\n"
+            "\n+ Would clean up git's records of deleted worktrees in 1 repository\n  in balai\n"
         ));
         assert!(
-            verbose(&plan).contains("\n+ Clean up git's records of deleted worktrees in 1 repository\n  Records of deleted worktrees\n")
+            verbose(&plan).contains("\n+ Would clean up git's records of deleted worktrees in 1 repository\n  Records of deleted worktrees\n")
         );
     }
 
@@ -2899,7 +2923,7 @@ all used in the last 1 day.\n"
                  Only 3 of 38 repositories: ~/projects/app,\n\
                  ~/work/app, infrastructure\n\
                  \n\
-                 + Remove 1 merged worktree\n  \
+                 + Would remove 1 merged worktree\n  \
                  1.0 kB · and its branch\n"
             ),
             "{shown}"

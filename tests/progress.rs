@@ -196,7 +196,7 @@ fn with_stderr_off_the_terminal_no_live_line_is_written() {
         fs::read_to_string(errors).expect("errors"),
         "\nDry run complete, nothing removed. Run balai clean to remove 1 worktree.\n"
     );
-    assert!(ended.output.contains("Remove"), "{:?}", ended.output);
+    assert!(ended.output.contains("Would remove"), "{:?}", ended.output);
     assert!(!ended.output.contains("Finding"), "{:?}", ended.output);
 }
 

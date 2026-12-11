@@ -514,6 +514,7 @@ impl Target for Containers<'_> {
         Box::new(Listing {
             containers: self,
             width: view.width,
+            dry_run: view.dry_run,
         })
     }
 
@@ -637,6 +638,7 @@ impl Target for Containers<'_> {
 struct Listing<'a> {
     containers: &'a Containers<'a>,
     width: usize,
+    dry_run: bool,
 }
 
 impl Render for Listing<'_> {
@@ -644,11 +646,10 @@ impl Render for Listing<'_> {
         let containers = self.containers;
         for planned in containers.with_work() {
             writeln!(f)?;
-            plan::write_heading(
+            plan::write_action(
                 f,
                 decision,
-                self.width,
-                (style::DONE_MARK, style::DONE),
+                (self.width, self.dry_run),
                 &format!("Prune {}", planned.runtime.name()),
                 "size unknown until it runs",
             )?;
