@@ -51,7 +51,8 @@ impl<'a> Worktrees<'a> {
         Self {
             scan_folders: &config.scan_folders,
             idle_days: config.targets.worktrees.idle_days,
-            fetches: !unattended || config.targets.worktrees.unattended_fetch,
+            fetches: !unattended
+                || config.targets.worktrees.unattended && config.targets.worktrees.unattended_fetch,
             config_path,
             home,
             discovery,

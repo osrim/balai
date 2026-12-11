@@ -267,6 +267,31 @@ fn holds_the_worktrees_when_they_dont_run_unattended() {
 }
 
 #[test]
+fn holds_the_worktrees_without_fetching_when_they_dont_run_unattended() {
+    let fixture = Fixture::new();
+    let (landed, _) = landed_and_review(&fixture);
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n\
+         [targets.worktrees]\nunattended = false\nunattended_fetch = true\n",
+        fixture.projects()
+    ));
+    let log = fixture.log_git_calls();
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(landed.exists(), "{stdout}");
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert!(!calls.lines().any(|call| call.contains("fetch")), "{calls}");
+}
+
+#[test]
 fn records_a_failed_step_as_an_interactive_run_does() {
     let fixture = Fixture::new();
     let app = fixture.repo("app");
