@@ -55,6 +55,10 @@ pub struct Held {
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
     AnsweredNo,
+    /// An unattended run keeps every review.
+    KeptUnattended,
+    /// The run was unattended, and the candidate's target doesn't run unattended.
+    NotUnattended,
 }
 
 /// What one target leaves in the run record.
@@ -76,17 +80,39 @@ impl Held {
         }
     }
 
-    pub fn path(target: &str, path: &Path, size: Size) -> Self {
-        // shortcut: a path that isn't valid UTF-8 is kept lossily, so a reader can't find it.
-        Self::answered_no(target, path.to_string_lossy(), size)
+    pub fn path(target: &str, path: &Path, size: Size, reason: Reason) -> Self {
+        Self {
+            reason,
+            // shortcut: a path that isn't valid UTF-8 is kept lossily, so a reader can't find it.
+            ..Self::answered_no(target, path.to_string_lossy(), size)
+        }
+    }
+}
+
+impl LeftBehind {
+    /// What a target that doesn't run unattended leaves: every candidate it planned, held.
+    pub fn not_unattended(self) -> Self {
+        let not_unattended = |held: Vec<Held>| {
+            held.into_iter()
+                .map(|held| Held {
+                    reason: Reason::NotUnattended,
+                    ..held
+                })
+                .collect()
+        };
+        Self {
+            reviews: not_unattended(self.reviews),
+            held: not_unattended(self.held),
+            ..Self::default()
+        }
     }
 }
 
 impl Record {
-    pub fn interactive(at: SystemTime, freed: Size, targets: Vec<LeftBehind>) -> Self {
+    pub fn finished(run: Run, at: SystemTime, freed: Size, targets: Vec<LeftBehind>) -> Self {
         let mut record = Self {
             at: toml_time(at),
-            run: Run::Interactive,
+            run,
             failed_steps: Vec::new(),
             skipped_checks: Vec::new(),
             freed,
@@ -156,14 +182,25 @@ mod tests {
         let worktrees = LeftBehind {
             failed_steps: vec!["app: can't fetch".to_owned()],
             skipped_checks: vec!["pull request check: can't find gh".to_owned()],
-            reviews: vec![Held::path("worktrees", Path::new("/w/app-work"), size)],
+            reviews: vec![Held::path(
+                "worktrees",
+                Path::new("/w/app-work"),
+                size,
+                Reason::AnsweredNo,
+            )],
             held: Vec::new(),
         };
         let trash = LeftBehind {
-            held: vec![Held::path("Worktrunk trash", Path::new("/t/old"), size)],
+            held: vec![Held::path(
+                "Worktrunk trash",
+                Path::new("/t/old"),
+                size,
+                Reason::AnsweredNo,
+            )],
             ..LeftBehind::default()
         };
-        Record::interactive(
+        Record::finished(
+            Run::Interactive,
             UNIX_EPOCH + Duration::from_secs(1_796_941_713),
             Size::UNKNOWN,
             vec![worktrees, trash],

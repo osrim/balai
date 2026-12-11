@@ -15,7 +15,7 @@ use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
 use crate::review;
-use crate::run_record::{Held, LeftBehind};
+use crate::run_record::{Held, LeftBehind, Reason};
 use crate::screen::Render;
 use crate::size::Size;
 use crate::term::Decision;
@@ -183,17 +183,29 @@ impl Target for Worktrees<'_> {
                 |failure| matches!(&failure.step, Step::Worktree(identity) if *identity == candidate.identity),
             )
         };
-        let not_removed = |candidates: &mut dyn Iterator<Item = &Candidate>| -> Vec<Held> {
+        let not_removed = |candidates: &mut dyn Iterator<Item = &Candidate>, reason| -> Vec<Held> {
             candidates
                 .filter(|candidate| !summary.removed_worktrees.contains(&candidate.identity.path))
                 .filter(|candidate| !failed_worktree(candidate))
-                .map(|candidate| Held::path(self.name(), &candidate.identity.path, candidate.size))
+                .map(|candidate| {
+                    Held::path(
+                        self.name(),
+                        &candidate.identity.path,
+                        candidate.size,
+                        reason,
+                    )
+                })
                 .collect()
         };
         let held = if summary.kept_landed > 0 {
-            not_removed(&mut plan.to_remove.iter())
+            not_removed(&mut plan.to_remove.iter(), Reason::AnsweredNo)
         } else {
             Vec::new()
+        };
+        let kept_review = if self.unattended {
+            Reason::KeptUnattended
+        } else {
+            Reason::AnsweredNo
         };
         LeftBehind {
             failed_steps: failed.steps(),
@@ -202,7 +214,10 @@ impl Target for Worktrees<'_> {
                 .iter()
                 .map(|check| check.cause(home))
                 .collect(),
-            reviews: not_removed(&mut plan.reviews.iter().map(|review| &review.candidate)),
+            reviews: not_removed(
+                &mut plan.reviews.iter().map(|review| &review.candidate),
+                kept_review,
+            ),
             held,
         }
     }

@@ -9,7 +9,7 @@ use crate::display::{self, plural};
 use crate::plan::{Failed, FailedSection, Failure, Step};
 use crate::progress::Phase;
 use crate::prompt::{Applying, Prompt};
-use crate::run_record::{Held, LeftBehind};
+use crate::run_record::{Held, LeftBehind, Reason};
 use crate::safety::{self, Tmp};
 use crate::screen::Render;
 use crate::size::Size;
@@ -131,7 +131,7 @@ impl Removal {
             failed_steps: failed(plan_failures, &self.failures, home).steps(),
             held: entries
                 .filter(|_| declined)
-                .map(|(path, size)| Held::path(target, path, size))
+                .map(|(path, size)| Held::path(target, path, size, Reason::AnsweredNo))
                 .collect(),
             ..LeftBehind::default()
         }
