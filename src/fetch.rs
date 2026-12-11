@@ -45,10 +45,25 @@ pub fn run_all(
         result
     });
     if !fetches.is_empty() {
-        let repositories = display::plural(fetches.len(), "repository", "repositories");
-        progress.end(End::Done(format!("Fetched {repositories}")));
+        progress.end(row(&results));
     }
     results
+}
+
+fn row(results: &[Option<Result<()>>]) -> End {
+    let fetched = results
+        .iter()
+        .filter(|result| matches!(result, Some(Ok(()))))
+        .count();
+    let repositories = |n| display::plural(n, "repository", "repositories");
+    match (fetched, results.len() - fetched) {
+        (fetched, 0) => End::Done(format!("Fetched {}", repositories(fetched))),
+        (0, failed) => End::Failed(format!("Couldn't fetch {}", repositories(failed))),
+        (fetched, failed) => End::Failed(format!(
+            "Fetched {} · {failed} failed",
+            repositories(fetched)
+        )),
+    }
 }
 
 fn run(fetch: &Fetch, deadline: Duration, silent_hosts: &Mutex<HashSet<Host>>) -> Result<()> {
@@ -189,6 +204,25 @@ mod tests {
             name.to_owned(),
             port.map(str::to_owned),
         ))
+    }
+
+    #[test]
+    fn the_row_fails_when_any_fetch_fails_or_ends_without_a_result() {
+        let ok = || Some(Ok(()));
+        let failed = || Some(Err(anyhow::anyhow!("no answer")));
+
+        assert_eq!(
+            format!("{:?}", row(&[ok(), ok()])),
+            r#"Done("Fetched 2 repositories")"#
+        );
+        assert_eq!(
+            format!("{:?}", row(&[ok(), failed(), None])),
+            r#"Failed("Fetched 1 repository · 2 failed")"#
+        );
+        assert_eq!(
+            format!("{:?}", row(&[failed()])),
+            r#"Failed("Couldn't fetch 1 repository")"#
+        );
     }
 
     #[test]
