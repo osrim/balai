@@ -679,26 +679,45 @@ struct Listing<'a> {
 impl Render for Listing<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let containers = self.containers;
-        for planned in containers.with_work() {
+        let with_work: Vec<&Planned> = containers.with_work().collect();
+        if !with_work.is_empty() {
             writeln!(f)?;
             plan::write_action(
                 f,
                 decision,
                 (self.width, self.dry_run),
-                &format!("Prune {}", planned.runtime.name()),
+                &format!("Prune {}", join_and(&containers.names_with_work())),
                 "size unknown until it runs",
             )?;
-            if !self.lists_items {
-                continue;
-            }
-            let kind_width = planned
-                .candidates
+        }
+        if self.lists_items {
+            let runtime_width = match with_work.as_slice() {
+                [_, _, ..] => with_work
+                    .iter()
+                    .map(|planned| planned.runtime.name().len() + 2)
+                    .max()
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            let kind_width = with_work
                 .iter()
+                .flat_map(|planned| &planned.candidates)
                 .map(|candidate| candidate.kind.len())
                 .max()
                 .unwrap_or(0);
-            for candidate in &planned.candidates {
-                writeln!(f, "  {:<kind_width$}  {}", candidate.kind, candidate.name)?;
+            for planned in &with_work {
+                let runtime = if runtime_width > 0 {
+                    planned.runtime.name()
+                } else {
+                    ""
+                };
+                for candidate in &planned.candidates {
+                    writeln!(
+                        f,
+                        "  {runtime:<runtime_width$}{:<kind_width$}  {}",
+                        candidate.kind, candidate.name
+                    )?;
+                }
             }
         }
         if containers.planned.is_empty() && containers.plan_failures.is_empty() {
@@ -946,6 +965,33 @@ mod tests {
                      {{{{.CreatedAt}}}}\t{{{{.Repository}}}}:{{{{.Tag}}}}"
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn one_section_lists_every_runtime_the_question_covers() {
+        let fakes = Fakes::new();
+        let podman = lists(
+            "",
+            &[(
+                "container ls --all",
+                &[format!("p1\t{OLD}\t\tpod_net\tpod-web-1")],
+            )],
+        );
+        let containers = planned(vec![
+            fakes.runtime(Kind::Docker, &docker_lists("colima")),
+            fakes.runtime(Kind::Podman, &podman),
+        ]);
+
+        assert_eq!(
+            render(&*containers.listing(VIEW)),
+            "\n+ Prune Docker and Podman  size unknown until it runs\n  \
+             Docker  container  old-web-1\n  \
+             Docker  container  never-started\n  \
+             Docker  image      redis:7.0, redis:7\n  \
+             Docker  image      ddd012345678\n  \
+             Docker  network    old_default\n  \
+             Podman  container  pod-web-1\n"
         );
     }
 
