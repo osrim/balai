@@ -73,6 +73,23 @@ pub fn wrap_units<'a>(
     lines
 }
 
+/// `word` in pieces of at most `width` terminal columns, each at least one character.
+pub fn split_to_width(word: &str, width: usize) -> Vec<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    for c in word.chars() {
+        match pieces.last_mut() {
+            Some(piece)
+                if measure_text_width(piece) + measure_text_width(c.encode_utf8(&mut [0; 4]))
+                    <= width =>
+            {
+                piece.push(c);
+            }
+            _ => pieces.push(c.to_string()),
+        }
+    }
+    pieces
+}
+
 pub fn folder(path: &Path, home: &Path) -> String {
     escaped(&match path.strip_prefix(home) {
         Ok(inside) if !inside.as_os_str().is_empty() => format!("~/{}", inside.display()),
@@ -221,6 +238,13 @@ mod tests {
     #[test]
     fn keeps_a_word_longer_than_the_width_whole() {
         assert_eq!(wrap("a verylongword b", 4), ["a", "verylongword", "b"]);
+    }
+
+    #[test]
+    fn splits_a_word_into_pieces_within_the_width() {
+        assert_eq!(split_to_width("abcdefg", 3), ["abc", "def", "g"]);
+        assert_eq!(split_to_width("修正機能", 5), ["修正", "機能"]);
+        assert_eq!(split_to_width("ab", 0), ["a", "b"]);
     }
 
     #[test]

@@ -518,7 +518,7 @@ impl Render for Card {
 }
 
 /// `text` after `lead`, which ends at `column`, wrapped at spaces and continued in that column;
-/// a word too long for the column takes its own line at the card's indent instead.
+/// a word too long for the column takes its own lines at the card's indent instead, split to fit.
 fn in_column(
     f: &mut fmt::Formatter<'_>,
     lead: &str,
@@ -533,12 +533,13 @@ fn in_column(
         None => writeln!(f, "{}", lead.trim_end())?,
     }
     for line in lines {
-        let indent = if measure_text_width(&line) > room {
-            2
+        if measure_text_width(&line) > room {
+            for piece in display::split_to_width(&line, width.saturating_sub(2)) {
+                writeln!(f, "  {piece}")?;
+            }
         } else {
-            column
-        };
-        writeln!(f, "{:indent$}{line}", "")?;
+            writeln!(f, "{:column$}{line}", "")?;
+        }
     }
     Ok(())
 }
@@ -1222,6 +1223,25 @@ discards 1 uncommitted file.\n  The branch is kept.\n"
             let lines = Styled::new(&card, Decision::PLAIN).to_string();
 
             assert!(lines.contains(&format!("b81f0d4\n  {path}\n")), "{lines}");
+            assert!(
+                lines.lines().all(|line| measure_text_width(line) <= 80),
+                "{lines}"
+            );
+        }
+
+        #[test]
+        fn a_commit_subject_word_wider_than_the_card_splits_within_the_width() {
+            let path = "packages/payments/src/features/checkout/integration/checkout_session_reconciliation.rs";
+            let mut card = size_lower_bound();
+            card.ahead = Some(("main".to_owned(), vec![ahead("b81f0d4", path)]));
+
+            let lines = Styled::new(&card, Decision::PLAIN).to_string();
+
+            let (head, tail) = path.split_at(78);
+            assert!(
+                lines.contains(&format!("b81f0d4\n  {head}\n  {tail}\n")),
+                "{lines}"
+            );
             assert!(
                 lines.lines().all(|line| measure_text_width(line) <= 80),
                 "{lines}"
