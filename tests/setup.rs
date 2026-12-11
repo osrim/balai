@@ -4,10 +4,13 @@ mod fixture;
 mod pty;
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use fixture::{Fixture, init_repo};
+use fixture::{Fixture, assert_all_ended, init_repo};
 use pty::{Ended, Pty};
 
 const FOLDERS_QUESTION: &str = "? Which folders should balai look in for repositories?";
@@ -261,6 +264,7 @@ fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_c
 
 const ESCAPE: &str = "\x1b";
 const CTRL_C: &str = "\x03";
+const SIGINT: i32 = 2;
 
 /// Turns the schedule on and answers the folders and targets questions, then sends `keys` at
 /// the fetch question.
@@ -313,6 +317,38 @@ fn ctrl_c_leaves_with_nothing_saved_and_exit_130() {
         fs::read_to_string(config_path(&fixture)).expect("the config"),
         before
     );
+}
+
+#[test]
+fn ctrl_c_while_a_tool_cli_runs_ends_setup_and_the_cli() {
+    let fixture = first_run();
+    let ghq_log = fixture.root.join("ghq.log");
+    fixture.write_script(
+        "ghq",
+        &format!("echo $$ >> \"{}\"\nexec /bin/sleep 60\n", ghq_log.display()),
+    );
+    let pty = Pty::open();
+    let command = setup_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+    let started = Instant::now();
+    while fs::read_to_string(&ghq_log).unwrap_or_default().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "ghq didn't start"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    session.send(CTRL_C);
+    let ended = session.finish();
+
+    assert_eq!(ended.status.signal(), Some(SIGINT), "{:?}", ended.status);
+    let pids: Vec<String> = fs::read_to_string(&ghq_log)
+        .expect("ghq log")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_all_ended(&pids);
 }
 
 const FOLDER_FIELD: &str = "? Folder to look in:";

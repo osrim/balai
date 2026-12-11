@@ -11,6 +11,7 @@ use console::measure_text_width;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
 use crate::config::{self, Config};
+use crate::detached;
 use crate::discovery::{self, Change, FailedRead, Suggested};
 use crate::display;
 use crate::prompt::{Interrupted, Left, Prompt};
@@ -49,6 +50,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         env,
         &crate::SETUP,
     )?;
+    detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
     let path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     let shown = display::folder(&path, &home);
