@@ -6,11 +6,11 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{Detail, Target, View};
+use super::{Detail, Section, Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
-use crate::landed::PullRequests;
+use crate::merged::PullRequests;
 use crate::plan::{Candidate, Failed, FailedSection, Failure, Listing, Plan, Step};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
@@ -24,7 +24,7 @@ use crate::worktrees::Discovery;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The linked worktrees under the scan folders: landed ones to remove, and reviews to ask about.
+/// The linked worktrees under the scan folders: merged ones to remove, and reviews to ask about.
 pub struct Worktrees<'a> {
     scan_folders: &'a [ScanFolder],
     idle_days: u32,
@@ -39,7 +39,7 @@ pub struct Worktrees<'a> {
     plan: Plan,
     answers: Answers,
     summary: Summary,
-    /// Removes the landed worktrees and keeps every review unasked.
+    /// Removes the merged worktrees and keeps every review unasked.
     unattended: bool,
 }
 
@@ -95,8 +95,8 @@ impl Target for Worktrees<'_> {
         );
     }
 
-    fn listing(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Listing {
+    fn sections(&self, view: View) -> Vec<Section<'_>> {
+        let listing = Listing {
             plan: &self.plan,
             home: self.home,
             scan_folders: self.scan_folders,
@@ -106,7 +106,8 @@ impl Target for Worktrees<'_> {
             dry_run: view.dry_run,
             detail: view.detail,
             plan_view: view.plan_view,
-        })
+        };
+        listing.sections()
     }
 
     fn dry_run_work(&self) -> Vec<String> {
@@ -125,8 +126,8 @@ impl Target for Worktrees<'_> {
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
         self.summary = Summary::for_plan(&self.plan);
         let asked = if self.unattended {
-            removal::ask(&self.plan, prompt, &mut self.summary).map(|remove_landed| Answers {
-                remove_landed,
+            removal::ask(&self.plan, prompt, &mut self.summary).map(|remove_merged| Answers {
+                remove_merged,
                 reviews: review::Answers::default(),
             })
         } else {
@@ -205,7 +206,7 @@ impl Target for Worktrees<'_> {
                 })
                 .collect()
         };
-        let held = if summary.kept_landed > 0 {
+        let held = if summary.kept_merged > 0 {
             not_removed(&mut plan.to_remove.iter(), Reason::AnsweredNo)
         } else {
             Vec::new()
@@ -231,14 +232,14 @@ impl Target for Worktrees<'_> {
     }
 }
 
-/// The answers to the landed question and to the reviews.
+/// The answers to the merged question and to the reviews.
 #[derive(Default)]
 pub struct Answers {
-    remove_landed: bool,
+    remove_merged: bool,
     reviews: review::Answers,
 }
 
-/// Asks the landed question, then about each review; removes nothing.
+/// Asks the merged question, then about each review; removes nothing.
 pub fn ask(
     plan: &Plan,
     home: &Path,
@@ -246,15 +247,15 @@ pub fn ask(
     launch: &mut dyn Launch,
     summary: &mut Summary,
 ) -> Result<Answers> {
-    let remove_landed = removal::ask(plan, prompt, summary)?;
-    let reviews = review::ask_each(plan, remove_landed, home, prompt, launch, summary)?;
+    let remove_merged = removal::ask(plan, prompt, summary)?;
+    let reviews = review::ask_each(plan, remove_merged, home, prompt, launch, summary)?;
     Ok(Answers {
-        remove_landed,
+        remove_merged,
         reviews,
     })
 }
 
-/// Removes what the answers allow: the landed worktrees, then the reviews answered Delete.
+/// Removes what the answers allow: the merged worktrees, then the reviews answered Delete.
 pub fn remove(
     plan: &Plan,
     home: &Path,
@@ -263,9 +264,9 @@ pub fn remove(
     summary: &mut Summary,
 ) {
     let removes =
-        (answers.remove_landed && !plan.to_remove.is_empty()) || answers.reviews.deletes();
+        (answers.remove_merged && !plan.to_remove.is_empty()) || answers.reviews.deletes();
     let failed_before = summary.failures.len();
-    if answers.remove_landed {
+    if answers.remove_merged {
         removal::run(plan, home, applying, summary);
     }
     review::apply(plan, home, answers.reviews, applying, summary);

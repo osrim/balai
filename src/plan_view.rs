@@ -8,10 +8,9 @@ use crate::display;
 use crate::keys::{self, Event, Keys, NARROWEST, WIDEST};
 use crate::prompt::{Answer, Ask, Choice, Question, Reply};
 use crate::question::{self, Field, List, Pressed};
-use crate::review::DELETE_QUESTION;
-use crate::screen::{Reflow, Render, Styled};
+use crate::screen::{Reflow, Styled};
 use crate::style::{self, Glyph};
-use crate::target::Detail;
+use crate::target::{Detail, Heading, Section, View};
 use crate::term::Decision;
 
 /// The rows the view needed before it laid out at the terminal's width: it still shows a
@@ -23,12 +22,7 @@ const SHORTEST_WORKTREE: usize = 12;
 const TO_THE_TOP: &str = "\x1b[H";
 const ERASE_BELOW: &str = "\x1b[J";
 const GAP: &str = "  ";
-const REVIEW_VERB: &str = "Decide";
 
-const MARKER: Glyph = Glyph {
-    unicode: "➤",
-    ascii: ">",
-};
 const KEPT_MARK: Glyph = Glyph {
     unicode: "·",
     ascii: "-",
@@ -66,9 +60,7 @@ pub struct PlanView {
     /// The left of the header outside a review, such as `Clean  2.6 GB in 8 targets`.
     title: String,
     questions: usize,
-    /// Each target's plan, cut into its sections.
-    targets: Vec<Vec<Section>>,
-    pass: Pass,
+    outline: Outline,
     /// Shows the current section's details, until the next question.
     expanded: bool,
     /// The first body line in sight.
@@ -95,22 +87,29 @@ impl Reflowed {
     }
 }
 
-/// A run of the short plan's lines between blank lines.
-struct Section {
+/// The plan's sections as the view lays them out, and what the questions did to each. It reads
+/// no key and draws nothing.
+struct Outline {
+    decision: Decision,
+    /// Each target's sections in the order the targets ask, then the sections of no target.
+    targets: Vec<Vec<Listed>>,
+    pass: Pass,
+}
+
+/// A section of the short plan.
+struct Listed {
+    heading: Heading,
     lines: Reflowed,
-    /// The section's listing in the verbose plan, set when the section has a heading.
-    details: Option<Reflowed>,
-    /// Set when the section lists what a question asks about, as the verbose plan words it.
-    heading: Option<Heading>,
+    /// Set when a question asks about the section.
+    marked: Option<Marked>,
     state: State,
 }
 
-/// What a section's first line says, as in `✓ Remove 4 landed worktrees  44.9 MB · deletes 4
-/// branches`.
-struct Heading {
-    verb: String,
-    object: String,
-    size: Option<String>,
+/// A section while its question is asked: the marker stands in place of its heading's sigil.
+struct Marked {
+    lines: Reflowed,
+    /// The section's listing in the verbose plan.
+    details: Reflowed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,8 +124,6 @@ enum State {
 #[derive(Default)]
 struct Pass {
     target: Option<usize>,
-    /// How many of the current target's sections were asked about.
-    asked_in_target: usize,
     current: Option<(usize, usize)>,
     answered: usize,
     deleting: usize,
@@ -151,104 +148,132 @@ struct Body {
     focus_to: usize,
 }
 
-impl PlanView {
-    /// Opens the view on the alternate screen over each target's plan, as `plans` render them
-    /// at each width the view can take, short and verbose.
-    pub fn open<'a>(
+impl Outline {
+    /// Lays out each target's sections, as `sections_at` gives them for a view, at each width
+    /// the view can take, short and verbose.
+    fn new<'a>(
         decision: Decision,
-        title: String,
-        questions: usize,
-        plans: impl Fn(usize, Detail) -> Vec<Box<dyn Render + 'a>>,
-    ) -> io::Result<Self> {
-        let keys = Keys::open()?;
-        termios::tcflush(io::stdin(), QueueSelector::IFlush)?;
-        keys::enter_alternate_screen()?;
-        let texts = |detail| -> Vec<Vec<String>> {
+        view: View,
+        sections_at: impl Fn(View) -> Vec<Vec<Section<'a>>>,
+    ) -> Self {
+        let at_each_width = |detail| -> Vec<(View, Vec<Vec<Section<'a>>>)> {
             (NARROWEST..=WIDEST)
                 .map(|width| {
-                    plans(width, detail)
-                        .iter()
-                        .map(|plan| Styled::new(&**plan, decision).to_string())
-                        .collect()
+                    let view = View {
+                        width,
+                        detail,
+                        ..view
+                    };
+                    (view, sections_at(view))
                 })
                 .collect()
         };
-        let (short, verbose) = (texts(Detail::Short), texts(Detail::Verbose));
-        let targets = (0..short[0].len())
-            .map(|target| {
-                sections(
-                    |width| &short[width - NARROWEST][target],
-                    |width| &verbose[width - NARROWEST][target],
-                    decision,
-                )
+        let (short, verbose) = (at_each_width(Detail::Short), at_each_width(Detail::Verbose));
+        let listed = |target: usize, index: usize, section: &Section| {
+            let heading = section.heading.clone();
+            let lines_at = |width: usize, marked: bool| {
+                let (view, targets) = &short[width - NARROWEST];
+                targets[target]
+                    .get(index)
+                    .map(|section| section_rows(section, *view, marked, decision))
+                    .unwrap_or_default()
+            };
+            let details_at = |width: usize| {
+                let (view, targets) = &verbose[width - NARROWEST];
+                targets[target]
+                    .iter()
+                    .find(|section| section.heading == heading)
+                    .map(|section| section_rows(section, *view, true, decision))
+                    .unwrap_or_default()
+            };
+            let asked = matches!(heading, Heading::Action(_) | Heading::Reviews { .. });
+            let marked = asked.then(|| Marked {
+                lines: Reflowed::new(|width| lines_at(width, true)),
+                details: Reflowed::new(details_at),
+            });
+            Listed {
+                lines: Reflowed::new(|width| lines_at(width, false)),
+                marked,
+                heading,
+                state: State::Unasked,
+            }
+        };
+        let targets = short[0]
+            .1
+            .iter()
+            .enumerate()
+            .map(|(target, sections)| {
+                sections
+                    .iter()
+                    .enumerate()
+                    .map(|(index, section)| listed(target, index, section))
+                    .collect()
             })
             .collect();
-        Ok(Self {
-            keys,
+        Self {
             decision,
-            title,
-            questions,
             targets,
             pass: Pass::default(),
-            expanded: false,
-            top: 0,
-            width: keys::layout_width(),
-            size: keys::size(),
-        })
+        }
     }
 
-    /// Marks the section `question` asks about; a review's later questions stay on its section.
+    fn restart(&mut self) {
+        self.pass = Pass::default();
+        for section in self.targets.iter_mut().flatten() {
+            section.state = State::Unasked;
+        }
+    }
+
+    fn start_target(&mut self) {
+        self.finish_reviews();
+        self.pass.target = Some(self.pass.target.map_or(0, |target| target + 1));
+    }
+
+    /// Marks the section of the current target that `question` asks about; a review's later
+    /// questions stay on the reviews.
     fn arrive(&mut self, question: Question) {
-        let in_review = self
-            .current_heading()
-            .is_some_and(|heading| heading.verb == REVIEW_VERB);
-        let confirms_delete = matches!(question, Question::Confirm(DELETE_QUESTION));
-        if confirms_delete || (in_review && matches!(question, Question::Choose(..))) {
+        let asked_about = self.pass.target.and_then(|target| {
+            let section = self.targets[target]
+                .iter()
+                .position(|section| section.heading.is_asked_by(question))?;
+            Some((target, section))
+        });
+        if asked_about.is_some() && asked_about == self.pass.current {
             return;
         }
         self.finish_reviews();
-        let Some(target) = self.pass.target else {
-            return;
-        };
-        let next = self.targets[target]
-            .iter()
-            .enumerate()
-            .filter(|(_, section)| section.heading.is_some())
-            .nth(self.pass.asked_in_target)
-            .map(|(index, _)| index);
-        if let Some(section) = next {
-            self.pass.asked_in_target += 1;
-            self.pass.current = Some((target, section));
+        if let Some((target, section)) = asked_about {
+            self.pass.current = asked_about;
             self.targets[target][section].state = State::Asked;
         }
-    }
-
-    fn current_heading(&self) -> Option<&Heading> {
-        let (target, section) = self.pass.current?;
-        self.targets[target][section].heading.as_ref()
     }
 
     /// Takes `answer`: folds a yes or no question's section, and counts what was answered.
     fn settle(&mut self, question: Question, answer: Answer) {
         self.pass.notes.clear();
-        let confirms_delete = matches!(question, Question::Confirm(DELETE_QUESTION));
-        match answer {
-            Answer::Confirmed(yes) if confirms_delete => {
+        match (question, answer) {
+            (Question::ConfirmDelete(_), Answer::Confirmed(yes)) => {
                 if yes {
                     self.pass.deleting += 1;
                     self.pass.answered += 1;
                 }
             }
-            Answer::Confirmed(yes) => {
+            (_, Answer::Confirmed(yes)) => {
                 if let Some((target, section)) = self.pass.current {
                     self.targets[target][section].state = State::Answered(yes);
                 }
                 self.pass.answered += 1;
             }
-            Answer::Chosen(Choice::Keep) => self.pass.answered += 1,
-            Answer::Chosen(Choice::KeepWithNext(after)) => self.pass.answered += 1 + after,
-            Answer::Chosen(_) => {}
+            (_, Answer::Chosen(Choice::Keep)) => self.pass.answered += 1,
+            (_, Answer::Chosen(Choice::KeepWithNext(after))) => self.pass.answered += 1 + after,
+            (_, Answer::Chosen(_)) => {}
         }
+    }
+
+    /// Takes an answer given before going back, without asking.
+    fn replay(&mut self, question: Question, answer: Answer) {
+        self.arrive(question);
+        self.settle(question, answer);
     }
 
     /// Folds the reviews once the questions move past them, and shows the plan again.
@@ -257,11 +282,7 @@ impl PlanView {
             return;
         };
         let section = &mut self.targets[target][section];
-        let is_review = section
-            .heading
-            .as_ref()
-            .is_some_and(|heading| heading.verb == REVIEW_VERB);
-        if is_review && section.state == State::Asked {
+        if matches!(section.heading, Heading::Reviews { .. }) && section.state == State::Asked {
             self.pass.review = None;
             section.state = State::Reviewed {
                 deleting: self.pass.deleting,
@@ -269,8 +290,25 @@ impl PlanView {
         }
     }
 
-    /// The review's card, or the plan with each answered section folded, at `width` columns.
-    fn body(&self, width: usize) -> Body {
+    fn review(&mut self, heading: &str, card: &dyn Reflow) {
+        let lines = Reflowed::new(|width| {
+            let card = Styled::new(&*card.at(width), self.decision).to_string();
+            rows(&card, width).collect()
+        });
+        self.pass.review = Some((heading.to_owned(), lines));
+    }
+
+    fn note(&mut self, value: &dyn Reflow) {
+        let lines = Reflowed::new(|width| {
+            let note = Styled::new(&*value.at(width), self.decision).to_string();
+            rows(&note, width).filter(|line| !line.is_empty()).collect()
+        });
+        self.pass.notes.push(lines);
+    }
+
+    /// The review's card, or the plan with each answered section folded, at `width` columns;
+    /// `expanded` shows the current section's details.
+    fn body(&self, width: usize, expanded: bool) -> Body {
         if let Some((_, card)) = &self.pass.review {
             let lines: Vec<String> = [String::new()]
                 .into_iter()
@@ -302,12 +340,13 @@ impl PlanView {
             });
         for (at, section) in sections {
             let current = self.pass.current == Some(at);
-            let lines = match (section.folded(self.decision), &section.details) {
+            let lines = match (section.folded(self.decision), &section.marked) {
                 (Some(line), _) => rows(&line, width).collect(),
-                (None, Some(details)) if current && self.expanded => details.at(width).to_vec(),
+                (None, Some(marked)) if current && expanded => marked.details.at(width).to_vec(),
+                (None, Some(marked)) if current => marked.lines.at(width).to_vec(),
                 (None, _) => section.lines.at(width).to_vec(),
             };
-            let one_line = section.heading.is_some() && !(current && self.expanded);
+            let one_line = section.marked.is_some() && !(current && expanded);
             let separate = body.lines.len() > 1;
             if !one_line || one_line_from.is_none() {
                 if separate {
@@ -316,22 +355,47 @@ impl PlanView {
                 one_line_from = one_line.then_some(body.lines.len() - 1);
             }
             let start = body.lines.len() - 1;
+            body.lines.extend(lines);
             if current {
-                body.lines.extend(marked(lines, self.decision));
                 body.current_from = start;
                 body.focus_from = one_line_from.unwrap_or(start);
                 body.focus_to = body.lines.len();
-            } else {
-                body.lines.extend(lines);
             }
         }
         body
+    }
+}
+
+impl PlanView {
+    /// Opens the view on the alternate screen over each target's sections, as `sections_at`
+    /// gives them for `view` at another width or detail.
+    pub fn open<'a>(
+        decision: Decision,
+        title: String,
+        questions: usize,
+        view: View,
+        sections_at: impl Fn(View) -> Vec<Vec<Section<'a>>>,
+    ) -> io::Result<Self> {
+        let keys = Keys::open()?;
+        termios::tcflush(io::stdin(), QueueSelector::IFlush)?;
+        keys::enter_alternate_screen()?;
+        Ok(Self {
+            keys,
+            decision,
+            title,
+            questions,
+            outline: Outline::new(decision, view, sections_at),
+            expanded: false,
+            top: 0,
+            width: keys::layout_width(),
+            size: keys::size(),
+        })
     }
 
     /// Brings the current section into sight, with the folded lines above it when they fit, or
     /// the question when it scrolls with the body.
     fn focus(&mut self, footer: &Footer) {
-        let body = self.body(self.width);
+        let body = self.outline.body(self.width, self.expanded);
         let height = self.body_height(footer);
         self.top = if !footer.scrolled.is_empty() {
             body.lines.len() + 1
@@ -358,6 +422,7 @@ impl PlanView {
 
     fn footer(&self, question: &str, choices: &List<Answer>) -> Footer {
         let mut asked: Vec<String> = self
+            .outline
             .pass
             .notes
             .iter()
@@ -385,16 +450,17 @@ impl PlanView {
     /// beside it. A review's worktree is cut to fit, as the card names it in full.
     fn header(&self) -> Vec<String> {
         let strong = self.decision.style(style::HEADING);
-        let number = (self.pass.answered + 1).min(self.questions);
+        let number = (self.outline.pass.answered + 1).min(self.questions);
         let right = format!("question {number} of {}", self.questions);
-        let (name, rest) = match &self.pass.review {
+        let review = &self.outline.pass.review;
+        let (name, rest) = match review {
             Some((heading, _)) => heading.split_once(GAP).unwrap_or((heading, "")),
             None => self.title.split_once(GAP).unwrap_or((&self.title, "")),
         };
         let beside = self
             .width
             .saturating_sub(measure_text_width(name) + 2 * GAP.len() + measure_text_width(&right));
-        let cut_to_fit = self.pass.review.is_some() && beside >= SHORTEST_WORKTREE;
+        let cut_to_fit = review.is_some() && beside >= SHORTEST_WORKTREE;
         let one_row = measure_text_width(rest) <= beside || cut_to_fit;
         let room = if one_row {
             beside
@@ -429,7 +495,8 @@ impl PlanView {
     fn hint(&self) -> Vec<String> {
         let decision = self.decision;
         let hint = decision.style(style::HINT);
-        let details = self.pass.review.is_none().then(|| "V Details".to_owned());
+        let in_review = self.outline.pass.review.is_some();
+        let details = (!in_review).then(|| "V Details".to_owned());
         let keys = [decision.glyph(MOVE_KEYS).to_owned(), "Enter".to_owned()]
             .into_iter()
             .chain(details)
@@ -459,7 +526,7 @@ impl PlanView {
     fn frame(&mut self, question: &str, choices: &List<Answer>) -> String {
         let footer = self.footer(question, choices);
         let height = self.body_height(&footer);
-        let mut body = self.body(self.width).lines;
+        let mut body = self.outline.body(self.width, self.expanded).lines;
         if !footer.scrolled.is_empty() {
             body.push(String::new());
             body.extend(footer.scrolled);
@@ -499,37 +566,23 @@ impl Ask for PlanView {
     }
 
     fn restart(&mut self) {
-        self.pass = Pass::default();
-        for section in self.targets.iter_mut().flatten() {
-            section.state = State::Unasked;
-        }
+        self.outline.restart();
     }
 
     fn start_target(&mut self) {
-        self.finish_reviews();
-        self.pass.target = Some(self.pass.target.map_or(0, |target| target + 1));
-        self.pass.asked_in_target = 0;
+        self.outline.start_target();
     }
 
     fn review(&mut self, heading: &str, card: &dyn Reflow) {
-        let lines = Reflowed::new(|width| {
-            let card = Styled::new(&*card.at(width), self.decision).to_string();
-            rows(&card, width).collect()
-        });
-        self.pass.review = Some((heading.to_owned(), lines));
+        self.outline.review(heading, card);
     }
 
     fn note(&mut self, value: &dyn Reflow) {
-        let lines = Reflowed::new(|width| {
-            let note = Styled::new(&*value.at(width), self.decision).to_string();
-            rows(&note, width).filter(|line| !line.is_empty()).collect()
-        });
-        self.pass.notes.push(lines);
+        self.outline.note(value);
     }
 
     fn replay(&mut self, question: Question, answer: Answer) {
-        self.arrive(question);
-        self.settle(question, answer);
+        self.outline.replay(question, answer);
     }
 
     fn ask(
@@ -538,10 +591,12 @@ impl Ask for PlanView {
         selected: Option<Answer>,
         can_go_back: bool,
     ) -> Result<Reply> {
-        self.arrive(question);
+        self.outline.arrive(question);
         self.expanded = false;
         let options: Vec<Answer> = match question {
-            Question::Confirm(_) => vec![Answer::Confirmed(true), Answer::Confirmed(false)],
+            Question::Confirm(_) | Question::ConfirmDelete(_) => {
+                vec![Answer::Confirmed(true), Answer::Confirmed(false)]
+            }
             Question::Choose(_, choices) => choices.iter().copied().map(Answer::Chosen).collect(),
         };
         let safe = question.safe_answer();
@@ -574,7 +629,7 @@ impl Ask for PlanView {
                 Key::CtrlC => break Reply::Stop,
                 _ if too_small.is_some() => {}
                 Key::Backspace if can_go_back => break Reply::Back,
-                Key::Char('v') if self.pass.review.is_none() => {
+                Key::Char('v') if self.outline.pass.review.is_none() => {
                     self.expanded = !self.expanded;
                     self.focus(&self.footer(&text, &choices));
                 }
@@ -592,141 +647,61 @@ impl Ask for PlanView {
             }
         };
         if let Reply::Answered(answer) = reply {
-            self.settle(question, answer);
+            self.outline.settle(question, answer);
         }
         Ok(reply)
     }
 }
 
-impl Section {
+impl Listed {
     /// The one line an answered section folds to, `None` while it shows in full.
     fn folded(&self, decision: Decision) -> Option<String> {
-        let heading = self.heading.as_ref()?;
         let done = decision.style(style::DONE);
         let muted = decision.style(style::MUTED);
         let done_mark = decision.glyph(style::DONE_MARK);
-        let size = heading
-            .size
-            .as_ref()
-            .map(|size| format!("{GAP}{size}"))
-            .unwrap_or_default();
-        match self.state {
-            State::Unasked | State::Asked => None,
-            State::Answered(true) => Some(format!(
-                "{done}{done_mark} Will {} {}{size}{done:#}",
-                heading.verb.to_lowercase(),
-                heading.object
-            )),
-            State::Answered(false) => {
-                let declined = match heading.verb.as_str() {
-                    "Remove" => "Will keep".to_owned(),
-                    verb => format!("Won't {}", verb.to_lowercase()),
-                };
-                Some(format!(
-                    "{muted}{} {declined} {}{muted:#}",
-                    decision.glyph(KEPT_MARK),
-                    heading.object
-                ))
-            }
-            State::Reviewed { deleting } => {
-                let worktrees = heading
-                    .object
-                    .split(' ')
-                    .find_map(|word| word.parse::<usize>().ok())
+        match (&self.heading, self.state) {
+            (Heading::Action(action), State::Answered(true)) => {
+                let size = action
+                    .size
+                    .as_ref()
+                    .map(|size| format!("{GAP}{size}"))
                     .unwrap_or_default();
                 Some(format!(
-                    "{done}{done_mark} Decided {}: deleting {deleting}, keeping {}{done:#}",
-                    heading.object,
-                    worktrees.saturating_sub(deleting)
+                    "{done}{done_mark} {}{size}{done:#}",
+                    action.accepted()
                 ))
             }
+            (Heading::Action(action), State::Answered(false)) => Some(format!(
+                "{muted}{} {}{muted:#}",
+                decision.glyph(KEPT_MARK),
+                action.declined()
+            )),
+            (Heading::Reviews { count, .. }, State::Reviewed { deleting }) => Some(format!(
+                "{done}{done_mark} Decided on {}: deleting {deleting}, keeping {}{done:#}",
+                display::count(*count, "worktree"),
+                count.saturating_sub(deleting)
+            )),
+            _ => None,
         }
     }
 }
 
-/// A section's `lines`, with the marker in place of its sigil.
-fn marked(mut lines: Vec<String>, decision: Decision) -> Vec<String> {
-    let marker = decision.style(style::SELECTED.bold());
-    if let Some(first) = lines.first_mut()
-        && let Some(after_sigil) = first.find(' ')
+/// The rows of `section` at `view`, with the marker in place of its heading's sigil when
+/// `marked`.
+fn section_rows(section: &Section, view: View, marked: bool, decision: Decision) -> Vec<String> {
+    let mark = marked.then_some((style::SELECTED_MARK, style::SELECTED.bold()));
+    let text = Styled::new(&section.lines(view, mark), decision).to_string();
+    let mut rows: Vec<String> = rows(&text, view.width).collect();
+    let glyph = decision.glyph(style::SELECTED_MARK);
+    // A row cut to the width lost its styles, the marker's too.
+    if marked
+        && let Some(first) = rows.first_mut()
+        && let Some(rest) = first.strip_prefix(glyph)
     {
-        *first = format!(
-            "{marker}{}{marker:#}{}",
-            decision.glyph(MARKER),
-            &first[after_sigil..]
-        );
+        let marker = decision.style(style::SELECTED.bold());
+        *first = format!("{marker}{glyph}{marker:#}{rest}");
     }
-    lines
-}
-
-/// A target's short plan, as `short_at` renders it at a width, cut at blank lines; a section
-/// whose first line starts with the done or question sigil lists what a question asks about, and
-/// takes its details and heading from the verbose plan's section in the same place among those.
-fn sections<'a>(
-    short_at: impl Fn(usize) -> &'a str,
-    verbose_at: impl Fn(usize) -> &'a str,
-    decision: Decision,
-) -> Vec<Section> {
-    let sigils = [
-        decision.glyph(style::DONE_MARK),
-        decision.glyph(style::QUESTION_MARK),
-    ];
-    let plain = |section: &[String], at: usize| {
-        section
-            .get(at)
-            .map(|line| strip_ansi_codes(line).into_owned())
-    };
-    let heading_of = |section: &[String]| {
-        let first = plain(section, 0).unwrap_or_default();
-        sigils
-            .iter()
-            .find_map(|sigil| first.strip_prefix(sigil)?.strip_prefix(' '))
-            .map(|text| heading(text, plain(section, 1).as_deref()))
-    };
-    let short = cut(short_at);
-    let verbose = cut(verbose_at);
-    let mut verbose_headed = verbose[WIDEST - NARROWEST]
-        .iter()
-        .enumerate()
-        .filter_map(|(index, section)| Some((index, heading_of(section)?)));
-    short[WIDEST - NARROWEST]
-        .iter()
-        .enumerate()
-        .map(|(index, section)| {
-            let at_each_width = |by_width: &[Vec<Vec<String>>], index: usize| {
-                Reflowed::new(|width| {
-                    by_width[width - NARROWEST]
-                        .get(index)
-                        .cloned()
-                        .unwrap_or_default()
-                })
-            };
-            let (details, heading) = match heading_of(section).and_then(|_| verbose_headed.next()) {
-                Some((index, heading)) => (Some(at_each_width(&verbose, index)), Some(heading)),
-                None => (None, None),
-            };
-            Section {
-                lines: at_each_width(&short, index),
-                details,
-                heading,
-                state: State::Unasked,
-            }
-        })
-        .collect()
-}
-
-/// The sections of the plan `plan_at` renders at each width, cut at blank lines into rows.
-fn cut<'a>(plan_at: impl Fn(usize) -> &'a str) -> Vec<Vec<Vec<String>>> {
-    (NARROWEST..=WIDEST)
-        .map(|width| {
-            plan_at(width)
-                .split("\n\n")
-                .map(|text| text.trim_matches('\n'))
-                .filter(|text| !text.is_empty())
-                .map(|text| rows(text, width).collect())
-                .collect()
-        })
-        .collect()
+    rows
 }
 
 /// The lines of `text` as the frame's rows at `width` columns: a line wider than that loses its
@@ -747,21 +722,6 @@ fn question_rows(question: &str, width: usize, decision: Decision) -> Vec<String
         .iter()
         .flat_map(|line| rows(line, width))
         .collect()
-}
-
-/// The heading in `text`, with its details on `next`, the section's second line, when they
-/// don't fit beside it.
-fn heading(text: &str, next: Option<&str>) -> Heading {
-    let (title, details) = text
-        .split_once(GAP)
-        .unwrap_or_else(|| (text, next.map_or("", str::trim_start)));
-    let (verb, object) = title.split_once(' ').unwrap_or((title, ""));
-    let size = details.split(" · ").next().filter(|size| !size.is_empty());
-    Heading {
-        verb: verb.to_owned(),
-        object: object.to_owned(),
-        size: size.map(str::to_owned),
-    }
 }
 
 /// The header's left for a plan of `size` over `targets` targets with a question.
@@ -790,5 +750,369 @@ impl std::fmt::Display for Answer {
             Answer::Confirmed(false) => f.write_str("No"),
             Answer::Chosen(choice) => choice.fmt(f),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::size::Size;
+    use crate::target::{Action, Verb};
+
+    const VIEW: View = View {
+        width: 80,
+        dry_run: false,
+        detail: Detail::Short,
+        plan_view: true,
+    };
+    const REMOVE: Question = Question::Confirm("Remove 4 merged worktrees?");
+    const RUN: Question = Question::Confirm("Run brew autoremove?");
+
+    fn merged() -> Heading {
+        Heading::Action(Action {
+            verb: Verb::Remove,
+            object: "4 merged worktrees".to_owned(),
+            size: Some("44.9 MB".to_owned()),
+            more: vec!["and their 4 branches".to_owned()],
+        })
+    }
+
+    fn reviews() -> Heading {
+        Heading::Reviews {
+            count: 5,
+            size: Size {
+                bytes: 2_000,
+                is_lower_bound: false,
+            },
+        }
+    }
+
+    fn stale() -> Heading {
+        Heading::Action(Action {
+            verb: Verb::CleanUp,
+            object: "git's records of deleted worktrees in 2 repositories".to_owned(),
+            size: None,
+            more: Vec::new(),
+        })
+    }
+
+    fn brew() -> Heading {
+        run("brew autoremove")
+    }
+
+    fn run(title: &str) -> Heading {
+        Heading::Action(Action {
+            verb: Verb::Run,
+            object: title.to_owned(),
+            size: Some("size unknown until it runs".to_owned()),
+            more: Vec::new(),
+        })
+    }
+
+    /// A section that lists one row under its heading past the short plan.
+    fn listing(heading: Heading, view: View) -> Section<'static> {
+        Section::new(heading, move |f, _| match view.detail {
+            Detail::Short => Ok(()),
+            Detail::Items | Detail::Verbose => writeln!(f, "  listed at {} columns", view.width),
+        })
+    }
+
+    fn plain(line: &'static str) -> Section<'static> {
+        Section::new(Heading::Plain, move |f, _| writeln!(f, "{line}"))
+    }
+
+    /// The worktrees target with its merged question and five reviews, then brew autoremove.
+    fn outline() -> Outline {
+        Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![
+                vec![
+                    plain("Only 1 of 3 repositories: app"),
+                    listing(merged(), view),
+                    listing(reviews(), view),
+                    plain("Couldn't check"),
+                ],
+                vec![listing(brew(), view)],
+            ]
+        })
+    }
+
+    fn plan(outline: &Outline) -> Vec<String> {
+        outline.body(80, false).lines
+    }
+
+    #[test]
+    fn a_question_marks_the_section_of_its_target_that_it_asks_about() {
+        let mut outline = outline();
+
+        outline.start_target();
+        outline.arrive(REMOVE);
+
+        assert_eq!(
+            plan(&outline),
+            [
+                "",
+                "Only 1 of 3 repositories: app",
+                "",
+                "> Remove 4 merged worktrees  44.9 MB · and their 4 branches",
+                "? 5 worktrees need your decision  2.0 kB",
+                "",
+                "Couldn't check",
+                "",
+                "+ Run brew autoremove  size unknown until it runs",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_question_finds_its_section_by_what_it_asks_about_not_by_its_place() {
+        let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![vec![listing(reviews(), view), listing(merged(), view)]]
+        });
+
+        outline.start_target();
+        outline.arrive(REMOVE);
+
+        assert_eq!(
+            plan(&outline),
+            [
+                "",
+                "? 5 worktrees need your decision  2.0 kB",
+                "> Remove 4 merged worktrees  44.9 MB · and their 4 branches",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_yes_folds_the_section_to_what_will_happen_with_its_size() {
+        let mut outline = outline();
+
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(true));
+
+        assert_eq!(
+            plan(&outline)[3],
+            "+ Will remove 4 merged worktrees  44.9 MB"
+        );
+    }
+
+    #[test]
+    fn a_no_folds_a_removal_to_what_is_kept_and_a_command_to_what_wont_run() {
+        let mut outline = outline();
+
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(false));
+        outline.start_target();
+        outline.replay(RUN, Answer::Confirmed(false));
+
+        assert_eq!(
+            plan(&outline),
+            [
+                "",
+                "Only 1 of 3 repositories: app",
+                "",
+                "- Will keep 4 merged worktrees",
+                "? 5 worktrees need your decision  2.0 kB",
+                "",
+                "Couldn't check",
+                "",
+                "- Won't run brew autoremove",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_yes_without_a_size_folds_to_what_will_happen_alone() {
+        let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![vec![listing(stale(), view)]]
+        });
+
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(true));
+
+        assert_eq!(
+            plan(&outline),
+            [
+                "",
+                "+ Will clean up git's records of deleted worktrees in 2 repositories"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_no_to_a_title_with_two_spaces_folds_to_the_whole_title() {
+        let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![vec![listing(run("sweep  caches"), view)]]
+        });
+
+        outline.start_target();
+        outline.replay(RUN, Answer::Confirmed(false));
+
+        assert_eq!(plan(&outline), ["", "- Won't run sweep  caches"]);
+    }
+
+    #[test]
+    fn a_fold_wider_than_the_view_breaks_at_its_width_with_its_title_whole() {
+        let title =
+            "sweep the caches of every simulator, runtime and device support folder on this Mac";
+        let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![vec![listing(run(title), view)]]
+        });
+
+        outline.start_target();
+        outline.replay(RUN, Answer::Confirmed(true));
+
+        assert_eq!(
+            plan(&outline),
+            [
+                "",
+                "+ Will run sweep the caches of every simulator, runtime and device support folde",
+                "r on this Mac  size unknown until it runs",
+            ]
+        );
+    }
+
+    const REVIEW: Question = Question::Choose(
+        "What should happen to this worktree?",
+        &[Choice::Keep, Choice::KeepWithNext(3), Choice::Delete],
+    );
+    const DELETE: Question = Question::ConfirmDelete("Delete this worktree?");
+
+    #[test]
+    fn the_reviews_fold_to_how_many_are_deleted_and_kept_once_the_questions_move_on() {
+        let mut outline = outline();
+
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(true));
+        outline.replay(REVIEW, Answer::Chosen(Choice::Delete));
+        outline.replay(DELETE, Answer::Confirmed(true));
+        outline.replay(REVIEW, Answer::Chosen(Choice::KeepWithNext(3)));
+        outline.start_target();
+        outline.arrive(RUN);
+
+        assert_eq!(
+            plan(&outline),
+            [
+                "",
+                "Only 1 of 3 repositories: app",
+                "",
+                "+ Will remove 4 merged worktrees  44.9 MB",
+                "+ Decided on 5 worktrees: deleting 1, keeping 4",
+                "",
+                "Couldn't check",
+                "",
+                "> Run brew autoremove  size unknown until it runs",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_review_keeps_the_reviews_marked_until_another_section_is_asked_about() {
+        let mut outline = outline();
+
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(false));
+        outline.replay(REVIEW, Answer::Chosen(Choice::Delete));
+        outline.replay(DELETE, Answer::Confirmed(false));
+        outline.arrive(REVIEW);
+
+        assert_eq!(
+            plan(&outline)[3..5],
+            [
+                "- Will keep 4 merged worktrees",
+                "> 5 worktrees need your decision  2.0 kB",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_answered_count_takes_each_yes_or_no_each_review_decided_and_the_reviews_kept_with_one() {
+        let mut outline = outline();
+        let mut answered = Vec::new();
+        let mut replay = |outline: &mut Outline, question, answer| {
+            outline.replay(question, answer);
+            answered.push(outline.pass.answered);
+        };
+
+        outline.start_target();
+        replay(&mut outline, REMOVE, Answer::Confirmed(false));
+        replay(&mut outline, REVIEW, Answer::Chosen(Choice::Delete));
+        replay(&mut outline, DELETE, Answer::Confirmed(false));
+        replay(&mut outline, REVIEW, Answer::Chosen(Choice::Delete));
+        replay(&mut outline, DELETE, Answer::Confirmed(true));
+        replay(
+            &mut outline,
+            REVIEW,
+            Answer::Chosen(Choice::KeepWithNext(3)),
+        );
+        outline.start_target();
+        replay(&mut outline, RUN, Answer::Confirmed(true));
+
+        assert_eq!(answered, [1, 1, 1, 1, 2, 6, 7]);
+    }
+
+    #[test]
+    fn the_details_show_the_marked_sections_verbose_listing_apart_from_the_sections_around_it() {
+        let mut outline = outline();
+
+        outline.start_target();
+        outline.arrive(REMOVE);
+
+        assert_eq!(
+            outline.body(60, true).lines,
+            [
+                "",
+                "Only 1 of 3 repositories: app",
+                "",
+                "> Remove 4 merged worktrees  44.9 MB · and their 4 branches",
+                "  listed at 60 columns",
+                "",
+                "? 5 worktrees need your decision  2.0 kB",
+                "",
+                "Couldn't check",
+                "",
+                "+ Run brew autoremove  size unknown until it runs",
+            ]
+        );
+    }
+
+    #[test]
+    fn going_back_shows_every_section_in_full_again() {
+        let mut outline = outline();
+        let unanswered = plan(&outline);
+
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(true));
+        outline.replay(REVIEW, Answer::Chosen(Choice::Keep));
+        outline.restart();
+
+        assert_eq!(plan(&outline), unanswered);
+        assert_eq!(outline.pass.answered, 0);
+    }
+
+    #[test]
+    fn a_marked_heading_wider_than_the_view_keeps_the_marker_in_colour() {
+        let colour = Decision {
+            colour: true,
+            unicode: false,
+        };
+        let mut outline = Outline::new(colour, VIEW, |view| vec![vec![listing(stale(), view)]]);
+
+        outline.start_target();
+        outline.arrive(REMOVE);
+
+        assert_eq!(
+            outline.body(80, false).lines[1..],
+            [
+                "\x1b[1m\x1b[36m>\x1b[0m \x1b[1mClean up git's records of deleted \
+              worktrees in 2 repositories\x1b[0m"
+            ]
+        );
+        assert_eq!(
+            outline.body(40, false).lines[1..],
+            [
+                "\x1b[1m\x1b[36m>\x1b[0m Clean up git's records of deleted work",
+                "trees in 2 repositories",
+            ]
+        );
     }
 }

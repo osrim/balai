@@ -19,13 +19,13 @@ use crate::worktrees;
 #[derive(Debug, Default)]
 pub struct Summary {
     pub asked: bool,
-    /// Worktrees removed, landed ones and reviews.
+    /// Worktrees removed, merged ones and reviews.
     pub removed: usize,
     /// The folders of the worktrees removed.
     pub removed_worktrees: Vec<PathBuf>,
     pub removed_reviews: usize,
-    /// Landed worktrees left in place because the landed question wasn't answered yes.
-    pub kept_landed: usize,
+    /// Merged worktrees left in place because the merged question wasn't answered yes.
+    pub kept_merged: usize,
     pub kept_reviews: usize,
     /// Reviews no answer reached: kept with the rest of the queue, or after Ctrl-C.
     pub unreviewed: usize,
@@ -43,7 +43,7 @@ pub struct DeletedBranch {
     pub name: String,
 }
 
-/// Asks the landed question; false when the plan has none to ask.
+/// Asks the merged question; false when the plan has none to ask.
 pub fn ask(plan: &Plan, prompt: &mut dyn Prompt, summary: &mut Summary) -> Result<bool> {
     let Some(heading) = plan.remove_heading() else {
         return Ok(false);
@@ -52,16 +52,16 @@ pub fn ask(plan: &Plan, prompt: &mut dyn Prompt, summary: &mut Summary) -> Resul
     prompt.confirm(&format!("{heading}?"))
 }
 
-/// Removes the landed worktrees and prunes the stale records, as a yes to the landed question
+/// Removes the merged worktrees and prunes the stale records, as a yes to the merged question
 /// allows.
 pub fn run(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary: &mut Summary) {
-    summary.kept_landed = 0;
-    remove_landed(plan, home, applying, summary);
+    summary.kept_merged = 0;
+    remove_merged(plan, home, applying, summary);
     prune_records(&plan.repositories_with_stale_records(), summary);
 }
 
-/// Removes each landed worktree in plan order, reporting each one as it starts and ends.
-fn remove_landed(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary: &mut Summary) {
+/// Removes each merged worktree in plan order, reporting each one as it starts and ends.
+fn remove_merged(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary: &mut Summary) {
     if plan.to_remove.is_empty() {
         return;
     }
@@ -80,10 +80,10 @@ fn remove_landed(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary:
                 display::folder(&identity.path, home)
             ));
         }
-        let landed = Authorization::Landed {
+        let merged = Authorization::Merged {
             keeps_branch: plan.kept_branch(candidate).is_some(),
         };
-        let outcome = worktree_removal::remove(identity, landed, home);
+        let outcome = worktree_removal::remove(identity, merged, home);
         applying.progress().finished(index);
         if !leaves_rows && (on_terminal || !matches!(outcome, Outcome::Removed { .. })) {
             applying.report(&removals.ended(index, &outcome, on_terminal));
@@ -92,7 +92,7 @@ fn remove_landed(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary:
     }
 }
 
-/// The landed removals as the record of the run names them, in columns (SPEC section 7).
+/// The merged removals as the record of the run names them, in columns (SPEC section 7).
 struct Removals {
     rows: Vec<Row>,
     repository_width: usize,
@@ -352,7 +352,7 @@ impl Summary {
     /// Counts every planned worktree as kept until the run answers for it.
     pub fn for_plan(plan: &Plan) -> Self {
         Self {
-            kept_landed: plan.to_remove.len(),
+            kept_merged: plan.to_remove.len(),
             unreviewed: plan.reviews.len(),
             kept_worktrees: plan
                 .to_remove
@@ -372,7 +372,7 @@ impl Summary {
     /// The Kept line's clauses, each a unit it may wrap between; empty when nothing was kept.
     fn kept_clauses(&self) -> Vec<String> {
         let clauses: Vec<String> = [
-            (self.kept_landed, "merged worktree", ""),
+            (self.kept_merged, "merged worktree", ""),
             (self.kept_reviews, "worktree", " you decided on"),
             (self.unreviewed, "undecided worktree", ""),
         ]
@@ -416,15 +416,15 @@ impl Summary {
 
     /// What was removed, each kind with the verb of its outcome line; `None` when nothing was.
     fn removed_clauses(&self) -> Option<String> {
-        let landed = self.removed - self.removed_reviews;
+        let merged = self.removed - self.removed_reviews;
         let reviewed = format!("{} you chose", count(self.removed_reviews, "worktree"));
-        match (landed, self.removed_reviews) {
+        match (merged, self.removed_reviews) {
             (0, 0) => None,
             (0, _) => Some(format!("Deleted {reviewed}")),
-            (_, 0) => Some(format!("Removed {}", count(landed, "merged worktree"))),
+            (_, 0) => Some(format!("Removed {}", count(merged, "merged worktree"))),
             (_, _) => Some(format!(
                 "Removed {} and deleted {reviewed}",
-                count(landed, "merged worktree")
+                count(merged, "merged worktree")
             )),
         }
     }
@@ -662,10 +662,10 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         );
     }
 
-    fn kept(kept_landed: usize, kept_reviews: usize, unreviewed: usize) -> Summary {
+    fn kept(kept_merged: usize, kept_reviews: usize, unreviewed: usize) -> Summary {
         Summary {
             asked: true,
-            kept_landed,
+            kept_merged,
             kept_reviews,
             unreviewed,
             ..Summary::default()
@@ -689,7 +689,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     #[test]
-    fn the_kept_line_counts_landed_reviewed_and_unreviewed_worktrees_in_that_order() {
+    fn the_kept_line_counts_merged_reviewed_and_unreviewed_worktrees_in_that_order() {
         for (summary, line) in [
             (
                 kept(0, 3, 28),
@@ -746,7 +746,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     #[test]
-    fn no_at_the_landed_question_keeps_the_landed_worktrees() {
+    fn no_at_the_merged_question_keeps_the_merged_worktrees() {
         let fixture = Fixture::new();
         fixture.worktree("first");
         fixture.worktree("second");
@@ -760,7 +760,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             &mut summary,
         );
 
-        assert_eq!(summary.kept_landed, 2);
+        assert_eq!(summary.kept_merged, 2);
         assert_eq!(
             report(&summary),
             "\nNothing removed.\nKept 2 merged worktrees.\n"
@@ -768,7 +768,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     #[test]
-    fn yes_at_the_landed_question_keeps_no_landed_worktree() {
+    fn yes_at_the_merged_question_keeps_no_merged_worktree() {
         let fixture = Fixture::new();
         fixture.worktree("first");
         let plan = fixture.plan();
@@ -781,7 +781,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             &mut summary,
         );
 
-        assert_eq!(summary.kept_landed, 0);
+        assert_eq!(summary.kept_merged, 0);
         assert!(!report(&summary).contains("Kept"), "{}", report(&summary));
     }
 
@@ -1094,7 +1094,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     #[test]
-    fn yes_removes_each_landed_worktree_and_its_branch() {
+    fn yes_removes_each_merged_worktree_and_its_branch() {
         let fixture = Fixture::new();
         let first = fixture.worktree("first");
         let second = fixture.worktree("second");
@@ -1316,7 +1316,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     #[test]
     fn keeps_the_branch_the_plan_keeps_after_its_other_checkout_switched_away() {
         let fixture = Fixture::new();
-        let landed = fixture.worktree("shared");
+        let merged = fixture.worktree("shared");
         let other = fixture.home.join("worktrees/other");
         git(
             &fixture.repo,
@@ -1330,14 +1330,14 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
-        assert!(!landed.exists());
+        assert!(!merged.exists());
         assert!(fixture.has_branch("shared"));
         assert!(summary.failures.is_empty(), "{summary}");
         assert!(summary.deleted_branches.is_empty(), "{summary}");
     }
 
     #[test]
-    fn keeps_the_local_default_branch_that_proved_a_worktree_landed() {
+    fn keeps_the_local_default_branch_that_proved_a_worktree_merged() {
         let fixture = Fixture::new();
         git(&fixture.repo, &["switch", "-q", "-c", "other"]);
         let path = fixture.home.join("worktrees/main");
@@ -1385,7 +1385,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     #[test]
-    fn keeps_the_default_branch_of_a_worktree_a_merged_pull_request_landed_after_a_failed_fetch() {
+    fn keeps_the_default_branch_of_a_worktree_merged_by_a_pull_request_after_a_failed_fetch() {
         let fixture = Fixture::new();
         git(
             &fixture.repo,
@@ -1421,7 +1421,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     #[test]
-    fn keeps_the_default_branch_of_a_worktree_a_merged_pull_request_landed_after_a_fetch_timeout() {
+    fn keeps_the_default_branch_of_a_worktree_merged_by_a_pull_request_after_a_fetch_timeout() {
         let fixture = Fixture::new();
         git(
             &fixture.repo,
@@ -1621,7 +1621,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     #[test]
-    fn deletes_a_non_utf8_landed_branch_and_its_config_without_a_failure() {
+    fn deletes_a_non_utf8_merged_branch_and_its_config_without_a_failure() {
         let Some((fixture, path)) = worktree_on_non_utf8_branch() else {
             return;
         };

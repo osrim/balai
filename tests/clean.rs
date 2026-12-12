@@ -11,7 +11,7 @@ use fixture::{Fixture, age_worktree, commit, git, idle_worktree_at, init_repo, r
 use pty::{Ended, Pty, QUIT_HINT, Session};
 use rustix::termios::LocalModes;
 
-const LANDED_QUESTION: &str = "? Remove 1 merged worktree (";
+const MERGED_QUESTION: &str = "? Remove 1 merged worktree (";
 const REVIEW_QUESTION: &str = "? What should happen to this worktree?";
 const CTRL_C: &str = "\x03";
 const ESCAPE: &str = "\x1b";
@@ -19,20 +19,20 @@ const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
 const BACKSPACE: &str = "\x7f";
 const REMOVE_STARTS: &str = "<git worktree remove starts>";
-const REMOVING: &str = "Removing worktrees, 1 of 1: app landed";
+const REMOVING: &str = "Removing worktrees, 1 of 1: app merged";
 const SIGINT: i32 = 2;
 
 struct Worktrees {
     fixture: Fixture,
-    landed: Option<PathBuf>,
+    merged: Option<PathBuf>,
     review: Option<PathBuf>,
 }
 
 impl Worktrees {
-    fn new(landed: bool, review: bool) -> Self {
+    fn new(merged: bool, review: bool) -> Self {
         let fixture = Fixture::new();
         let (_, repo) = fixture.cloned_repo("app", "main");
-        let landed = landed.then(|| fixture.idle_worktree(&repo, "landed"));
+        let merged = merged.then(|| fixture.idle_worktree(&repo, "merged"));
         let review = review.then(|| {
             let worktree = fixture.worktree(&repo, "work");
             commit(&worktree, "work.txt");
@@ -41,13 +41,13 @@ impl Worktrees {
         });
         Self {
             fixture,
-            landed,
+            merged,
             review,
         }
     }
 
-    fn landed(&self) -> &Path {
-        self.landed.as_deref().expect("a merged worktree")
+    fn merged(&self) -> &Path {
+        self.merged.as_deref().expect("a merged worktree")
     }
 
     fn review(&self) -> &Path {
@@ -152,7 +152,7 @@ fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_row() {
     let removed = line_starting(&ended, "✓ Removed 1 merged worktree · ");
     assert!(removed.ends_with(" kB"), "{screen}");
     assert!(!screen.contains("Removing worktrees"), "{screen}");
-    assert!(!screen.contains("removed  app  landed"), "{screen}");
+    assert!(!screen.contains("removed  app  merged"), "{screen}");
     assert!(
         ended
             .output
@@ -160,7 +160,7 @@ fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_row() {
         "{:?}",
         ended.output
     );
-    assert!(!worktrees.landed().exists());
+    assert!(!worktrees.merged().exists());
 }
 
 #[test]
@@ -169,20 +169,20 @@ fn with_stdout_in_a_file_each_removal_names_its_folder_first_and_the_live_line_s
     let (worktrees, pty, mut command) = slow_removal();
     let record = worktrees.fixture.root.join("record.txt");
     command.stdout(File::create(&record).expect("record file"));
-    let ended = answer(open(pty, command), &[(LANDED_QUESTION, "y")]);
+    let ended = answer(open(pty, command), &[(MERGED_QUESTION, "y")]);
 
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert!(ended.output.contains(REMOVING), "{:?}", ended.output);
     let record = fs::read_to_string(record).expect("record");
     assert!(
         record.starts_with(
-            "Removing ~/worktrees/landed\n\nCleanup complete\n\nRemoved 1 merged worktree."
+            "Removing ~/worktrees/merged\n\nCleanup complete\n\nRemoved 1 merged worktree."
         ),
         "{record:?}"
     );
     assert!(!record.contains("removed"), "{record:?}");
     assert!(!record.contains(['\x1b', '\r']), "{record:?}");
-    assert!(!worktrees.landed().exists());
+    assert!(!worktrees.merged().exists());
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
         "{:?}",
         ended.output
     );
-    assert!(worktrees.landed().exists());
+    assert!(worktrees.merged().exists());
     assert!(!worktrees.fixture.run_record().exists());
 }
 
@@ -235,11 +235,11 @@ fn yes_on_a_piped_stdin_removes_nothing() {
         "{output}"
     );
     assert_eq!(fs::read_to_string(&stdout).expect("stdout"), "");
-    assert!(worktrees.landed().exists());
+    assert!(worktrees.merged().exists());
 }
 
 #[test]
-fn ctrl_c_at_the_landed_question_stops_and_removes_nothing() {
+fn ctrl_c_at_the_merged_question_stops_and_removes_nothing() {
     for rows in [24, 5] {
         let worktrees = Worktrees::new(true, false);
         let pty = Pty::with_rows(rows);
@@ -267,7 +267,7 @@ fn ctrl_c_at_the_landed_question_stops_and_removes_nothing() {
         );
         assert_eq!(ended.modes.input_modes, modes.input_modes, "{rows} rows");
         assert_eq!(ended.modes.output_modes, modes.output_modes, "{rows} rows");
-        assert!(worktrees.landed().exists());
+        assert!(worktrees.merged().exists());
         assert!(!worktrees.fixture.run_record().exists(), "{rows} rows");
     }
 }
@@ -289,12 +289,12 @@ fn ctrl_c_at_a_review_after_a_yes_removes_nothing() {
     assert_eq!(ended.status.code(), Some(130), "{:?}", ended.output);
     assert_eq!(scrollback(&ended), ["Nothing removed.", "Stopped."]);
     assert!(ended.screen.cursor_visible, "{:?}", ended.output);
-    assert!(worktrees.landed().exists());
+    assert!(worktrees.merged().exists());
     assert!(worktrees.review().exists());
 }
 
 #[test]
-fn keys_typed_before_the_landed_question_do_not_answer_it() {
+fn keys_typed_before_the_merged_question_do_not_answer_it() {
     let worktrees = Worktrees::new(true, false);
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
@@ -308,10 +308,10 @@ fn keys_typed_before_the_landed_question_do_not_answer_it() {
 
     assert!(asked.contains("➤ n  No"), "{asked}");
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
-    assert!(worktrees.landed().exists());
+    assert!(worktrees.merged().exists());
 }
 
-/// A merged worktree and a stale record, so the landed question has three clauses and wraps.
+/// A merged worktree and a stale record, so the merged question has three clauses and wraps.
 fn with_a_stale_record() -> (Worktrees, PathBuf) {
     let worktrees = Worktrees::new(true, false);
     let repo = worktrees.fixture.projects().join("app");
@@ -321,7 +321,7 @@ fn with_a_stale_record() -> (Worktrees, PathBuf) {
 }
 
 #[test]
-fn ctrl_c_at_the_landed_question_with_a_stale_record_prunes_nothing() {
+fn ctrl_c_at_the_merged_question_with_a_stale_record_prunes_nothing() {
     let (worktrees, gone) = with_a_stale_record();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
@@ -339,17 +339,17 @@ fn ctrl_c_at_the_landed_question_with_a_stale_record_prunes_nothing() {
     );
     assert_eq!(ended.status.code(), Some(130), "{:?}", ended.output);
     assert_eq!(scrollback(&ended), ["Nothing removed.", "Stopped."]);
-    assert!(worktrees.landed().exists());
+    assert!(worktrees.merged().exists());
     let records = worktrees.fixture.projects().join("app/.git/worktrees/gone");
     assert!(records.exists(), "pruned {}", gone.display());
 }
 
 #[test]
-fn y_confirms_the_landed_question_and_prunes_the_stale_record() {
+fn y_confirms_the_merged_question_and_prunes_the_stale_record() {
     let (worktrees, _) = with_a_stale_record();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
-    let ended = answer(open(pty, command), &[(LANDED_QUESTION, "y")]);
+    let ended = answer(open(pty, command), &[(MERGED_QUESTION, "y")]);
 
     let below = scrollback(&ended);
     let screen = below.join("\n");
@@ -373,7 +373,7 @@ fn y_confirms_the_landed_question_and_prunes_the_stale_record() {
         ],
         "{screen}"
     );
-    assert!(!worktrees.landed().exists());
+    assert!(!worktrees.merged().exists());
     let records = worktrees.fixture.projects().join("app/.git/worktrees/gone");
     assert!(!records.exists(), "{screen}");
 }
@@ -384,7 +384,7 @@ fn repo_prunes_and_removes_only_in_the_repositories_it_names() {
     let mut gone = Vec::new();
     for name in ["app", "other"] {
         let (_, repo) = fixture.cloned_repo(name, "main");
-        fixture.idle_worktree(&repo, &format!("{name}-landed"));
+        fixture.idle_worktree(&repo, &format!("{name}-merged"));
         let stale = fixture.idle_worktree(&repo, &format!("{name}-gone"));
         fs::remove_dir_all(&stale).expect("remove worktree folder");
         gone.push(repo.join(format!(".git/worktrees/{name}-gone")));
@@ -399,15 +399,15 @@ fn repo_prunes_and_removes_only_in_the_repositories_it_names() {
         .stderr(pty.stdio());
     let session = open(pty, command);
     let plan = frame(&session);
-    let ended = answer(session, &[(LANDED_QUESTION, "y")]);
+    let ended = answer(session, &[(MERGED_QUESTION, "y")]);
 
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(plan.contains("Only 1 of 2 repositories: app"), "{plan}");
-    assert!(!fixture.worktrees().join("app-landed").exists(), "{screen}");
+    assert!(!fixture.worktrees().join("app-merged").exists(), "{screen}");
     assert!(!gone[0].exists(), "{screen}");
     assert!(
-        fixture.worktrees().join("other-landed").exists(),
+        fixture.worktrees().join("other-merged").exists(),
         "{screen}"
     );
     assert!(gone[1].exists(), "pruned outside the selection:\n{screen}");
@@ -427,7 +427,7 @@ fn escape_keeps_with_stdout_piped() {
     let ended = session.finish();
 
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
-    assert!(worktrees.landed().exists());
+    assert!(worktrees.merged().exists());
 }
 
 #[test]
@@ -673,8 +673,8 @@ fn clean_refuses_a_dumb_or_unknown_terminal_before_planning() {
         assert_eq!(status.code(), Some(1), "TERM={term:?}: {output}");
         assert!(output.contains("TERM"), "TERM={term:?}: {output}");
         assert!(output.contains("--dry-run"), "TERM={term:?}: {output}");
-        let landed = worktrees.landed().display().to_string();
-        assert!(!output.contains(&landed), "TERM={term:?} planned: {output}");
+        let merged = worktrees.merged().display().to_string();
+        assert!(!output.contains(&merged), "TERM={term:?} planned: {output}");
     }
 }
 
@@ -690,7 +690,7 @@ fn removing_a_linked_worktree_that_sorts_before_its_main_checkout_keeps_the_rest
     fs::remove_dir_all(&gone).expect("remove worktree folder");
     let worktrees = Worktrees {
         fixture,
-        landed: None,
+        merged: None,
         review: None,
     };
     let pty = Pty::open();
@@ -722,29 +722,29 @@ const TRASH_QUESTION: &str = "? Remove 1 worktree in Worktrunk's trash (";
 const A_DAY_AND_AN_HOUR: Duration = Duration::from_secs(25 * 60 * 60);
 
 /// A repository under `~/code` with a merged worktree and an old worktree in Worktrunk's trash.
-fn landed_and_trash() -> (Worktrees, PathBuf) {
+fn merged_and_trash() -> (Worktrees, PathBuf) {
     let fixture = Fixture::new();
     let code = fixture.code_scan_folder();
     let main = code.join("app");
     init_repo(&main);
-    let landed = idle_worktree_at(&main, &code.join("landed"), "landed");
+    let merged = idle_worktree_at(&main, &code.join("merged"), "merged");
     let trash = trash_entry(&main, "gone-1733000000", A_DAY_AND_AN_HOUR);
     let worktrees = Worktrees {
         fixture,
-        landed: Some(landed),
+        merged: Some(merged),
         review: None,
     };
     (worktrees, trash)
 }
 
 #[test]
-fn asks_once_about_the_trash_after_the_landed_question_and_removes_it_on_yes() {
-    let (worktrees, trash) = landed_and_trash();
+fn asks_once_about_the_trash_after_the_merged_question_and_removes_it_on_yes() {
+    let (worktrees, trash) = merged_and_trash();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let ended = answer(
         open(pty, command),
-        &[(LANDED_QUESTION, "y"), (TRASH_QUESTION, "y")],
+        &[(MERGED_QUESTION, "y"), (TRASH_QUESTION, "y")],
     );
 
     let screen = ended.screen.lines().join("\n");
@@ -768,18 +768,18 @@ fn asks_once_about_the_trash_after_the_landed_question_and_removes_it_on_yes() {
             && line.ends_with(" in total.")),
         "{screen}"
     );
-    assert!(!worktrees.landed().exists(), "{screen}");
+    assert!(!worktrees.merged().exists(), "{screen}");
     assert!(!trash.exists(), "{screen}");
 }
 
 #[test]
 fn no_at_the_trash_question_keeps_the_trash_and_leaves_the_worktrees_removed() {
-    let (worktrees, trash) = landed_and_trash();
+    let (worktrees, trash) = merged_and_trash();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let ended = answer(
         open(pty, command),
-        &[(LANDED_QUESTION, "y"), (TRASH_QUESTION, "n")],
+        &[(MERGED_QUESTION, "y"), (TRASH_QUESTION, "n")],
     );
 
     let screen = ended.screen.lines().join("\n");
@@ -798,13 +798,13 @@ fn no_at_the_trash_question_keeps_the_trash_and_leaves_the_worktrees_removed() {
         ],
         "{screen}"
     );
-    assert!(!worktrees.landed().exists(), "{screen}");
+    assert!(!worktrees.merged().exists(), "{screen}");
     assert!(trash.exists(), "{screen}");
 }
 
 #[test]
 fn ctrl_c_at_the_trash_question_after_a_yes_removes_nothing() {
-    let (worktrees, trash) = landed_and_trash();
+    let (worktrees, trash) = merged_and_trash();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = open(pty, command);
@@ -818,7 +818,7 @@ fn ctrl_c_at_the_trash_question_after_a_yes_removes_nothing() {
     assert!(asked.contains(TRASH_QUESTION), "{asked}");
     assert_eq!(ended.status.code(), Some(130), "{:?}", ended.output);
     assert_eq!(scrollback(&ended), ["Nothing removed.", "Stopped."]);
-    assert!(worktrees.landed().exists());
+    assert!(worktrees.merged().exists());
     assert!(trash.exists());
 }
 
@@ -829,7 +829,7 @@ fn trash_outside_the_home_folder_is_kept_as_a_failed_step_and_exits_1() {
     let trash = trash_entry(&app, "gone-1733000000", A_DAY_AND_AN_HOUR);
     let worktrees = Worktrees {
         fixture,
-        landed: None,
+        merged: None,
         review: None,
     };
     let pty = Pty::open();
@@ -858,7 +858,7 @@ fn trash_outside_the_home_folder_is_kept_as_a_failed_step_and_exits_1() {
 
 #[test]
 fn a_finished_run_replaces_the_run_record_with_what_it_freed_and_held() {
-    let (worktrees, trash) = landed_and_trash();
+    let (worktrees, trash) = merged_and_trash();
     let path = worktrees.fixture.run_record();
     fs::create_dir_all(path.parent().expect("a folder above")).expect("record folder");
     fs::write(&path, "an earlier record\n").expect("earlier record");
@@ -866,7 +866,7 @@ fn a_finished_run_replaces_the_run_record_with_what_it_freed_and_held() {
     let command = worktrees.clean_on(&pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_frame(LANDED_QUESTION);
+    session.wait_for_frame(MERGED_QUESTION);
     session.send("y\r");
     session.wait_for_frame(TRASH_QUESTION);
     session.send("n\r");
@@ -961,7 +961,7 @@ fn a_kept_review_is_held_in_the_run_record_with_its_space() {
 
 #[test]
 fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allow() {
-    let (worktrees, trash) = landed_and_trash();
+    let (worktrees, trash) = merged_and_trash();
     let fifteen_days = Duration::from_secs(15 * 24 * 60 * 60);
     let checkout = worktrees
         .fixture
@@ -974,7 +974,7 @@ fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allo
     let ended = answer(
         open(pty, command),
         &[
-            (LANDED_QUESTION, "y"),
+            (MERGED_QUESTION, "y"),
             (TRASH_QUESTION, "y"),
             ("? Remove 1 Codex temporary checkout (", "y"),
             ("? Remove 1 T3 Code log (", "n"),
@@ -1007,7 +1007,7 @@ fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allo
 
 #[test]
 fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answers_allow() {
-    let (worktrees, _) = landed_and_trash();
+    let (worktrees, _) = merged_and_trash();
     let fixture = &worktrees.fixture;
     let calls = fixture.root.join("calls");
     let folders = fixture.root.join("folders");
@@ -1027,7 +1027,7 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
     let ended = answer(
         open(pty, command),
         &[
-            (LANDED_QUESTION, "n"),
+            (MERGED_QUESTION, "n"),
             (TRASH_QUESTION, "n"),
             ("? Run brew autoremove?", "y"),
             ("? Run mise prune --yes?", "n"),
@@ -1062,7 +1062,7 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
 
 #[test]
 fn a_command_that_fails_is_a_failed_step_with_its_output_and_exits_1() {
-    let (worktrees, _) = landed_and_trash();
+    let (worktrees, _) = merged_and_trash();
     worktrees.fixture.write_script(
         "brew",
         "[ \"$*\" = autoremove ] || { echo would clean; exit 0; }\n\
@@ -1073,7 +1073,7 @@ fn a_command_that_fails_is_a_failed_step_with_its_output_and_exits_1() {
     let ended = answer(
         open(pty, command),
         &[
-            (LANDED_QUESTION, "n"),
+            (MERGED_QUESTION, "n"),
             (TRASH_QUESTION, "n"),
             ("? Run brew autoremove?", "y"),
         ],
@@ -1098,7 +1098,7 @@ fn a_command_that_fails_is_a_failed_step_with_its_output_and_exits_1() {
 
 #[test]
 fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed() {
-    let (worktrees, _) = landed_and_trash();
+    let (worktrees, _) = merged_and_trash();
     let fixture = &worktrees.fixture;
     let calls = fixture.root.join("calls");
     fixture.write_script(
@@ -1118,7 +1118,7 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
     let ended = answer(
         open(pty, command),
         &[
-            (LANDED_QUESTION, "y"),
+            (MERGED_QUESTION, "y"),
             (TRASH_QUESTION, "n"),
             (question, "y"),
         ],
@@ -1160,7 +1160,7 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
 
 #[test]
 fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
-    let (worktrees, _) = landed_and_trash();
+    let (worktrees, _) = merged_and_trash();
     let fixture = &worktrees.fixture;
     fixture.write_script("brew", "echo \"brew $*\"\n");
     let pty = Pty::open();
@@ -1168,7 +1168,7 @@ fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
     let ended = answer(
         open(pty, command),
         &[
-            (LANDED_QUESTION, "y"),
+            (MERGED_QUESTION, "y"),
             (TRASH_QUESTION, "n"),
             ("? Run brew autoremove?", "y"),
         ],
@@ -1191,12 +1191,12 @@ fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
 
 #[test]
 fn no_to_every_question_shows_no_freed_total() {
-    let (worktrees, _) = landed_and_trash();
+    let (worktrees, _) = merged_and_trash();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let ended = answer(
         open(pty, command),
-        &[(LANDED_QUESTION, "n"), (TRASH_QUESTION, "n")],
+        &[(MERGED_QUESTION, "n"), (TRASH_QUESTION, "n")],
     );
 
     let screen = ended.screen.lines().join("\n");
@@ -1214,7 +1214,7 @@ fn no_to_every_question_shows_no_freed_total() {
 }
 
 #[test]
-fn deleting_a_landed_worktree_outside_every_scan_folder_shows_its_reason_and_removes_it() {
+fn deleting_a_merged_worktree_outside_every_scan_folder_shows_its_reason_and_removes_it() {
     let fixture = Fixture::new();
     let code = fixture.code_scan_folder();
     let main = fixture.projects().join("app");
@@ -1223,7 +1223,7 @@ fn deleting_a_landed_worktree_outside_every_scan_folder_shows_its_reason_and_rem
     let outside = idle_worktree_at(&main, &fixture.root.join("home/elsewhere/other"), "other");
     let worktrees = Worktrees {
         fixture,
-        landed: None,
+        merged: None,
         review: None,
     };
     let pty = Pty::open();
@@ -1259,7 +1259,7 @@ fn deleting_a_changed_worktree_outside_home_is_refused_and_kept() {
     age_worktree(&outside);
     let worktrees = Worktrees {
         fixture,
-        landed: None,
+        merged: None,
         review: None,
     };
     let pty = Pty::open();

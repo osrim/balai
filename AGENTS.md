@@ -3,7 +3,7 @@
 ## Project
 
 Before you design or change what balai removes, read
-[`docs/design.md`](docs/design.md): scope, the **landed** rule for worktrees,
+[`docs/design.md`](docs/design.md): scope, the **merged** rule for worktrees,
 and the open decisions that need options before code.
 [`docs/reference-script.md`](docs/reference-script.md) describes the bash
 script balai replaces.

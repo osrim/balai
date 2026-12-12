@@ -15,7 +15,7 @@ use crate::detached::NoAnswer;
 use crate::error;
 use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
-use crate::landed::{Lookup, PullRequests};
+use crate::merged::{Lookup, PullRequests};
 use crate::plan::Plan;
 use crate::progress::{self, End, Phase, Progress, Silent};
 use crate::prompt::{
@@ -178,10 +178,10 @@ impl Script {
         }
         let reply = self.replies.pop_front();
         Ok(match (question, reply) {
-            (Question::Confirm(_), Some(Reply::Yes)) => {
+            (Question::Confirm(_) | Question::ConfirmDelete(_), Some(Reply::Yes)) => {
                 prompt::Reply::Answered(Answer::Confirmed(true))
             }
-            (Question::Confirm(_), Some(Reply::No)) => {
+            (Question::Confirm(_) | Question::ConfirmDelete(_), Some(Reply::No)) => {
                 prompt::Reply::Answered(Answer::Confirmed(false))
             }
             (Question::Choose(_, choices), Some(Reply::Pick(choice))) => {

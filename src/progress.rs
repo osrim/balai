@@ -81,7 +81,7 @@ pub enum Phase {
         activity: &'static str,
         items: Vec<String>,
     },
-    /// Removing the landed worktrees one at a time: counts the removals started, so the line
+    /// Removing the merged worktrees one at a time: counts the removals started, so the line
     /// names each removal before it starts, without waiting for the ticker.
     Removal { items: Vec<String> },
     /// Reading the known tools' configs one at a time, counted like a removal.

@@ -9,14 +9,14 @@ use std::process::Output;
 
 use fixture::{Fixture, TEN_DAYS, age_worktree, commit, git, run, text, trash_entry};
 
-/// A clone with one landed idle worktree and one idle worktree a commit ahead of main.
-fn landed_and_review(fixture: &Fixture) -> (PathBuf, PathBuf) {
+/// A clone with one merged idle worktree and one idle worktree a commit ahead of main.
+fn merged_and_review(fixture: &Fixture) -> (PathBuf, PathBuf) {
     let (_, repo) = fixture.cloned_repo("app", "main");
-    let landed = fixture.idle_worktree(&repo, "landed");
+    let merged = fixture.idle_worktree(&repo, "merged");
     let review = fixture.worktree(&repo, "work");
     commit(&review, "work.txt");
     age_worktree(&review);
-    (landed, review)
+    (merged, review)
 }
 
 fn unattended(fixture: &Fixture, args: &[&str]) -> Output {
@@ -26,9 +26,9 @@ fn unattended(fixture: &Fixture, args: &[&str]) -> Output {
 }
 
 #[test]
-fn removes_the_landed_worktrees_and_keeps_every_review_without_a_terminal() {
+fn removes_the_merged_worktrees_and_keeps_every_review_without_a_terminal() {
     let fixture = Fixture::new();
-    let (landed, review) = landed_and_review(&fixture);
+    let (merged, review) = merged_and_review(&fixture);
 
     let output = unattended(&fixture, &[]);
 
@@ -39,7 +39,7 @@ fn removes_the_landed_worktrees_and_keeps_every_review_without_a_terminal() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(!landed.exists(), "{stdout}");
+    assert!(!merged.exists(), "{stdout}");
     assert!(review.exists(), "{stdout}");
     assert!(stdout.contains("Kept 1 undecided worktree"), "{stdout}");
 }
@@ -47,7 +47,7 @@ fn removes_the_landed_worktrees_and_keeps_every_review_without_a_terminal() {
 #[test]
 fn compares_with_the_last_fetched_default_branch_and_never_fetches() {
     let fixture = Fixture::new();
-    let (landed, _) = landed_and_review(&fixture);
+    let (merged, _) = merged_and_review(&fixture);
     let repo = fixture.projects().join("app");
     run(&mut git(
         &repo,
@@ -64,7 +64,7 @@ fn compares_with_the_last_fetched_default_branch_and_never_fetches() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(!landed.exists(), "{stdout}");
+    assert!(!merged.exists(), "{stdout}");
     let calls = fs::read_to_string(log).expect("git call log");
     assert!(!calls.lines().any(|call| call.contains("fetch")), "{calls}");
 }
@@ -103,7 +103,7 @@ fn with_unattended_fetch_compares_with_the_default_branch_it_fetched() {
 #[test]
 fn with_unattended_fetch_the_users_ssh_command_fetches_and_a_failure_skips_the_comparison() {
     let fixture = Fixture::new();
-    let (landed, _) = landed_and_review(&fixture);
+    let (merged, _) = merged_and_review(&fixture);
     let repo = fixture.projects().join("app");
     run(&mut git(
         &repo,
@@ -133,7 +133,7 @@ fn with_unattended_fetch_the_users_ssh_command_fetches_and_a_failure_skips_the_c
         text(&output.stderr)
     );
     assert!(ssh_log.exists(), "{stdout}");
-    assert!(landed.exists(), "{stdout}");
+    assert!(merged.exists(), "{stdout}");
     assert!(
         stdout.contains("Permission denied (publickey)."),
         "{stdout}"
@@ -143,7 +143,7 @@ fn with_unattended_fetch_the_users_ssh_command_fetches_and_a_failure_skips_the_c
 #[test]
 fn says_another_run_holds_the_lock_and_exits_0_without_removing() {
     let fixture = Fixture::new();
-    let (landed, _) = landed_and_review(&fixture);
+    let (merged, _) = merged_and_review(&fixture);
     let lock_dir = fixture.root.join("home/Library/Caches/balai");
     fs::create_dir_all(&lock_dir).expect("lock folder");
     let lock = File::create(lock_dir.join("run.lock")).expect("lock file");
@@ -157,14 +157,14 @@ fn says_another_run_holds_the_lock_and_exits_0_without_removing() {
         stderr,
         "balai is already running, so this automatic run removes nothing\n"
     );
-    assert!(landed.exists(), "{stderr}");
+    assert!(merged.exists(), "{stderr}");
     assert!(!fixture.run_record().exists(), "{stderr}");
 }
 
 #[test]
 fn a_finished_run_replaces_the_run_record_marked_unattended_with_why_it_held_each_candidate() {
     let fixture = Fixture::new();
-    let (landed, review) = landed_and_review(&fixture);
+    let (merged, review) = merged_and_review(&fixture);
     fixture.write_config(&format!(
         "scan_folders = [{:?}]\n\n\
          [targets.kept-cache]\npaths = [\"~/kept/*\"]\nolder_than = \"1d\"\n",
@@ -184,7 +184,7 @@ fn a_finished_run_replaces_the_run_record_marked_unattended_with_why_it_held_eac
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(!landed.exists() && kept.exists(), "{stdout}");
+    assert!(!merged.exists() && kept.exists(), "{stdout}");
     let record = fixture.read_run_record();
     assert_eq!(record["run"].as_str(), Some("unattended"), "{record}");
     assert!(record["at"].as_datetime().is_some(), "{record}");
@@ -221,7 +221,7 @@ fn a_finished_run_replaces_the_run_record_marked_unattended_with_why_it_held_eac
 #[test]
 fn holds_the_worktrees_when_they_dont_run_unattended() {
     let fixture = Fixture::new();
-    let (landed, review) = landed_and_review(&fixture);
+    let (merged, review) = merged_and_review(&fixture);
     fixture.write_config(&format!(
         "scan_folders = [{:?}]\n\n[targets.worktrees]\nunattended = false\n",
         fixture.projects()
@@ -236,7 +236,7 @@ fn holds_the_worktrees_when_they_dont_run_unattended() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(landed.exists() && review.exists(), "{stdout}");
+    assert!(merged.exists() && review.exists(), "{stdout}");
     let record = fixture.read_run_record();
     let reason = |held: &toml::Value| {
         (
@@ -263,13 +263,13 @@ fn holds_the_worktrees_when_they_dont_run_unattended() {
         .map(reason)
         .collect();
     assert_eq!(reviews, [not_unattended(&review)], "{record}");
-    assert_eq!(held, [not_unattended(&landed)], "{record}");
+    assert_eq!(held, [not_unattended(&merged)], "{record}");
 }
 
 #[test]
 fn holds_the_worktrees_without_fetching_when_they_dont_run_unattended() {
     let fixture = Fixture::new();
-    let (landed, _) = landed_and_review(&fixture);
+    let (merged, _) = merged_and_review(&fixture);
     fixture.write_config(&format!(
         "scan_folders = [{:?}]\n\n\
          [targets.worktrees]\nunattended = false\nunattended_fetch = true\n",
@@ -286,7 +286,7 @@ fn holds_the_worktrees_without_fetching_when_they_dont_run_unattended() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(landed.exists(), "{stdout}");
+    assert!(merged.exists(), "{stdout}");
     let calls = fs::read_to_string(log).expect("git call log");
     assert!(!calls.lines().any(|call| call.contains("fetch")), "{calls}");
 }
@@ -414,7 +414,7 @@ fn runs_only_the_targets_that_run_unattended() {
 #[test]
 fn a_dry_run_prints_the_unattended_plan_and_removes_nothing() {
     let fixture = Fixture::new();
-    let (landed, review) = landed_and_review(&fixture);
+    let (merged, review) = merged_and_review(&fixture);
     fixture.write_config(&format!(
         "scan_folders = [{:?}]\n\n\
          [targets.kept-cache]\npaths = [\"~/kept/*\"]\nolder_than = \"1d\"\n",
@@ -432,7 +432,7 @@ fn a_dry_run_prints_the_unattended_plan_and_removes_nothing() {
         text(&output.stderr)
     );
     assert!(
-        landed.exists() && review.exists() && kept.exists(),
+        merged.exists() && review.exists() && kept.exists(),
         "{stdout}"
     );
     assert!(!stdout.contains("old.log"), "{stdout}");
@@ -466,7 +466,7 @@ fn is_header(line: &str) -> bool {
 #[test]
 fn logs_the_header_the_plan_the_outcome_and_the_exit_code_without_colour() {
     let fixture = Fixture::new();
-    landed_and_review(&fixture);
+    merged_and_review(&fixture);
 
     let output = unattended(&fixture, &[]);
 
@@ -505,7 +505,7 @@ fn logs_a_held_lock_as_one_line() {
 #[test]
 fn a_dry_run_and_an_interactive_run_log_nothing() {
     let fixture = Fixture::new();
-    landed_and_review(&fixture);
+    merged_and_review(&fixture);
 
     for args in [
         &["clean", "--unattended", "--dry-run"][..],
@@ -521,7 +521,7 @@ fn a_dry_run_and_an_interactive_run_log_nothing() {
 #[test]
 fn a_log_it_cant_write_is_a_failed_step_and_the_run_continues() {
     let fixture = Fixture::new();
-    let (landed, _) = landed_and_review(&fixture);
+    let (merged, _) = merged_and_review(&fixture);
     let logs = fixture.root.join("home/Library/Logs");
     fs::create_dir_all(&logs).expect("logs folder");
     fs::write(logs.join("balai"), "").expect("a file where the folder goes");
@@ -530,7 +530,7 @@ fn a_log_it_cant_write_is_a_failed_step_and_the_run_continues() {
 
     let stderr = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(!landed.exists(), "{stderr}");
+    assert!(!merged.exists(), "{stderr}");
     assert!(
         stderr.ends_with(
             "\nFailed\n  x can't write the log ~/Library/Logs/balai/balai.log: \
@@ -682,7 +682,7 @@ fn reports_a_missing_scan_folder_when_only_git_tmp_runs() {
 }
 
 #[test]
-fn keeps_a_landed_worktree_outside_every_scan_folder() {
+fn keeps_a_merged_worktree_outside_every_scan_folder() {
     let fixture = Fixture::new();
     let code = fixture.code_scan_folder();
     let (_, repo) = fixture.cloned_repo("app", "main");
@@ -711,7 +711,7 @@ fn keeps_a_landed_worktree_outside_every_scan_folder() {
 #[test]
 fn lists_every_worktree_path_and_deleted_branch_for_the_log() {
     let fixture = Fixture::new();
-    landed_and_review(&fixture);
+    merged_and_review(&fixture);
     fixture.write_config(&format!(
         "scan_folders = [{:?}]\n\n\
          [targets.swept-cache]\npaths = [\"~/swept/*\"]\nolder_than = \"1d\"\nunattended = true\n",
@@ -723,10 +723,10 @@ fn lists_every_worktree_path_and_deleted_branch_for_the_log() {
 
     let stdout = text(&output.stdout);
     for item in [
-        "\n  app  landed  ",
+        "\n  app  merged  ",
         "not merged  app  work  ",
         "\n  ~/swept/old.log  ",
-        "\nDeleted 1 branch: app landed\n",
+        "\nDeleted 1 branch: app merged\n",
     ] {
         assert!(stdout.contains(item), "{item:?} not in:\n{stdout}");
     }

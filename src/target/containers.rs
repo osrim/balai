@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow};
 
 use super::command::{self, Deadlines};
 use super::entries;
-use super::{Detail, Target, View};
+use super::{Action, Detail, Heading, Section, Target, Verb, View};
 use crate::display::{self, join_and, plural};
 use crate::plan::{self, FailedSection, Failure, Step};
 use crate::progress::{End, Phase, Progress};
@@ -541,13 +541,41 @@ impl Target for Containers<'_> {
         });
     }
 
-    fn listing(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Listing {
-            containers: self,
-            width: view.width,
-            dry_run: view.dry_run,
-            lists_items: view.detail != Detail::Short,
-        })
+    fn sections(&self, view: View) -> Vec<Section<'_>> {
+        let mut sections = Vec::new();
+        let names = self.names_with_work();
+        if !names.is_empty() {
+            let lists_items = view.detail != Detail::Short;
+            let prune = Action {
+                verb: Verb::Prune,
+                object: join_and(&names),
+                size: Some(command::SIZE_UNKNOWN.to_owned()),
+                more: Vec::new(),
+            };
+            sections.push(Section::new(
+                Heading::Action(prune),
+                move |f, _| match lists_items {
+                    true => self.write_candidates(f),
+                    false => Ok(()),
+                },
+            ));
+        }
+        if self.planned.is_empty() && self.plan_failures.is_empty() {
+            sections.push(Section::new(Heading::Plain, |f, decision| {
+                let heading = decision.style(style::HEADING);
+                writeln!(f, "{heading}Couldn't check{heading:#}")?;
+                writeln!(f, "  {NO_RUNTIME}")?;
+                plan::write_hint(
+                    f,
+                    decision,
+                    &format!(
+                        "start Docker or a Podman machine, or set enabled = false in [targets.{NAME}]"
+                    ),
+                )
+            }));
+        }
+        sections.extend(entries::failed_section(&self.plan_failures, self.home));
+        sections
     }
 
     fn dry_run_work(&self) -> Vec<String> {
@@ -666,76 +694,37 @@ impl Target for Containers<'_> {
     }
 }
 
-/// The plan's sections: what each runtime's prune would remove, the check skipped when no
-/// runtime runs, and the lists that failed.
-struct Listing<'a> {
-    containers: &'a Containers<'a>,
-    width: usize,
-    dry_run: bool,
-    /// Lists each item under its heading.
-    lists_items: bool,
-}
-
-impl Render for Listing<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let containers = self.containers;
-        let with_work: Vec<&Planned> = containers.with_work().collect();
-        if !with_work.is_empty() {
-            writeln!(f)?;
-            plan::write_action(
-                f,
-                decision,
-                (self.width, self.dry_run),
-                &format!("Prune {}", join_and(&containers.names_with_work())),
-                "size unknown until it runs",
-            )?;
-        }
-        if self.lists_items {
-            let runtime_width = match with_work.as_slice() {
-                [_, _, ..] => with_work
-                    .iter()
-                    .map(|planned| planned.runtime.name().len() + 2)
-                    .max()
-                    .unwrap_or(0),
-                _ => 0,
-            };
-            let kind_width = with_work
+impl Containers<'_> {
+    /// One row per candidate: its kind and its name, after its runtime when two have work.
+    fn write_candidates(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let with_work: Vec<&Planned> = self.with_work().collect();
+        let runtime_width = match with_work.as_slice() {
+            [_, _, ..] => with_work
                 .iter()
-                .flat_map(|planned| &planned.candidates)
-                .map(|candidate| candidate.kind.len())
+                .map(|planned| planned.runtime.name().len() + 2)
                 .max()
-                .unwrap_or(0);
-            for planned in &with_work {
-                let runtime = if runtime_width > 0 {
-                    planned.runtime.name()
-                } else {
-                    ""
-                };
-                for candidate in &planned.candidates {
-                    writeln!(
-                        f,
-                        "  {runtime:<runtime_width$}{:<kind_width$}  {}",
-                        candidate.kind, candidate.name
-                    )?;
-                }
+                .unwrap_or(0),
+            _ => 0,
+        };
+        let kind_width = with_work
+            .iter()
+            .flat_map(|planned| &planned.candidates)
+            .map(|candidate| candidate.kind.len())
+            .max()
+            .unwrap_or(0);
+        for planned in &with_work {
+            let runtime = if runtime_width > 0 {
+                planned.runtime.name()
+            } else {
+                ""
+            };
+            for candidate in &planned.candidates {
+                writeln!(
+                    f,
+                    "  {runtime:<runtime_width$}{:<kind_width$}  {}",
+                    candidate.kind, candidate.name
+                )?;
             }
-        }
-        if containers.planned.is_empty() && containers.plan_failures.is_empty() {
-            writeln!(f)?;
-            let heading = decision.style(style::HEADING);
-            writeln!(f, "{heading}Couldn't check{heading:#}")?;
-            writeln!(f, "  {NO_RUNTIME}")?;
-            plan::write_hint(
-                f,
-                decision,
-                &format!(
-                    "start Docker or a Podman machine, or set enabled = false in [targets.{NAME}]"
-                ),
-            )?;
-        }
-        if !containers.plan_failures.is_empty() {
-            writeln!(f)?;
-            entries::failed(&containers.plan_failures, &[], containers.home).render(f, decision)?;
         }
         Ok(())
     }

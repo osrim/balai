@@ -272,7 +272,7 @@ fn q_on_the_wait_exits_with_the_code_of_the_clean() {
 fn with_a_merged_worktree() -> Fixture {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
-    fixture.idle_worktree(&repo, "landed");
+    fixture.idle_worktree(&repo, "merged");
     fixture
 }
 

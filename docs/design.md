@@ -1031,7 +1031,8 @@ The merge check works like this:
   approval could prompt with nobody present. See
   [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
 - After a failed fetch, balai skips the default-branch comparison. Only
-  an exact HEAD match to a merged pull request can establish landing.
+  an exact HEAD match to a merged pull request can establish that a
+  worktree is merged.
 - balai fetches the first repository alone, then up to 8 at once.
 - Each fetch passes `--no-auto-maintenance`, so git starts no background
   maintenance, `--no-write-fetch-head`, so git leaves `FETCH_HEAD` as it was,

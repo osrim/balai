@@ -1,6 +1,6 @@
 ? What should balai do with this worktree? stopped
 
-Removed 4 landed worktrees. Freed 44.9 MB.
+Removed 4 merged worktrees. Freed 44.9 MB.
 Deleted 4 branches: balai feat/deliver-mvp-milestone-issues,
   infra feat/alerts-v2, infra chore/bump-terraform-1.9,
   webapp fix/login-redirect
