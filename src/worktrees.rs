@@ -4,9 +4,12 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::mem;
 use std::os::unix::ffi::OsStrExt;
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
@@ -99,12 +102,12 @@ pub fn plan(
         progress,
         &mut plan,
     );
-    measure_sizes(&mut plan, progress);
     plan.sort_reviews();
     plan
 }
 
-/// Plans the listed repositories in their order, whatever order their checks finish in.
+/// Plans the listed repositories in their order, whatever order their checks finish in, and
+/// measures the idle worktrees inside home in the background while their merged checks run.
 fn plan_listings(
     listings: Vec<Listing>,
     cutoff: SystemTime,
@@ -115,39 +118,68 @@ fn plan_listings(
     plan: &mut Plan,
 ) {
     let mut repositories = check_idle(listings, cutoff, progress);
-    pool::each(
-        repositories.iter_mut().collect(),
-        Repository::resolve_default_branch,
-    );
-    let resolutions = || {
-        repositories
-            .iter()
-            .filter_map(|repository| repository.default_branch.as_ref())
-    };
-    let asks_during_fetch = fetch_deadline.is_some()
-        && resolutions().any(Resolution::fetches_from_origin)
-        && resolutions().any(Resolution::has_github_origin);
-    let mut merged_rule = merged::Rule::new(pull_requests);
-    let fetch_and_compare = || {
-        let branches = repositories
-            .iter_mut()
-            .filter_map(Repository::default_branch_to_fetch);
-        match fetch_deadline {
-            Some(deadline) => merged::fetch_default_branches(branches, deadline, progress),
-            None => merged::use_last_fetched(branches),
-        }
-        compare_commits(repositories, progress)
-    };
-    let compared = if asks_during_fetch {
-        merged_rule.ask_availability_during(fetch_and_compare)
-    } else {
-        fetch_and_compare()
-    };
-    let checked = check_merged(compared, &mut merged_rule, progress);
-    add_to_plan(checked, home, plan);
-    plan.skipped_checks.extend(merged_rule.skipped_checks());
-    plan.unanswered.extend(merged_rule.unanswered());
-    plan.gh_answer = merged_rule.gh_answer();
+    let inside_home: Vec<PathBuf> = repositories
+        .iter()
+        .flat_map(|repository| &repository.idle)
+        .map(|idle| idle.identity.path.clone())
+        .filter(|path| safety::removable(path, home).is_ok())
+        .collect();
+    let early: Vec<&Path> = inside_home.iter().map(PathBuf::as_path).collect();
+    thread::scope(|scope| {
+        let (finished, finishing) = mpsc::channel();
+        let walk = {
+            let early = &early;
+            move || {
+                size::measure_each(early, |index| {
+                    let _ = finished.send(index);
+                })
+            }
+        };
+        let walking = thread::Builder::new().spawn_scoped(scope, walk).ok();
+        pool::each(
+            repositories.iter_mut().collect(),
+            Repository::resolve_default_branch,
+        );
+        let resolutions = || {
+            repositories
+                .iter()
+                .filter_map(|repository| repository.default_branch.as_ref())
+        };
+        let asks_during_fetch = fetch_deadline.is_some()
+            && resolutions().any(Resolution::fetches_from_origin)
+            && resolutions().any(Resolution::has_github_origin);
+        let mut merged_rule = merged::Rule::new(pull_requests);
+        let fetch_and_compare = || {
+            let branches = repositories
+                .iter_mut()
+                .filter_map(Repository::default_branch_to_fetch);
+            match fetch_deadline {
+                Some(deadline) => merged::fetch_default_branches(branches, deadline, progress),
+                None => merged::use_last_fetched(branches),
+            }
+            compare_commits(repositories, progress)
+        };
+        let compared = if asks_during_fetch {
+            merged_rule.ask_availability_during(fetch_and_compare)
+        } else {
+            fetch_and_compare()
+        };
+        let checked = check_merged(compared, &mut merged_rule, progress);
+        add_to_plan(checked, home, plan);
+        plan.skipped_checks.extend(merged_rule.skipped_checks());
+        plan.unanswered.extend(merged_rule.unanswered());
+        plan.gh_answer = merged_rule.gh_answer();
+        measure_sizes(plan, &early, progress, |report| match walking {
+            Some(walking) => {
+                finishing.iter().for_each(report);
+                walking
+                    .join()
+                    .unwrap_or_else(|payload| panic::resume_unwind(payload))
+            }
+            // Without a thread of its own, the walk waits for the merged checks.
+            None => size::measure_each(&early, report),
+        });
+    });
 }
 
 /// Starts a counted phase on the live line, unless it has nothing to count, and returns the
@@ -172,33 +204,71 @@ fn progress_item(identity: &Identity) -> String {
     format!("{} {branch}", display::folder_name(&identity.repo))
 }
 
-fn measure_sizes(plan: &mut Plan, progress: &dyn Progress) {
+/// Reports each planned worktree as its walk finishes: `measure` walks the `early` worktrees, in
+/// that order, and a planned worktree outside them is walked after it.
+fn measure_sizes(
+    plan: &mut Plan,
+    early: &[&Path],
+    progress: &dyn Progress,
+    measure: impl FnOnce(&mut dyn FnMut(usize)) -> Vec<Size>,
+) {
+    let indices: HashMap<&Path, usize> = early
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (*path, index))
+        .collect();
     let identities: Vec<&Identity> = plan
         .to_remove
         .iter()
         .chain(plan.reviews.iter().map(|review| &review.candidate))
         .map(|candidate| &candidate.identity)
         .collect();
+    let planned: Vec<Option<usize>> = identities
+        .iter()
+        .map(|identity| indices.get(identity.path.as_path()).copied())
+        .collect();
+    let mut item_of = vec![None; early.len()];
+    for (item, index) in planned.iter().enumerate() {
+        if let Some(index) = index {
+            item_of[*index] = Some(item);
+        }
+    }
+    let late: Vec<usize> = (0..planned.len())
+        .filter(|item| planned[*item].is_none())
+        .collect();
+    let late_paths: Vec<&Path> = late
+        .iter()
+        .map(|item| identities[*item].path.as_path())
+        .collect();
     let measured = start_phase(
         progress,
         progress::MEASURING,
         identities.iter().map(|identity| progress_item(identity)),
     );
-    let paths: Vec<&Path> = identities
+    let early_sizes = measure(&mut |index| {
+        if let Some(item) = item_of[index] {
+            progress.finished(item);
+        }
+    });
+    let mut late_sizes =
+        size::measure_each(&late_paths, |index| progress.finished(late[index])).into_iter();
+    let sizes: Vec<Size> = planned
         .iter()
-        .map(|identity| identity.path.as_path())
+        .map(|index| match index {
+            Some(index) => early_sizes[*index],
+            None => late_sizes.next().expect("one late size per late item"),
+        })
         .collect();
-    let sizes = size::measure_each(&paths, |item| progress.finished(item));
-    if measured > 0 {
-        let total: Size = sizes.iter().copied().sum();
-        progress.end(End::Done(format!("Measured sizes · {total}")));
-    }
     let candidates = plan
         .to_remove
         .iter_mut()
         .chain(plan.reviews.iter_mut().map(|review| &mut review.candidate));
-    for (candidate, size) in candidates.zip(sizes) {
-        candidate.size = size;
+    for (candidate, size) in candidates.zip(&sizes) {
+        candidate.size = *size;
+    }
+    if measured > 0 {
+        let total: Size = sizes.iter().copied().sum();
+        progress.end(End::Done(format!("Measured sizes · {total}")));
     }
 }
 
@@ -1589,6 +1659,77 @@ mod tests {
                 progress::MEASURING,
             ]
         );
+    }
+
+    /// Writes a 1 MB file into a worktree during the pull request lookup.
+    struct GrowsDuringLookup(PathBuf);
+
+    impl PullRequests for GrowsDuringLookup {
+        fn unavailable_reason(&mut self) -> Option<gh::Unavailable> {
+            None
+        }
+
+        fn pull_requests(
+            &mut self,
+            _: &str,
+            lookups: &[merged::Lookup],
+        ) -> Vec<Result<Vec<gh::PullRequest>>> {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::write(self.0.join("grown.bin"), vec![1; 1_000_000]).unwrap();
+            lookups.iter().map(|_| Ok(Vec::new())).collect()
+        }
+    }
+
+    #[test]
+    fn measures_idle_worktrees_while_their_pull_requests_are_looked_up() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let work = fixture.worktree("work");
+        commit(&work, "work.txt", "work");
+        let mut github = GrowsDuringLookup(work);
+
+        let scan_folders = [crate::test_support::scan_folder(
+            fixture.home.join("projects"),
+        )];
+        let plan = plan(
+            discover(&scan_folders, &[]).expect("no --repo value to miss"),
+            &scan_folders,
+            SystemTime::now() + Duration::from_secs(60),
+            &fixture.home,
+            Some(DEADLINE),
+            Some(&mut github),
+            &Silent,
+        );
+
+        assert_eq!(plan.reviews.len(), 1, "{plan}");
+        let size = plan.reviews[0].candidate.size;
+        assert!(size.bytes > 0 && size.bytes < 1_000_000, "{size}");
+    }
+
+    #[test]
+    fn measures_a_worktree_outside_home_only_once_it_is_up_for_review() {
+        let fixture = Fixture::cloned("main");
+        fixture.serve_origin_as_github();
+        let work = fixture.worktree_at(&fixture.home.with_file_name("elsewhere/work"), "work");
+        commit(&work, "work.txt", "work");
+        let mut github = GrowsDuringLookup(work);
+
+        let scan_folders = [crate::test_support::scan_folder(
+            fixture.home.join("projects"),
+        )];
+        let plan = plan(
+            discover(&scan_folders, &[]).expect("no --repo value to miss"),
+            &scan_folders,
+            SystemTime::now() + Duration::from_secs(60),
+            &fixture.home,
+            Some(DEADLINE),
+            Some(&mut github),
+            &Silent,
+        );
+
+        assert_eq!(plan.reviews.len(), 1, "{plan}");
+        let size = plan.reviews[0].candidate.size;
+        assert!(size.bytes >= 1_000_000, "{size}");
     }
 
     #[test]
