@@ -1,24 +1,29 @@
 use std::env;
 use std::ffi::c_int;
 use std::fmt;
-use std::io::{self, Read};
+use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::{Errno, ioctl_fionbio};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, setsid, waitid};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 /// How long one fetch or gh call may take (D41).
 const DEADLINE: Duration = Duration::from_secs(30);
-/// How long a stopped call has to end after SIGTERM, and then to close its pipes after SIGKILL.
+/// How long a stopped call has to end after SIGTERM.
 const GRACE: Duration = Duration::from_millis(500);
+/// The longest wait between checks of the deadline and of `cancelled`.
 const POLL: Duration = Duration::from_millis(10);
+/// The first wait for the command to exit once its pipes closed; it doubles up to `POLL`.
+const EXIT_WAIT: Duration = Duration::from_micros(100);
 
 const INTERRUPTS: [c_int; 3] = [SIGINT, SIGTERM, SIGHUP];
 
@@ -132,26 +137,18 @@ pub fn run(
 ) -> io::Result<Option<Output>> {
     let started = Instant::now();
     let mut call = Call::start(command)?;
-    let mut stdout = Drain::new(call.child.stdout.take());
-    let mut stderr = Drain::new(call.child.stderr.take());
-    loop {
-        if call.has_exited()? && stdout.is_done() && stderr.is_done() {
-            let status = call.reap()?;
-            return Ok(Some(Output {
-                status,
-                stdout: stdout.into_bytes(),
-                stderr: stderr.into_bytes(),
-            }));
-        }
-        if started.elapsed() >= deadline || cancelled() {
-            call.stop(|| stdout.is_done() && stderr.is_done())?;
-            let until = Instant::now() + GRACE;
-            stdout.wait_until(until);
-            stderr.wait_until(until);
-            return Ok(None);
-        }
-        thread::sleep(POLL);
+    let mut pipes = Pipes::take(&mut call.child)?;
+    if call.wait_for_end(&mut pipes, started + deadline, cancelled)? {
+        let status = call.reap()?;
+        let [stdout, stderr] = pipes.into_bytes();
+        return Ok(Some(Output {
+            status,
+            stdout,
+            stderr,
+        }));
     }
+    call.stop(&mut pipes)?;
+    Ok(None)
 }
 
 /// A running command, registered until it is reaped.
@@ -194,14 +191,37 @@ impl Call {
         Ok(exited.is_some())
     }
 
-    /// SIGTERM to the group, then SIGKILL once the command and `closed` are done or after
-    /// the grace period, then reaps it.
-    fn stop(&mut self, mut closed: impl FnMut() -> bool) -> io::Result<()> {
-        let _ = kill_process_group(self.group, Signal::TERM);
-        let until = Instant::now() + GRACE;
-        while Instant::now() < until && !(self.has_exited()? && closed()) {
-            thread::sleep(POLL);
+    /// Reads the command's output until it exits and closes its pipes, `until` passes or
+    /// `cancelled` turns true. Returns whether it ended.
+    fn wait_for_end(
+        &self,
+        pipes: &mut Pipes,
+        until: Instant,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<bool> {
+        let mut exit_wait = EXIT_WAIT;
+        loop {
+            if pipes.are_closed() && self.has_exited()? {
+                return Ok(true);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || cancelled() {
+                return Ok(false);
+            }
+            if pipes.are_closed() {
+                thread::sleep(exit_wait.min(left));
+                exit_wait = (exit_wait * 2).min(POLL);
+            } else {
+                pipes.read_within(left.min(POLL))?;
+            }
         }
+    }
+
+    /// SIGTERM to the group, then SIGKILL once the command ended or after the grace period,
+    /// then reaps it.
+    fn stop(&mut self, pipes: &mut Pipes) -> io::Result<()> {
+        let _ = kill_process_group(self.group, Signal::TERM);
+        self.wait_for_end(pipes, Instant::now() + GRACE, || false)?;
         let _ = kill_process_group(self.group, Signal::KILL);
         self.reap().map(drop)
     }
@@ -222,54 +242,80 @@ impl Drop for Call {
     }
 }
 
-/// Reads a pipe to its end on its own thread, so a full pipe never blocks the command.
-struct Drain {
-    receiver: Option<Receiver<Vec<u8>>>,
-    bytes: Option<Vec<u8>>,
+/// The command's stdout and stderr, read on this thread without blocking, so a full pipe
+/// never blocks the command.
+struct Pipes([Pipe; 2]);
+
+impl Pipes {
+    fn take(child: &mut Child) -> io::Result<Self> {
+        Ok(Self([
+            Pipe::new(child.stdout.take().map(OwnedFd::from))?,
+            Pipe::new(child.stderr.take().map(OwnedFd::from))?,
+        ]))
+    }
+
+    fn are_closed(&self) -> bool {
+        self.0.iter().all(|pipe| pipe.fd.is_none())
+    }
+
+    /// Waits up to `timeout` for output on the open pipes, then reads all that came.
+    fn read_within(&mut self, timeout: Duration) -> io::Result<()> {
+        let mut open: Vec<PollFd<'_>> = self
+            .0
+            .iter()
+            .filter_map(|pipe| pipe.fd.as_ref())
+            .map(|fd| PollFd::new(fd, PollFlags::IN))
+            .collect();
+        let timeout = Timespec::try_from(timeout).map_err(io::Error::other)?;
+        match poll(&mut open, Some(&timeout)) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+        for pipe in &mut self.0 {
+            pipe.read_available();
+        }
+        Ok(())
+    }
+
+    fn into_bytes(self) -> [Vec<u8>; 2] {
+        self.0.map(|pipe| pipe.bytes)
+    }
 }
 
-impl Drain {
-    fn new(pipe: Option<impl Read + Send + 'static>) -> Self {
-        let Some(mut pipe) = pipe else {
-            return Self {
-                receiver: None,
-                bytes: Some(Vec::new()),
-            };
+/// One pipe, open until its end or a read error.
+struct Pipe {
+    fd: Option<OwnedFd>,
+    bytes: Vec<u8>,
+}
+
+impl Pipe {
+    fn new(fd: Option<OwnedFd>) -> io::Result<Self> {
+        if let Some(fd) = &fd {
+            ioctl_fionbio(fd, true)?;
+        }
+        Ok(Self {
+            fd,
+            bytes: Vec::new(),
+        })
+    }
+
+    fn read_available(&mut self) {
+        let Some(fd) = &self.fd else {
+            return;
         };
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            let _ = sender.send(bytes);
-        });
-        Self {
-            receiver: Some(receiver),
-            bytes: None,
+        let mut chunk = [0; 8192];
+        loop {
+            match rustix::io::read(fd, &mut chunk) {
+                Ok(0) => break,
+                Ok(count) => self.bytes.extend_from_slice(&chunk[..count]),
+                Err(Errno::AGAIN) => return,
+                Err(Errno::INTR) => {}
+                // shortcut: a read error ends the pipe and keeps the bytes read so far, as
+                // `read_to_end` did; the caller cannot tell it from a short answer.
+                Err(_) => break,
+            }
         }
-    }
-
-    fn is_done(&mut self) -> bool {
-        if self.bytes.is_none()
-            && let Some(receiver) = &self.receiver
-        {
-            self.bytes = receiver.try_recv().ok();
-        }
-        self.bytes.is_some()
-    }
-
-    /// Waits for the end of the pipe until `until`; a descendant that escaped the kill keeps
-    /// its reader thread until it exits.
-    fn wait_until(&mut self, until: Instant) {
-        if self.bytes.is_none()
-            && let Some(receiver) = &self.receiver
-        {
-            let left = until.saturating_duration_since(Instant::now());
-            self.bytes = receiver.recv_timeout(left).ok();
-        }
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        self.bytes.unwrap_or_default()
+        self.fd = None;
     }
 }
 
@@ -318,6 +364,22 @@ mod tests {
     }
 
     #[test]
+    fn answers_a_command_that_exits_at_once_within_milliseconds() {
+        let fastest = (0..5)
+            .map(|_| {
+                let started = Instant::now();
+                run(&mut Command::new("/usr/bin/true"), LONG, || false)
+                    .unwrap()
+                    .expect("an answer");
+                started.elapsed()
+            })
+            .min()
+            .unwrap();
+
+        assert!(fastest < Duration::from_millis(10), "{fastest:?}");
+    }
+
+    #[test]
     fn closes_stdin() {
         let output = run(&mut sh("cat; echo read"), LONG, || false)
             .unwrap()
@@ -356,6 +418,31 @@ mod tests {
 
         let output = run(
             &mut sh(&format!("sleep 60 & echo $! > {:?}; exit 0", pid_file)),
+            Duration::from_millis(300),
+            || false,
+        )
+        .unwrap();
+
+        assert!(output.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(!is_running(&pid_file));
+    }
+
+    #[test]
+    fn kills_a_command_that_closed_its_output_but_runs_past_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let started = Instant::now();
+
+        let output = run(
+            &mut sh(&format!(
+                "echo $$ > {:?}; exec >&- 2>&-; sleep 60",
+                pid_file
+            )),
             Duration::from_millis(300),
             || false,
         )
