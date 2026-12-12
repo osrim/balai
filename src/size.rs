@@ -260,10 +260,10 @@ pub fn allocated(metadata: &Metadata) -> u64 {
 
 /// A folder can repeat through an alias such as a firmlink.
 #[derive(Default)]
-struct Seen(Mutex<HashSet<(u64, u64)>>);
+pub struct Seen(Mutex<HashSet<(u64, u64)>>);
 
 impl Seen {
-    fn first_sight(&self, metadata: &Metadata) -> bool {
+    pub fn first_sight(&self, metadata: &Metadata) -> bool {
         let may_repeat = metadata.is_dir() || metadata.nlink() > 1;
         !may_repeat || self.insert((metadata.dev(), metadata.ino()))
     }

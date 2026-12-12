@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 
 use super::entries;
-use super::{Action, Detail, Heading, Section, Target, Verb, View};
+use super::{Action, Detail, Heading, PlansOn, Section, Target, Verb, View};
 use crate::config::CommandTarget;
 use crate::detached;
 use crate::display;
@@ -134,8 +134,8 @@ impl Target for Cleanup<'_> {
         false
     }
 
-    fn waits_on_external(&self) -> bool {
-        true
+    fn plans_on(&self) -> PlansOn {
+        PlansOn::OwnThread
     }
 
     fn plan(&mut self, progress: &dyn Progress) {
