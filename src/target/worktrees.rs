@@ -6,12 +6,12 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{Detail, Section, Target, View};
+use super::{Detail, Part, Section, Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
 use crate::merged::PullRequests;
-use crate::plan::{Candidate, Failed, FailedSection, Failure, Listing, Plan, Step};
+use crate::plan::{Candidate, Failed, Listing, Plan};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
@@ -39,8 +39,7 @@ pub struct Worktrees<'a> {
     plan: Plan,
     answers: Answers,
     summary: Summary,
-    /// Removes the merged worktrees and keeps every review unasked.
-    unattended: bool,
+    part: Part,
 }
 
 impl<'a> Worktrees<'a> {
@@ -49,22 +48,25 @@ impl<'a> Worktrees<'a> {
         config_path: &'a Path,
         home: &'a Path,
         discovery: Discovery,
-        unattended: bool,
+        part: Part,
     ) -> Self {
         let worktrees = &config.targets.worktrees;
-        let runs = !unattended || worktrees.unattended;
         Self {
             scan_folders: &config.scan_folders,
             idle_days: worktrees.idle_days,
-            fetches: runs && (!unattended || worktrees.unattended_fetch),
-            looks_up_pull_requests: runs,
+            fetches: match part {
+                Part::Asked => true,
+                Part::Unasked => worktrees.unattended_fetch,
+                Part::Held => false,
+            },
+            looks_up_pull_requests: part != Part::Held,
             config_path,
             home,
             discovery,
             plan: Plan::default(),
             answers: Answers::default(),
             summary: Summary::default(),
-            unattended,
+            part,
         }
     }
 }
@@ -111,27 +113,18 @@ impl Target for Worktrees<'_> {
     }
 
     fn dry_run_work(&self) -> Vec<String> {
-        self.plan.dry_run_work(!self.unattended)
-    }
-
-    fn questions(&self) -> usize {
-        let reviews = if self.unattended {
-            0
-        } else {
-            self.plan.reviews.len()
-        };
-        usize::from(self.plan.remove_heading().is_some()) + reviews
+        self.plan.dry_run_work(self.part == Part::Asked)
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
         self.summary = Summary::for_plan(&self.plan);
-        let asked = if self.unattended {
+        let asked = if self.part == Part::Asked {
+            ask(&self.plan, self.home, prompt, launch, &mut self.summary)
+        } else {
             removal::ask(&self.plan, prompt, &mut self.summary).map(|remove_merged| Answers {
                 remove_merged,
                 reviews: review::Answers::default(),
             })
-        } else {
-            ask(&self.plan, self.home, prompt, launch, &mut self.summary)
         };
         self.answers = asked?;
         Ok(())
@@ -142,13 +135,24 @@ impl Target for Worktrees<'_> {
         remove(&self.plan, self.home, answers, applying, &mut self.summary);
     }
 
-    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
+    fn result(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(Outcome {
             worktrees: self,
             width: view.width,
-            plan_view: view.plan_view,
             detail: view.detail,
         })
+    }
+
+    fn failed(&self) -> Failed<'_> {
+        let plan = &self.plan;
+        Failed {
+            unanswered: &plan.unanswered,
+            default_branches: &plan.default_branches,
+            failures: &plan.failures,
+            then: self.summary.failures(),
+            repositories: plan.repositories(),
+            home: self.home,
+        }
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -160,70 +164,40 @@ impl Target for Worktrees<'_> {
             .reduce(Add::add)
     }
 
-    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
-        Box::new(PlanFailures {
-            plan: &self.plan,
-            asked: &self.summary.failures,
-            home: self.home,
-        })
-    }
-
     fn freed(&self) -> Option<Size> {
-        (self.summary.removed > 0).then_some(self.summary.freed)
-    }
-
-    fn has_failed_steps(&self) -> bool {
-        self.plan.has_failed_steps() || !self.summary.failures.is_empty()
+        (self.summary.removed() > 0).then_some(self.summary.freed())
     }
 
     fn left_behind(&self) -> LeftBehind {
         let (plan, summary, home) = (&self.plan, &self.summary, self.home);
-        let repositories = plan.repositories();
-        let failed = Failed {
-            unanswered: &plan.unanswered,
-            default_branches: &plan.default_branches,
-            failures: &plan.failures,
-            then: &summary.failures,
-            repositories: &repositories,
-            home,
-        };
-        let failed_worktree = |candidate: &Candidate| {
-            summary.failures.iter().any(
-                |failure| matches!(&failure.step, Step::Worktree(identity) if *identity == candidate.identity),
-            )
-        };
-        let not_removed = |candidates: &mut dyn Iterator<Item = &Candidate>, reason| -> Vec<Held> {
-            candidates
-                .filter(|candidate| !summary.removed_worktrees.contains(&candidate.identity.path))
-                .filter(|candidate| !failed_worktree(candidate))
-                .map(|candidate| {
-                    Held::path(
-                        self.name(),
-                        &candidate.identity.path,
-                        candidate.size,
-                        reason,
-                    )
-                })
-                .collect()
-        };
-        let held = if summary.kept_merged > 0 {
-            not_removed(&mut plan.to_remove.iter(), Reason::AnsweredNo)
-        } else {
-            Vec::new()
-        };
-        let kept_review = if self.unattended {
-            Reason::KeptUnattended
-        } else {
+        let left_in_place =
+            |candidates: &mut dyn Iterator<Item = &Candidate>, reason| -> Vec<Held> {
+                candidates
+                    .filter(|candidate| summary.left_in_place(candidate))
+                    .map(|candidate| {
+                        Held::path(
+                            self.name(),
+                            &candidate.identity.path,
+                            candidate.size,
+                            reason,
+                        )
+                    })
+                    .collect()
+            };
+        let held = left_in_place(&mut plan.to_remove.iter(), Reason::AnsweredNo);
+        let kept_review = if self.part == Part::Asked {
             Reason::AnsweredNo
+        } else {
+            Reason::KeptUnattended
         };
         LeftBehind {
-            failed_steps: failed.steps(),
+            failed_steps: self.failed().steps(),
             skipped_checks: plan
                 .skipped_checks
                 .iter()
                 .map(|check| check.cause(home))
                 .collect(),
-            reviews: not_removed(
+            reviews: left_in_place(
                 &mut plan.reviews.iter().map(|review| &review.candidate),
                 kept_review,
             ),
@@ -265,43 +239,18 @@ pub fn remove(
 ) {
     let removes =
         (answers.remove_merged && !plan.to_remove.is_empty()) || answers.reviews.deletes();
-    let failed_before = summary.failures.len();
     if answers.remove_merged {
         removal::run(plan, home, applying, summary);
     }
     review::apply(plan, home, answers.reviews, applying, summary);
     if removes {
-        let failed = summary.failures.len() - failed_before;
-        applying.progress().end(summary.row(failed));
-    }
-}
-
-struct PlanFailures<'a> {
-    plan: &'a Plan,
-    /// The reads that failed while asking, such as a review's card.
-    asked: &'a [Failure],
-    home: &'a Path,
-}
-
-impl Render for PlanFailures<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let plan = self.plan;
-        FailedSection(Failed {
-            unanswered: &plan.unanswered,
-            default_branches: &plan.default_branches,
-            failures: &plan.failures,
-            then: self.asked,
-            repositories: &plan.repositories(),
-            home: self.home,
-        })
-        .render(f, decision)
+        applying.progress().end(summary.row());
     }
 }
 
 struct Outcome<'a> {
     worktrees: &'a Worktrees<'a>,
     width: usize,
-    plan_view: bool,
     detail: Detail,
 }
 
@@ -315,12 +264,348 @@ impl Render for Outcome<'_> {
         } = self.worktrees;
         removal::Report {
             summary,
-            plan: self.plan_view.then_some(plan),
             repositories: &plan.repositories(),
             home,
             width: self.width,
             detail: self.detail,
         }
         .render(f, decision)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::config;
+    use crate::display;
+    use crate::prompt::Choice;
+    use crate::screen::Styled;
+    use crate::test_support::{
+        Fixture, Launched, Reply, Script, answer_then_apply, commit, git, text,
+    };
+
+    fn adapter<'a>(config: &'a Config, fixture: &'a Fixture, part: Part) -> Worktrees<'a> {
+        Worktrees {
+            plan: fixture.plan(),
+            ..Worktrees::new(
+                config,
+                Path::new("/unread/config.toml"),
+                &fixture.home,
+                Discovery::default(),
+                part,
+            )
+        }
+    }
+
+    fn two_merged_and_three_reviews(fixture: &Fixture) {
+        fixture.worktree("merged-one");
+        fixture.worktree("merged-two");
+        for name in ["first", "second", "third"] {
+            let worktree = fixture.worktree(name);
+            commit(&worktree, &format!("{name}.txt"), name);
+        }
+    }
+
+    fn held(candidates: &[&Candidate], reason: Reason) -> Vec<Held> {
+        candidates
+            .iter()
+            .map(|candidate| Held {
+                target: "worktrees".to_owned(),
+                candidate: text(&candidate.identity.path),
+                size: candidate.size,
+                reason,
+            })
+            .collect()
+    }
+
+    fn merged(worktrees: &Worktrees) -> Vec<Held> {
+        held(
+            &worktrees.plan.to_remove.iter().collect::<Vec<_>>(),
+            Reason::AnsweredNo,
+        )
+    }
+
+    fn reviews<'a>(worktrees: &'a Worktrees, indexes: &[usize]) -> Vec<&'a Candidate> {
+        indexes
+            .iter()
+            .map(|&index| &worktrees.plan.reviews[index].candidate)
+            .collect()
+    }
+
+    #[test]
+    fn a_no_and_one_deleted_review_leave_the_merged_worktrees_and_the_kept_reviews_behind() {
+        let fixture = Fixture::new();
+        two_merged_and_three_reviews(&fixture);
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = adapter(&config, &fixture, Part::Asked);
+
+        let (script, asked) = answer_then_apply(
+            &mut worktrees,
+            vec![
+                Reply::No,
+                Reply::Pick(Choice::Keep),
+                Reply::Pick(Choice::Delete),
+                Reply::Yes,
+                Reply::Pick(Choice::Keep),
+            ],
+        );
+
+        asked.unwrap();
+        assert!(script.is_done(), "the script has replies left");
+        let left = worktrees.left_behind();
+        let kept = reviews(&worktrees, &[0, 2]);
+        assert_eq!(left.held.len(), 2);
+        assert_eq!(left.held, merged(&worktrees));
+        assert_eq!(left.reviews, held(&kept, Reason::AnsweredNo));
+        assert_eq!(left.failed_steps, Vec::<String>::new());
+        let deleted = &worktrees.plan.reviews[1].candidate;
+        assert!(!deleted.identity.path.exists());
+        assert_eq!(worktrees.freed(), Some(deleted.size));
+        assert!(!worktrees.has_failed_steps());
+        let view = View {
+            width: 80,
+            dry_run: false,
+            detail: Detail::Verbose,
+            plan_view: false,
+        };
+        let outcome = Styled::new(&*worktrees.outcome(view), Decision::PLAIN).to_string();
+        let folders: String = worktrees
+            .plan
+            .to_remove
+            .iter()
+            .chain(kept)
+            .map(|candidate| {
+                let folder = display::folder(&candidate.identity.path, &fixture.home);
+                format!("  {folder}\n")
+            })
+            .collect();
+        let expected =
+            format!("Kept 2 merged worktrees and 2 worktrees you decided on.\n{folders}");
+        assert!(outcome.ends_with(&expected), "{outcome}");
+    }
+
+    #[test]
+    fn a_merged_worktree_that_changed_since_the_plan_is_a_failed_step_and_not_held() {
+        let fixture = Fixture::new();
+        let changed = fixture.worktree("first");
+        fixture.worktree("second");
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = adapter(&config, &fixture, Part::Asked);
+        git(&changed, &["switch", "-q", "-c", "other"]);
+
+        answer_then_apply(&mut worktrees, vec![Reply::Yes])
+            .1
+            .unwrap();
+
+        assert!(changed.exists());
+        let left = worktrees.left_behind();
+        assert_eq!(left.held, Vec::new());
+        assert_eq!(left.failed_steps.len(), 1, "{:?}", left.failed_steps);
+        assert!(
+            left.failed_steps[0].starts_with("app first: "),
+            "{:?}",
+            left.failed_steps
+        );
+        assert!(worktrees.has_failed_steps());
+    }
+
+    #[test]
+    fn a_review_whose_card_cant_be_read_is_a_failed_step_and_not_a_kept_review() {
+        let fixture = Fixture::new();
+        for name in ["first", "second"] {
+            let worktree = fixture.worktree(name);
+            commit(&worktree, &format!("{name}.txt"), name);
+        }
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = adapter(&config, &fixture, Part::Asked);
+        let unreadable = worktrees.plan.reviews[0].candidate.identity.path.clone();
+        let head = git(&unreadable, &["rev-parse", "--git-path", "HEAD"]);
+        fs::write(unreadable.join(head.trim()), "not a ref\n").unwrap();
+
+        answer_then_apply(&mut worktrees, vec![Reply::Pick(Choice::Keep)])
+            .1
+            .unwrap();
+
+        let left = worktrees.left_behind();
+        assert_eq!(
+            left.reviews,
+            held(&reviews(&worktrees, &[1]), Reason::AnsweredNo)
+        );
+        assert_eq!(left.failed_steps.len(), 1, "{:?}", left.failed_steps);
+        assert!(
+            left.failed_steps[0].starts_with("app first: "),
+            "{:?}",
+            left.failed_steps
+        );
+    }
+
+    #[test]
+    fn an_unattended_yes_holds_no_merged_worktree_and_keeps_every_review() {
+        let fixture = Fixture::new();
+        two_merged_and_three_reviews(&fixture);
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = adapter(&config, &fixture, Part::Unasked);
+
+        let (script, asked) = answer_then_apply(&mut worktrees, vec![Reply::Yes]);
+
+        asked.unwrap();
+        assert!(script.is_done(), "the script has replies left");
+        let left = worktrees.left_behind();
+        assert_eq!(left.held, Vec::new());
+        assert_eq!(
+            left.reviews,
+            held(&reviews(&worktrees, &[0, 1, 2]), Reason::KeptUnattended)
+        );
+    }
+
+    /// A merged worktree and a review that a second repository lists at the merged one's folder.
+    fn merged_and_review_at_one_folder<'a>(
+        fixture: &'a Fixture,
+        part: Part,
+        config: &'a Config,
+    ) -> Worktrees<'a> {
+        fixture.worktree("merged");
+        let review = fixture.worktree("review");
+        commit(&review, "review.txt", "review");
+        let mut worktrees = adapter(config, fixture, part);
+        let shared = worktrees.plan.to_remove[0].identity.path.clone();
+        let identity = &mut worktrees.plan.reviews[0].candidate.identity;
+        identity.path = shared;
+        identity.repo = fixture.home.join("projects/api");
+        worktrees
+    }
+
+    fn verbose_outcome(worktrees: &Worktrees) -> String {
+        let view = View {
+            width: 80,
+            dry_run: false,
+            detail: Detail::Verbose,
+            plan_view: false,
+        };
+        Styled::new(&*worktrees.outcome(view), Decision::PLAIN).to_string()
+    }
+
+    #[test]
+    fn a_review_at_a_removed_merged_worktree_s_folder_is_counted_kept_but_neither_listed_nor_recorded()
+     {
+        let fixture = Fixture::new();
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = merged_and_review_at_one_folder(&fixture, Part::Unasked, &config);
+
+        answer_then_apply(&mut worktrees, vec![Reply::Yes])
+            .1
+            .unwrap();
+
+        let left = worktrees.left_behind();
+        assert_eq!(left.held, Vec::new());
+        assert_eq!(left.reviews, Vec::new());
+        let outcome = verbose_outcome(&worktrees);
+        assert!(
+            outcome.ends_with("Kept 1 undecided worktree.\n"),
+            "{outcome}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_review_at_a_merged_worktree_s_folder_unlists_it_but_the_record_holds_it() {
+        let fixture = Fixture::new();
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = merged_and_review_at_one_folder(&fixture, Part::Asked, &config);
+        let shared = worktrees.plan.to_remove[0].identity.path.clone();
+        let head = git(&shared, &["rev-parse", "--git-path", "HEAD"]);
+        fs::write(shared.join(head.trim()), "not a ref\n").unwrap();
+
+        answer_then_apply(&mut worktrees, vec![Reply::No])
+            .1
+            .unwrap();
+
+        let left = worktrees.left_behind();
+        assert_eq!(left.held, merged(&worktrees));
+        assert_eq!(left.reviews, Vec::new());
+        assert_eq!(left.failed_steps.len(), 1, "{:?}", left.failed_steps);
+        let outcome = verbose_outcome(&worktrees);
+        assert!(
+            outcome.contains("\nKept 1 merged worktree.\n\nFailed\n"),
+            "{outcome}"
+        );
+    }
+
+    #[test]
+    fn an_unattended_no_holds_every_merged_worktree() {
+        let fixture = Fixture::new();
+        two_merged_and_three_reviews(&fixture);
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = adapter(&config, &fixture, Part::Unasked);
+
+        answer_then_apply(&mut worktrees, vec![Reply::No])
+            .1
+            .unwrap();
+
+        let left = worktrees.left_behind();
+        assert_eq!(left.held.len(), 2);
+        assert_eq!(left.held, merged(&worktrees));
+        assert_eq!(worktrees.freed(), None);
+    }
+
+    #[test]
+    fn a_held_worktrees_target_neither_fetches_nor_looks_up_pull_requests() {
+        let fixture = Fixture::new();
+        let mut config = config::defaults(&fixture.home);
+        config.targets.worktrees.unattended_fetch = true;
+
+        let worktrees = adapter(&config, &fixture, Part::Held);
+
+        assert!(!worktrees.fetches);
+        assert!(!worktrees.looks_up_pull_requests);
+    }
+
+    #[test]
+    fn an_unasked_worktrees_target_fetches_only_with_unattended_fetch() {
+        let fixture = Fixture::new();
+        let mut config = config::defaults(&fixture.home);
+
+        let without = adapter(&config, &fixture, Part::Unasked);
+        assert!(!without.fetches);
+        assert!(without.looks_up_pull_requests);
+
+        config.targets.worktrees.unattended_fetch = true;
+        let with = adapter(&config, &fixture, Part::Unasked);
+        assert!(with.fetches);
+        assert!(with.looks_up_pull_requests);
+    }
+
+    #[test]
+    fn an_asked_worktrees_target_fetches_and_looks_up_pull_requests() {
+        let fixture = Fixture::new();
+        let config = config::defaults(&fixture.home);
+
+        let worktrees = adapter(&config, &fixture, Part::Asked);
+
+        assert!(worktrees.fetches);
+        assert!(worktrees.looks_up_pull_requests);
+    }
+
+    #[test]
+    fn asking_again_starts_over_so_a_review_deleted_then_kept_is_left_behind() {
+        let fixture = Fixture::new();
+        let worktree = fixture.worktree("feature");
+        commit(&worktree, "feature.txt", "feature");
+        let config = config::defaults(&fixture.home);
+        let mut worktrees = adapter(&config, &fixture, Part::Asked);
+        let mut first = Script::new([Reply::Pick(Choice::Delete), Reply::Yes]);
+        worktrees.ask(&mut first, &mut Launched::default()).unwrap();
+
+        answer_then_apply(&mut worktrees, vec![Reply::Pick(Choice::Keep)])
+            .1
+            .unwrap();
+
+        assert!(worktree.exists());
+        assert_eq!(
+            worktrees.left_behind().reviews,
+            held(&reviews(&worktrees, &[0]), Reason::AnsweredNo)
+        );
+        assert_eq!(worktrees.freed(), None);
     }
 }

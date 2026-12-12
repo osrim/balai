@@ -19,7 +19,9 @@ use crate::merged::{
     self, Commits, Comparison, DefaultBranch, PullRequestSkip, PullRequests, RepositoryCheck,
     Resolution, Verdict,
 };
-use crate::plan::{Candidate, Failure, Plan, Review, Skipped, SkippedCheck, StaleRecord, Step};
+use crate::plan::{
+    Candidate, Failure, Plan, Review, ReviewReason, Skipped, SkippedCheck, StaleRecord, Step,
+};
 use crate::pool;
 use crate::progress::{self, End, Phase, Progress};
 use crate::safety;
@@ -589,7 +591,7 @@ fn judge(
 ) -> Judged {
     let review = verdict.and_then(|mut verdict| {
         if Refusal::HasChanges.applies(&identity.path, &git_dir)? {
-            verdict.reasons.push(Refusal::HasChanges.reason());
+            verdict.reasons.push(ReviewReason::Changes);
         }
         Ok(verdict)
     });
@@ -610,9 +612,9 @@ fn judge(
             });
         }
         match Refusal::HasSubmodules.applies(&identity.path, &git_dir) {
-            Ok(false) if outside => verdict.reasons.push("outside every scan folder"),
+            Ok(false) if outside => verdict.reasons.push(ReviewReason::OutsideScanFolders),
             Ok(false) => return Judged::Remove(identity),
-            Ok(true) => verdict.reasons.push(Refusal::HasSubmodules.reason()),
+            Ok(true) => verdict.reasons.push(ReviewReason::Submodules),
             Err(error) => {
                 return Judged::Fail(Failure {
                     step: Step::Worktree(identity),
@@ -1099,7 +1101,7 @@ mod tests {
     }
 
     fn remove_all(plan: &Plan, home: &Path) -> Summary {
-        let mut summary = Summary::default();
+        let mut summary = Summary::for_plan(plan);
         removal::run(plan, home, &mut Script::default(), &mut summary);
         summary
     }
@@ -1142,7 +1144,7 @@ mod tests {
         let plan = plan_under(&scan_folder, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
 
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
         assert_eq!(plan.to_remove.len(), 2, "{plan}");
         assert_eq!(plan.to_remove[0].identity.repo, fixture.repo, "{plan}");
         assert!(!first.exists() && !later.exists(), "{summary}");
@@ -1176,7 +1178,7 @@ mod tests {
         assert_eq!(plan.skipped.len(), 1, "{plan}");
         assert_eq!(plan.skipped[0].identity.path, under, "{plan}");
         assert!(!plan.to_string().contains("elsewhere"), "{plan}");
-        assert_eq!(summary.pruned, 0, "{summary}");
+        assert_eq!(summary.pruned(), 0, "{summary}");
         let listing = git(&fixture.repo, &["worktree", "list", "--porcelain"]);
         assert_eq!(listing.matches("prunable").count(), 2, "{listing}");
     }
@@ -1225,7 +1227,7 @@ mod tests {
         let plan = plan_under(&scan_folder, &fixture.home);
         let summary = remove_all(&plan, &fixture.home);
 
-        assert!(summary.failures.is_empty(), "{summary}");
+        assert!(summary.failures().is_empty(), "{summary}");
         assert_eq!(plan.to_remove[0].identity.repo, bare, "{plan}");
         assert!(!feature.exists(), "{summary}");
         assert_eq!(
@@ -1636,11 +1638,7 @@ mod tests {
         let plan = plan_from(&fixture, entries);
 
         assert!(plan.to_remove.is_empty(), "{plan}");
-        assert_eq!(
-            plan.reviews[0].reasons,
-            ["not in the default branch"],
-            "{plan}"
-        );
+        assert_eq!(plan.reviews[0].reasons, [ReviewReason::NotMerged], "{plan}");
     }
 
     #[test]
@@ -1651,14 +1649,14 @@ mod tests {
         commit(&worktree, "work.txt", "work");
         let plan = plan_from(&fixture, entries);
         assert_eq!(plan.to_remove.len(), 1, "{plan}");
-        let mut summary = Summary::default();
+        let mut summary = Summary::for_plan(&plan);
 
         removal::run(&plan, &fixture.home, &mut Script::default(), &mut summary);
 
         assert!(worktree.exists());
         assert!(fixture.has_branch("feature"));
-        assert_eq!(summary.removed, 0);
-        let failure = format!("{:#}", summary.failures[0].error);
+        assert_eq!(summary.removed(), 0);
+        let failure = format!("{:#}", summary.failures()[0].error);
         assert!(failure.contains("new commit since"), "{failure}");
     }
 
@@ -1673,7 +1671,11 @@ mod tests {
         let plan = fixture.plan();
 
         assert!(plan.to_remove.is_empty(), "{plan}");
-        assert_eq!(plan.reviews[0].reasons, ["has submodules"], "{plan}");
+        assert_eq!(
+            plan.reviews[0].reasons,
+            [ReviewReason::Submodules],
+            "{plan}"
+        );
     }
 
     #[test]
@@ -1687,7 +1689,7 @@ mod tests {
 
         assert_eq!(
             plan.reviews[0].reasons,
-            ["not in the default branch", "has changes"],
+            [ReviewReason::NotMerged, ReviewReason::Changes],
             "{plan}"
         );
     }
@@ -1706,7 +1708,7 @@ mod tests {
 
         assert!(plan.to_remove.is_empty(), "{plan}");
         let review = &plan.reviews[0];
-        assert_eq!(review.reasons, ["has changes"], "{plan}");
+        assert_eq!(review.reasons, [ReviewReason::Changes], "{plan}");
         assert_eq!(
             review.pull_request.as_ref().map(|found| found.url.as_str()),
             Some("https://github.com/acme/app/pull/1")

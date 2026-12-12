@@ -13,7 +13,7 @@ use anstyle::Style;
 use anyhow::Result;
 
 use crate::display::{self, join_and};
-use crate::plan;
+use crate::plan::{self, Failed, FailedSection};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt, Question};
 use crate::run_record::LeftBehind;
@@ -28,9 +28,21 @@ pub struct View {
     pub width: usize,
     pub dry_run: bool,
     pub detail: Detail,
-    /// The plan showed in the plan view, which has a header in place of the plan's title, and
-    /// left no failed step in the scrollback for the summary to skip.
+    /// The plan showed in the plan view. The worktrees plan reads it to leave out its title, as
+    /// the plan view has a header, and `Target::outcome` reads it to repeat the plan's failed
+    /// steps, as the plan view left none in the scrollback.
     pub plan_view: bool,
+}
+
+/// A target's part in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// The run asks the target's questions.
+    Asked,
+    /// An automatic run removes what needs no answer and keeps the rest.
+    Unasked,
+    /// An automatic run plans it only for the run record, which holds its candidates.
+    Held,
 }
 
 /// How much of each target the plan and the summary list.
@@ -47,7 +59,7 @@ pub enum Detail {
 /// A kind of thing balai cleans. A run plans it and lists the plan, then applies the plan and
 /// sums up the outcome; a dry run stops after the listing.
 pub trait Target {
-    /// How the plan names the target when `--repo` leaves it out.
+    /// The target's key in the config and in `label`.
     fn name(&self) -> &str;
     /// Whether the target cleans inside repositories, which `--repo` limits; `--repo` leaves out
     /// every other target.
@@ -67,25 +79,58 @@ pub trait Target {
     /// The size of every candidate the plan lists, a lower bound when one has no size; `None`
     /// when it lists none.
     fn planned_size(&self) -> Option<Size>;
-    /// How many questions `ask` asks at most.
-    fn questions(&self) -> usize;
     /// Asks the target's questions and keeps the answers, removing nothing; asking again starts
     /// over.
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()>;
     /// Removes what the answers allow, once every target is asked.
     fn apply(&mut self, applying: &mut dyn Applying);
-    /// What the run removed and kept, and the steps that failed, for stdout after the questions.
-    fn outcome(&self, view: View) -> Box<dyn Render + '_>;
-    /// The Failed section of the plan and of the questions, after a blank line; nothing when
-    /// no such step failed.
-    fn failures_before_removal(&self) -> Box<dyn Render + '_>;
+    /// What the run removed and kept, without the steps that failed.
+    fn result(&self, view: View) -> Box<dyn Render + '_>;
+    /// The steps that failed so far: the plan's in `unanswered` and `failures`, those of the
+    /// questions and the removal in `then`.
+    fn failed(&self) -> Failed<'_>;
+    /// The result, then the steps that failed, for stdout after the questions. The plan's are
+    /// among them only after the plan view.
+    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
+        let failed = if view.plan_view {
+            self.failed()
+        } else {
+            self.failed().after_the_plan()
+        };
+        Box::new(Outcome(self.result(view), FailedSection(failed)))
+    }
     /// The space the run freed, a lower bound when what it ran reports no size; `None` when it
     /// removed and ran nothing.
     fn freed(&self) -> Option<Size>;
     /// Whether a step failed, while planning or applying the plan.
-    fn has_failed_steps(&self) -> bool;
+    fn has_failed_steps(&self) -> bool {
+        !self.failed().is_empty()
+    }
     /// What the run record keeps of the target after the questions.
     fn left_behind(&self) -> LeftBehind;
+}
+
+struct Outcome<'a>(Box<dyn Render + 'a>, FailedSection<'a>);
+
+impl Render for Outcome<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        self.0.render(f, decision)?;
+        self.1.render(f, decision)
+    }
+}
+
+/// How many questions a target with these sections asks at most: one for each action, and one
+/// for each review when the run asks about reviews.
+pub fn questions(sections: &[Section<'_>], asks_reviews: bool) -> usize {
+    sections
+        .iter()
+        .map(|section| match section.heading {
+            Heading::Title | Heading::Plain => 0,
+            Heading::Action(_) => 1,
+            Heading::Reviews { count, .. } if asks_reviews => count,
+            Heading::Reviews { .. } => 0,
+        })
+        .sum()
 }
 
 /// A part of a target's plan: its heading, and the lines under it.
@@ -389,12 +434,34 @@ pub fn left_out(names: &[String], width: usize) -> Option<Section<'_>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::*;
+    use crate::plan::{Failure, Step};
     use crate::screen::Styled;
 
+    #[derive(Default)]
     struct Fake {
         name: &'static str,
         in_repositories: bool,
+        plan_failures: Vec<Failure>,
+        removal_failures: Vec<Failure>,
+    }
+
+    fn failure(path: &str, error: &'static str) -> Failure {
+        Failure {
+            step: Step::Path(PathBuf::from(path)),
+            error: anyhow::anyhow!(error),
+        }
+    }
+
+    /// A target whose plan couldn't read one folder and whose removal couldn't remove another.
+    fn failing() -> Fake {
+        Fake {
+            plan_failures: vec![failure("/Users/dev/unread", "can't read the folder")],
+            removal_failures: vec![failure("/Users/dev/logs/a", "can't remove the entry")],
+            ..Fake::default()
+        }
     }
 
     const fn exact(bytes: u64) -> Size {
@@ -419,10 +486,6 @@ mod tests {
 
         fn plan(&mut self, _: &dyn Progress) {}
 
-        fn questions(&self) -> usize {
-            0
-        }
-
         fn sections(&self, _: View) -> Vec<Section<'_>> {
             Vec::new()
         }
@@ -441,20 +504,20 @@ mod tests {
 
         fn apply(&mut self, _: &mut dyn Applying) {}
 
-        fn outcome(&self, _: View) -> Box<dyn Render + '_> {
-            Box::new(String::new())
+        fn result(&self, _: View) -> Box<dyn Render + '_> {
+            Box::new("\nRemoved 1 log.\n".to_owned())
         }
 
-        fn failures_before_removal(&self) -> Box<dyn Render + '_> {
-            Box::new(String::new())
+        fn failed(&self) -> Failed<'_> {
+            entries::failed(
+                &self.plan_failures,
+                &self.removal_failures,
+                Path::new("/Users/dev"),
+            )
         }
 
         fn freed(&self) -> Option<Size> {
             None
-        }
-
-        fn has_failed_steps(&self) -> bool {
-            false
         }
 
         fn left_behind(&self) -> LeftBehind {
@@ -474,6 +537,7 @@ mod tests {
             Box::new(Fake {
                 name,
                 in_repositories,
+                ..Fake::default()
             }) as Box<dyn Target>
         })
         .collect()
@@ -539,6 +603,56 @@ mod tests {
              \n\
              Couldn't check\n"
         );
+    }
+
+    #[test]
+    fn after_a_printed_plan_the_outcome_lists_the_failed_steps_of_the_removal_alone() {
+        assert_eq!(
+            render(&*failing().outcome(VIEW)),
+            "\nRemoved 1 log.\n\
+             \n\
+             Failed\n  x ~/logs/a: can't remove the entry\n"
+        );
+    }
+
+    #[test]
+    fn after_the_plan_view_the_outcome_lists_the_failed_steps_of_the_plan_first() {
+        let view = View {
+            plan_view: true,
+            ..VIEW
+        };
+
+        assert_eq!(
+            render(&*failing().outcome(view)),
+            "\nRemoved 1 log.\n\
+             \n\
+             Failed\n  x ~/unread: can't read the folder\n  x ~/logs/a: can't remove the entry\n"
+        );
+    }
+
+    #[test]
+    fn without_a_failed_step_the_outcome_is_the_result_alone() {
+        let target = Fake::default();
+
+        assert_eq!(render(&*target.outcome(VIEW)), "\nRemoved 1 log.\n");
+        assert!(!target.has_failed_steps());
+    }
+
+    #[test]
+    fn a_failed_step_of_the_plan_alone_counts_as_a_failed_step() {
+        let target = Fake {
+            removal_failures: Vec::new(),
+            ..failing()
+        };
+
+        assert_eq!(render(&*target.outcome(VIEW)), "\nRemoved 1 log.\n");
+        assert!(target.has_failed_steps());
+    }
+
+    #[test]
+    fn a_target_asks_once_for_each_action_and_once_for_each_review_the_run_asks_about() {
+        assert_eq!(questions(&sections(), true), 2);
+        assert_eq!(questions(&sections(), false), 1);
     }
 
     #[test]

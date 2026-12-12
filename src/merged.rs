@@ -11,7 +11,7 @@ use crate::fetch;
 use crate::gh::{self, PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
-use crate::plan::{Call, Failure, SkippedCheck, Step, Unanswered};
+use crate::plan::{Call, Failure, ReviewReason, SkippedCheck, Step, Unanswered};
 use crate::progress::Progress;
 
 const REMOTE: &str = "origin";
@@ -80,7 +80,7 @@ pub struct UncheckedOrigin {
 #[derive(Debug, PartialEq)]
 pub struct Verdict {
     /// Why the worktree isn't merged, empty when it is.
-    pub reasons: Vec<&'static str>,
+    pub reasons: Vec<ReviewReason>,
     pub pull_request: Option<PullRequest>,
     /// Set when the origin stopped the worktree's pull request check.
     pub unchecked_origin: Option<UncheckedOrigin>,
@@ -185,7 +185,7 @@ impl<'a> Rule<'a> {
         &mut self,
         repo: &Path,
         worktrees: impl IntoIterator<Item = (&'w Identity, Result<Commits>)>,
-        compared_with: &Result<String, &'static str>,
+        compared_with: &Result<String, ReviewReason>,
         origin: &Origin,
     ) -> Vec<Result<Verdict>> {
         let local: Vec<Result<Local<'w>>> = worktrees
@@ -260,12 +260,12 @@ impl<'a> Rule<'a> {
                     }
                 };
                 match &found {
-                    None if compared_with.is_ok() => reasons.push("not in the default branch"),
+                    None if compared_with.is_ok() => reasons.push(ReviewReason::NotMerged),
                     None => {}
                     Some(found) => match found.state {
                         State::Merged => reasons.clear(),
-                        State::Open => reasons.push("pull request open"),
-                        State::Closed => reasons.push("pull request closed without merging"),
+                        State::Open => reasons.push(ReviewReason::PullRequestOpen),
+                        State::Closed => reasons.push(ReviewReason::PullRequestClosed),
                     },
                 }
                 Ok(Verdict {
@@ -362,7 +362,7 @@ impl<'a> Rule<'a> {
 pub struct Comparison {
     repo: PathBuf,
     default_branch: Option<String>,
-    compared_with: Result<String, &'static str>,
+    compared_with: Result<String, ReviewReason>,
     origin: Origin,
     failures: Vec<Failure>,
     /// The host the fetch got no answer from, and the deadline it waited.
@@ -396,8 +396,12 @@ impl Comparison {
             Err(error) => (None, Some(failure(Step::Repository, error))),
         };
         let compared_with = match failed {
-            None => default_branch.clone().ok_or("default branch not found"),
-            Some(failed) if failed.error.is::<LastFetchedGone>() => Err("default branch not found"),
+            None => default_branch
+                .clone()
+                .ok_or(ReviewReason::DefaultBranchNotFound),
+            Some(failed) if failed.error.is::<LastFetchedGone>() => {
+                Err(ReviewReason::DefaultBranchNotFound)
+            }
             Some(failed) => {
                 match failed.error.downcast_ref::<NoAnswer>() {
                     Some(NoAnswer {
@@ -406,7 +410,7 @@ impl Comparison {
                     }) => unanswered_fetch = Some((host.clone(), *deadline)),
                     _ => failures.push(failed),
                 }
-                Err("fetch failed")
+                Err(ReviewReason::FetchFailed)
             }
         };
         let origin = origin_url.map(origin).unwrap_or_else(|error| {
@@ -433,7 +437,7 @@ impl Comparison {
         let mut reasons = Vec::new();
         let in_default_branch = match (&self.compared_with, &identity.head) {
             (Ok(_), None) => {
-                reasons.push("no commits");
+                reasons.push(ReviewReason::NoCommits);
                 false
             }
             (Ok(reference), Some(head)) => commit_is_in(&identity.path, head, reference)?,
@@ -451,13 +455,13 @@ impl Comparison {
 
 /// A worktree's verdict from its commits alone.
 pub struct Commits {
-    reasons: Vec<&'static str>,
+    reasons: Vec<ReviewReason>,
     in_default_branch: bool,
 }
 
 /// A worktree's verdict before its pull request lookup.
 struct Local<'w> {
-    reasons: Vec<&'static str>,
+    reasons: Vec<ReviewReason>,
     pull_request: PullRequestCheck<'w>,
 }
 
@@ -818,7 +822,7 @@ mod tests {
         }
     }
 
-    fn not_merged(reasons: &[&'static str], pull_request: Option<PullRequest>) -> Verdict {
+    fn not_merged(reasons: &[ReviewReason], pull_request: Option<PullRequest>) -> Verdict {
         Verdict {
             reasons: reasons.to_vec(),
             pull_request,
@@ -827,7 +831,7 @@ mod tests {
     }
 
     /// A verdict in a clone of a local repository, whose origin stops the pull request check.
-    fn not_merged_on_a_local_origin(reasons: &[&'static str]) -> Verdict {
+    fn not_merged_on_a_local_origin(reasons: &[ReviewReason]) -> Verdict {
         Verdict {
             unchecked_origin: Some(UncheckedOrigin { host: None }),
             ..not_merged(reasons, None)
@@ -892,10 +896,7 @@ mod tests {
         let verdicts: Vec<Verdict> = check.verdicts.into_iter().map(Result::unwrap).collect();
         assert_eq!(
             verdicts,
-            [
-                merged(None),
-                not_merged(&["not in the default branch"], None)
-            ]
+            [merged(None), not_merged(&[ReviewReason::NotMerged], None)]
         );
     }
 
@@ -925,7 +926,7 @@ mod tests {
         assert!(check.failures.is_empty());
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_merged_on_a_local_origin(&["default branch not found"])
+            &not_merged_on_a_local_origin(&[ReviewReason::DefaultBranchNotFound])
         );
     }
 
@@ -965,7 +966,7 @@ mod tests {
 
         assert_eq!(
             verdict,
-            not_merged_on_a_local_origin(&["not in the default branch"])
+            not_merged_on_a_local_origin(&[ReviewReason::NotMerged])
         );
     }
 
@@ -981,7 +982,7 @@ mod tests {
 
         assert_eq!(
             verdict,
-            not_merged_on_a_local_origin(&["not in the default branch"])
+            not_merged_on_a_local_origin(&[ReviewReason::NotMerged])
         );
     }
 
@@ -1005,7 +1006,7 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut github, &worktree);
 
-        assert_eq!(verdict, not_merged(&["no commits"], None));
+        assert_eq!(verdict, not_merged(&[ReviewReason::NoCommits], None));
         assert_eq!(github.probes, 0);
     }
 
@@ -1030,7 +1031,7 @@ mod tests {
         );
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_merged(&["fetch failed"], None)
+            &not_merged(&[ReviewReason::FetchFailed], None)
         );
     }
 
@@ -1063,7 +1064,7 @@ mod tests {
         );
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_merged_on_a_local_origin(&["fetch failed"])
+            &not_merged_on_a_local_origin(&[ReviewReason::FetchFailed])
         );
     }
 
@@ -1139,9 +1140,9 @@ mod tests {
         assert_eq!(
             verdicts,
             [
-                not_merged(&["not in the default branch"], None),
+                not_merged(&[ReviewReason::NotMerged], None),
                 merged(None),
-                not_merged(&["not in the default branch"], None),
+                not_merged(&[ReviewReason::NotMerged], None),
             ]
         );
         assert_eq!(
@@ -1188,7 +1189,7 @@ mod tests {
         assert_eq!(
             verdict,
             not_merged(
-                &["pull request open"],
+                &[ReviewReason::PullRequestOpen],
                 Some(pull_request(State::Open, &head(&worktree), 2))
             )
         );
@@ -1229,7 +1230,7 @@ mod tests {
         assert_eq!(
             verdict,
             not_merged(
-                &["pull request open"],
+                &[ReviewReason::PullRequestOpen],
                 Some(pull_request(State::Open, &sha, 2))
             )
         );
@@ -1261,7 +1262,7 @@ mod tests {
 
         let verdict = verdict(&fixture, &mut github, &worktree);
 
-        assert_eq!(verdict, not_merged(&["not in the default branch"], None));
+        assert_eq!(verdict, not_merged(&[ReviewReason::NotMerged], None));
     }
 
     #[test]
@@ -1275,7 +1276,7 @@ mod tests {
         assert_eq!(
             verdict,
             not_merged(
-                &["pull request closed without merging"],
+                &[ReviewReason::PullRequestClosed],
                 Some(pull_request(State::Closed, &head(&worktree), 1))
             )
         );
@@ -1292,7 +1293,7 @@ mod tests {
         assert_eq!(
             verdict,
             not_merged(
-                &["pull request open"],
+                &[ReviewReason::PullRequestOpen],
                 Some(pull_request(State::Open, &head(&worktree), 1))
             )
         );
@@ -1373,7 +1374,7 @@ mod tests {
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
             &not_merged(
-                &["fetch failed", "pull request open"],
+                &[ReviewReason::FetchFailed, ReviewReason::PullRequestOpen],
                 Some(pull_request(State::Open, &head(&worktree), 1))
             )
         );
@@ -1398,7 +1399,7 @@ mod tests {
             assert!(check.failures.is_empty(), "{:?}", check.failures);
             assert_eq!(
                 check.verdicts.remove(0).unwrap(),
-                not_merged(&["not in the default branch"], None)
+                not_merged(&[ReviewReason::NotMerged], None)
             );
         }
         assert_eq!(
@@ -1424,7 +1425,7 @@ mod tests {
         assert!(check.verdicts[0].is_err());
         assert_eq!(
             check.verdicts[1].as_ref().unwrap(),
-            &not_merged(&["not in the default branch"], None)
+            &not_merged(&[ReviewReason::NotMerged], None)
         );
     }
 
@@ -1497,7 +1498,7 @@ mod tests {
             check.verdicts[0].as_ref().unwrap(),
             &Verdict {
                 unchecked_origin: Some(UncheckedOrigin { host: None }),
-                ..not_merged(&["not in the default branch"], None)
+                ..not_merged(&[ReviewReason::NotMerged], None)
             }
         );
         assert_eq!(rule.skipped_checks().count(), 0);
@@ -1558,7 +1559,7 @@ mod tests {
 
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_merged(&["not in the default branch"], None)
+            &not_merged(&[ReviewReason::NotMerged], None)
         );
         assert_eq!(rule.skipped_checks().count(), 0);
         drop(rule);
@@ -1590,7 +1591,7 @@ mod tests {
 
         assert_eq!(
             check.verdicts[0].as_ref().unwrap(),
-            &not_merged(&["not in the default branch"], None)
+            &not_merged(&[ReviewReason::NotMerged], None)
         );
         assert_eq!(rule.skipped_checks().collect::<Vec<_>>(), [NON_UTF8_CHECK]);
         drop(rule);

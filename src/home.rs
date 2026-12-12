@@ -6,19 +6,19 @@ use anyhow::{Context, Result};
 use console::{Key, measure_text_width};
 
 use crate::cli::CleanArgs;
+use crate::cli::{STOPPED_BY_CTRL_C, SUCCEEDED};
 use crate::config;
 use crate::display;
-use crate::keys::{self, Event, Keys};
+use crate::keys::{ERASE_FROM_THE_TOP, Event, Keys, Size};
 use crate::notice::{self, Notice, Status};
+use crate::run::{self, Cleaned};
 use crate::screen::Screen;
 use crate::setup;
-use crate::style::{self, Glyph};
+use crate::style;
 use crate::term::{self, Decision};
-use crate::{Cleaned, HOME, STOPPED_BY_CTRL_C, SUCCEEDED};
+use crate::terminal::{self, HOME};
 
 const TAGLINE: &str = "Picking up after agents since 2026";
-const TO_THE_TOP: &str = "\x1b[H";
-const ERASE_BELOW: &str = "\x1b[J";
 
 struct Entry {
     name: &'static str,
@@ -48,7 +48,7 @@ const ENTRIES: [Entry; 2] = [
 /// screen at the top of the normal screen and runs the entries chosen, coming back after each,
 /// until the person quits, a run ends with Ctrl-C, or `q` leaves a finished Clean.
 pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
-    crate::require_terminal(
+    terminal::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         env,
         &HOME,
@@ -77,9 +77,9 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
                 return Ok(STOPPED_BY_CTRL_C);
             }
         };
-        write!(err, "{TO_THE_TOP}{ERASE_BELOW}")?;
+        write!(err, "{ERASE_FROM_THE_TOP}")?;
         match entry.starts {
-            Starts::Clean => match crate::clean(&CLEAN, env, screen)? {
+            Starts::Clean => match run::clean(&CLEAN, env, screen)? {
                 Cleaned::Quit(_) => {}
                 Cleaned::Summarized { code, details } => match wait(screen, decision, details)? {
                     Key::Enter => scroll_into_scrollback(screen)?,
@@ -100,7 +100,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
 /// Scrolls every visible row into the scrollback, so drawing home from the top keeps the run's
 /// output.
 fn scroll_into_scrollback(screen: &mut Screen) -> Result<()> {
-    let rows = usize::from(keys::size().1);
+    let rows = usize::from(Size::read().rows);
     write!(screen.err()?, "{}", "\n".repeat(rows))?;
     Ok(())
 }
@@ -158,11 +158,12 @@ fn choose(
     let mut keys = Keys::open()?;
     let mut selected = 0;
     loop {
-        let lines = frame(keys::layout_width(), selected, decision, notice, status);
-        let too_small = keys::too_small(lines.len());
+        let size = Size::read();
+        let lines = frame(size.layout_width(), selected, decision, notice, status);
+        let too_small = size.too_small(lines.len());
         let err = screen.err()?;
         let drawn = too_small.clone().unwrap_or_else(|| lines.join("\n"));
-        write!(err, "{TO_THE_TOP}{ERASE_BELOW}{drawn}")?;
+        write!(err, "{ERASE_FROM_THE_TOP}{drawn}")?;
         err.flush()?;
         let Event::Key(key) = keys.next()? else {
             continue;
@@ -193,11 +194,6 @@ fn choose(
         }
     }
 }
-
-const MOVE_KEYS: Glyph = Glyph {
-    unicode: "↑↓",
-    ascii: "up/down",
-};
 
 const LAST_CLEAN: &str = "Last clean";
 const AUTOMATIC: &str = "Automatic";
@@ -309,9 +305,62 @@ fn frame(
         style::HINT,
         &format!(
             "{}  |  Enter  |  1-{}  |  Q Quit",
-            decision.glyph(MOVE_KEYS),
+            decision.glyph(style::MOVE_KEYS),
             ENTRIES.len()
         ),
     ));
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status() -> Status {
+        Status {
+            last_clean: "today, freed 84.9 MB".to_owned(),
+            automatic: "weekdays at 12:00".to_owned(),
+        }
+    }
+
+    #[test]
+    fn every_row_fits_the_width_from_40_to_80_columns() {
+        let notice = Notice {
+            text: "The last automatic clean stopped: balai couldn't read its config file, so \
+                   nothing was removed. Open Setup to fix it."
+                .to_owned(),
+            warning: true,
+        };
+        let unicode = Decision {
+            colour: true,
+            unicode: true,
+        };
+        for width in 40..=80 {
+            for decision in [Decision::PLAIN, unicode] {
+                for notice in [None, Some(&notice)] {
+                    let frame = frame(width, 0, decision, notice, &status());
+
+                    let widest = frame.iter().map(|row| measure_text_width(row)).max();
+                    assert!(widest <= Some(width), "at {width} columns: {frame:#?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_selected_entry_alone_has_the_marker() {
+        let frame = frame(80, 1, Decision::PLAIN, None, &status());
+
+        let entries: Vec<&String> = frame
+            .iter()
+            .filter(|row| row.contains("  Setup ") || row.contains("  Clean "))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                "  1  Clean     Remove merged worktrees and leftovers",
+                "> 2  Setup     Choose where to look and when to clean",
+            ]
+        );
+    }
 }

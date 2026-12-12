@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
 use crate::display::{self, count, plural};
-use crate::plan::{Candidate, Failed, FailedSection, Failure, Plan, Step};
+use crate::plan::{Candidate, Failure, Plan, Review, Step};
 use crate::progress::{End, Phase};
 use crate::prompt::{Applying, Prompt};
 use crate::screen::Render;
@@ -18,23 +17,25 @@ use crate::worktrees;
 
 #[derive(Debug, Default)]
 pub struct Summary {
-    pub asked: bool,
+    asked: bool,
     /// Worktrees removed, merged ones and reviews.
-    pub removed: usize,
+    removed: usize,
     /// The folders of the worktrees removed.
-    pub removed_worktrees: Vec<PathBuf>,
-    pub removed_reviews: usize,
+    removed_worktrees: Vec<PathBuf>,
+    removed_reviews: usize,
     /// Merged worktrees left in place because the merged question wasn't answered yes.
-    pub kept_merged: usize,
-    pub kept_reviews: usize,
+    kept_merged: usize,
+    kept_reviews: usize,
     /// Reviews no answer reached: kept with the rest of the queue, or after Ctrl-C.
-    pub unreviewed: usize,
+    unreviewed: usize,
     /// The folders of the worktrees the Kept line counts, in its order.
-    pub kept_worktrees: Vec<PathBuf>,
-    pub deleted_branches: Vec<DeletedBranch>,
-    pub freed: Size,
-    pub pruned: usize,
-    pub failures: Vec<Failure>,
+    kept_worktrees: Vec<PathBuf>,
+    deleted_branches: Vec<DeletedBranch>,
+    freed: Size,
+    pruned: usize,
+    failures: Vec<Failure>,
+    /// The failures recorded before any removal, which the removal row leaves out.
+    failed_while_asking: usize,
 }
 
 #[derive(Debug)]
@@ -48,16 +49,17 @@ pub fn ask(plan: &Plan, prompt: &mut dyn Prompt, summary: &mut Summary) -> Resul
     let Some(heading) = plan.remove_heading() else {
         return Ok(false);
     };
-    summary.asked = true;
+    summary.question_asked();
     prompt.confirm(&format!("{heading}?"))
 }
 
 /// Removes the merged worktrees and prunes the stale records, as a yes to the merged question
 /// allows.
 pub fn run(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary: &mut Summary) {
-    summary.kept_merged = 0;
     remove_merged(plan, home, applying, summary);
-    prune_records(&plan.repositories_with_stale_records(), summary);
+    for repo in plan.repositories_with_stale_records() {
+        summary.stale_records_pruned(repo, worktrees::prune_records(repo));
+    }
 }
 
 /// Removes each merged worktree in plan order, reporting each one as it starts and ends.
@@ -88,7 +90,7 @@ fn remove_merged(plan: &Plan, home: &Path, applying: &mut dyn Applying, summary:
         if !leaves_rows && (on_terminal || !matches!(outcome, Outcome::Removed { .. })) {
             applying.report(&removals.ended(index, &outcome, on_terminal));
         }
-        summary.record_removal(candidate, outcome);
+        summary.merged_removal_ended(candidate, outcome);
     }
 }
 
@@ -212,22 +214,72 @@ fn first_line(error: &anyhow::Error) -> String {
     display::escaped(text.lines().next().unwrap_or_default())
 }
 
-fn prune_records(repositories: &[&Path], summary: &mut Summary) {
-    for repo in repositories {
-        match worktrees::prune_records(repo) {
-            Ok(pruned) => summary.pruned += pruned,
-            Err(error) => summary.failures.push(Failure {
-                step: Step::Repository(repo.to_path_buf()),
+impl Summary {
+    pub fn question_asked(&mut self) {
+        self.asked = true;
+        debug_assert!(self.counts_each_kept_worktree());
+    }
+
+    /// Lists a review whose card or losses couldn't be read under Failed, no longer as kept.
+    pub fn review_unreadable(&mut self, review: &Review, error: anyhow::Error) {
+        let identity = &review.candidate.identity;
+        self.unreviewed -= 1;
+        self.no_longer_kept(&identity.path);
+        self.failures.push(Failure {
+            step: Step::Worktree(identity.clone()),
+            error,
+        });
+        self.failed_while_asking += 1;
+        debug_assert!(self.counts_each_kept_worktree());
+    }
+
+    pub fn merged_removal_ended(&mut self, merged: &Candidate, outcome: Outcome) {
+        self.kept_merged -= 1;
+        self.no_longer_kept(&merged.identity.path);
+        self.record_removal(merged, outcome);
+        debug_assert!(self.counts_each_kept_worktree());
+    }
+
+    pub fn stale_records_pruned(&mut self, repository: &Path, pruned: Result<usize>) {
+        match pruned {
+            Ok(pruned) => self.pruned += pruned,
+            Err(error) => self.failures.push(Failure {
+                step: Step::Repository(repository.to_path_buf()),
                 error,
             }),
         }
+        debug_assert!(self.counts_each_kept_worktree());
     }
-}
 
-impl Summary {
+    /// Counts the reviews answered Keep as decided on.
+    pub fn reviews_kept(&mut self, answered: usize) {
+        self.unreviewed -= answered;
+        self.kept_reviews += answered;
+        debug_assert!(self.counts_each_kept_worktree());
+    }
+
+    pub fn review_deletion_ended(&mut self, review: &Review, outcome: Outcome) {
+        self.unreviewed -= 1;
+        self.no_longer_kept(&review.candidate.identity.path);
+        if self.record_removal(&review.candidate, outcome) {
+            self.removed_reviews += 1;
+        }
+        debug_assert!(self.counts_each_kept_worktree());
+    }
+
+    /// shortcut: a folder two repositories list leaves the list at the first removal or failure
+    /// of either, while the other's count stays, so the Kept count can exceed the folders listed.
+    fn counts_each_kept_worktree(&self) -> bool {
+        self.kept_worktrees.len() <= self.kept_merged + self.kept_reviews + self.unreviewed
+    }
+
+    fn no_longer_kept(&mut self, worktree: &Path) {
+        self.kept_worktrees.retain(|kept| kept != worktree);
+    }
+
     /// Counts a removed worktree and its deleted branch, and lists each kept worktree or branch
     /// under Failed. Returns whether the worktree is gone.
-    pub fn record_removal(&mut self, candidate: &Candidate, outcome: Outcome) -> bool {
+    fn record_removal(&mut self, candidate: &Candidate, outcome: Outcome) -> bool {
         let (removed, failure) = match outcome {
             Outcome::Removed { deleted_branch } => {
                 self.deleted_branches
@@ -242,7 +294,6 @@ impl Summary {
             }
             Outcome::Kept(error) => (false, Some(error)),
         };
-        self.no_longer_kept(&candidate.identity.path);
         if removed {
             self.removed += 1;
             self.removed_worktrees.push(candidate.identity.path.clone());
@@ -255,6 +306,55 @@ impl Summary {
             });
         }
         removed
+    }
+
+    /// Whether the run neither removed the candidate's folder nor failed on the candidate.
+    pub fn left_in_place(&self, candidate: &Candidate) -> bool {
+        let identity = &candidate.identity;
+        !self.removed_worktrees.contains(&identity.path)
+            && !self.failures.iter().any(
+                |failure| matches!(&failure.step, Step::Worktree(failed) if failed == identity),
+            )
+    }
+
+    pub fn failures(&self) -> &[Failure] {
+        &self.failures
+    }
+
+    /// Worktrees removed, merged ones and reviews.
+    pub fn removed(&self) -> usize {
+        self.removed
+    }
+
+    pub fn freed(&self) -> Size {
+        self.freed
+    }
+}
+
+#[cfg(test)]
+impl Summary {
+    pub fn pruned(&self) -> usize {
+        self.pruned
+    }
+
+    pub fn deleted_branches(&self) -> &[DeletedBranch] {
+        &self.deleted_branches
+    }
+
+    pub fn kept_merged(&self) -> usize {
+        self.kept_merged
+    }
+
+    pub fn kept_reviews(&self) -> usize {
+        self.kept_reviews
+    }
+
+    pub fn unreviewed(&self) -> usize {
+        self.unreviewed
+    }
+
+    pub fn removed_reviews(&self) -> usize {
+        self.removed_reviews
     }
 }
 
@@ -269,8 +369,6 @@ impl fmt::Display for Summary {
 /// The summary as balai prints it on stdout after the questions.
 pub struct Report<'a> {
     pub summary: &'a Summary,
-    /// The plan whose failed steps the Failed section lists first, when the plan view hid them.
-    pub plan: Option<&'a Plan>,
     pub repositories: &'a [&'a Path],
     pub home: &'a Path,
     pub width: usize,
@@ -334,17 +432,7 @@ impl Render for Report<'_> {
                 writeln!(f, "  {}", display::folder(worktree, self.home))?;
             }
         }
-        let empty = BTreeMap::new();
-        let plan = self.plan;
-        FailedSection(Failed {
-            unanswered: plan.map_or(&[], |plan| &plan.unanswered),
-            default_branches: plan.map_or(&empty, |plan| &plan.default_branches),
-            failures: plan.map_or(&[], |plan| &plan.failures),
-            then: &summary.failures,
-            repositories: self.repositories,
-            home: self.home,
-        })
-        .render(f, decision)
+        Ok(())
     }
 }
 
@@ -362,11 +450,6 @@ impl Summary {
                 .collect(),
             ..Self::default()
         }
-    }
-
-    /// Takes a worktree the run removed or failed on off the kept list.
-    pub fn no_longer_kept(&mut self, worktree: &Path) {
-        self.kept_worktrees.retain(|kept| kept != worktree);
     }
 
     /// The Kept line's clauses, each a unit it may wrap between; empty when nothing was kept.
@@ -402,8 +485,9 @@ impl Summary {
             .collect()
     }
 
-    /// The row a removal leaves, with the `failed` steps it added.
-    pub fn row(&self, failed: usize) -> End {
+    /// The row a removal leaves, with the failed steps it added.
+    pub fn row(&self) -> End {
+        let failed = self.failures.len() - self.failed_while_asking;
         let removed = self
             .removed_clauses()
             .map(|removed| format!("{removed} · {}", self.freed));
@@ -444,8 +528,9 @@ mod tests {
     use std::time::Duration;
 
     use crate::identity::{Change, Identity};
-    use crate::plan::{Call, StaleRecord, Unanswered};
+    use crate::plan::{Call, FailedSection, Review, StaleRecord, Unanswered};
     use crate::screen::Styled;
+    use crate::target::entries;
     use crate::test_support::{
         Fixture, GitHub, NON_UTF8_REF, Reply, STYLED, SUBMODULE, Script, UNICODE_PLAIN,
         assert_snapshot, commit, git, git_command, init_submodules, report, sgr_codes, strip, text,
@@ -474,13 +559,17 @@ mod tests {
     fn render(summary: &Summary, decision: Decision) -> String {
         let report = Report {
             summary,
-            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
             detail: Detail::Items,
         };
-        Styled::new(&report, decision).to_string()
+        let failed = FailedSection(entries::failed(&[], summary.failures(), report.home));
+        format!(
+            "{}{}",
+            Styled::new(&report, decision),
+            Styled::new(&failed, decision)
+        )
     }
 
     /// Asserts the ASCII screen, and the Unicode one where its glyphs differ, match their
@@ -549,7 +638,6 @@ mod tests {
         let summary = screen_18();
         let report = Report {
             summary: &summary,
-            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 80,
@@ -675,7 +763,6 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     fn kept_line(summary: &Summary, width: usize) -> String {
         let report = Report {
             summary,
-            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width,
@@ -822,7 +909,6 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         };
         let report = Report {
             summary: &summary,
-            plan: None,
             repositories: &[],
             home: Path::new("/Users/dev"),
             width: 48,
@@ -1081,7 +1167,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     fn run(plan: &Plan, home: &Path, script: &mut Script) -> Summary {
-        let mut summary = Summary::default();
+        let mut summary = Summary::for_plan(plan);
         answer_then_run(plan, home, script, &mut summary);
         assert!(script.is_done(), "the script has replies left");
         summary
@@ -1678,5 +1764,228 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(summary.removed, 0);
         let failure = format!("{:#}", summary.failures[0].error);
         assert!(failure.contains("new commit since"), "{failure}");
+    }
+
+    fn planned(name: &str) -> Candidate {
+        Candidate {
+            identity: Identity {
+                path: PathBuf::from("/Users/dev/worktrees").join(name),
+                repo: PathBuf::from("/Users/dev/projects/app"),
+                head: None,
+                reference: None,
+            },
+            size: size(1_000),
+        }
+    }
+
+    fn one_merged_and_reviews(reviews: &[&str]) -> Plan {
+        Plan {
+            to_remove: vec![planned("merged")],
+            reviews: reviews
+                .iter()
+                .map(|name| Review {
+                    candidate: planned(name),
+                    reasons: Vec::new(),
+                    pull_request: None,
+                    unchecked_origin: None,
+                    default_branch: None,
+                    github_repository: None,
+                })
+                .collect(),
+            ..Plan::default()
+        }
+    }
+
+    fn removed() -> Outcome {
+        Outcome::Removed {
+            deleted_branch: None,
+        }
+    }
+
+    fn kept_by(reason: &'static str) -> Outcome {
+        Outcome::Kept(anyhow::anyhow!(reason))
+    }
+
+    /// The Kept line, and the name of each planned worktree the tally says it left in place.
+    fn left(summary: &Summary, plan: &Plan) -> (String, Vec<String>) {
+        let shown = report(summary);
+        let line = shown.lines().find(|line| line.starts_with("Kept "));
+        let in_place = plan
+            .to_remove
+            .iter()
+            .chain(plan.reviews.iter().map(|review| &review.candidate))
+            .filter(|candidate| summary.left_in_place(candidate))
+            .map(|candidate| {
+                candidate
+                    .identity
+                    .path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        (line.unwrap_or_default().to_owned(), in_place)
+    }
+
+    #[test]
+    fn the_kept_line_counts_the_worktrees_left_in_place_after_each_event() {
+        let plan = one_merged_and_reviews(&["unreadable", "kept", "deleted", "changed", "unasked"]);
+        let [unreadable, _, deleted, changed, _] = &plan.reviews[..] else {
+            unreachable!()
+        };
+        let mut summary = Summary::for_plan(&plan);
+        assert_eq!(
+            left(&summary, &plan),
+            (
+                "Kept 1 merged worktree and 5 undecided worktrees.".to_owned(),
+                names(&[
+                    "merged",
+                    "unreadable",
+                    "kept",
+                    "deleted",
+                    "changed",
+                    "unasked"
+                ])
+            )
+        );
+
+        summary.question_asked();
+        summary.review_unreadable(unreadable, anyhow::anyhow!("not a ref"));
+        assert_eq!(
+            left(&summary, &plan),
+            (
+                "Kept 1 merged worktree and 4 undecided worktrees.".to_owned(),
+                names(&["merged", "kept", "deleted", "changed", "unasked"])
+            )
+        );
+
+        summary.merged_removal_ended(&plan.to_remove[0], removed());
+        assert_eq!(
+            left(&summary, &plan),
+            (
+                "Kept 4 undecided worktrees.".to_owned(),
+                names(&["kept", "deleted", "changed", "unasked"])
+            )
+        );
+
+        summary.reviews_kept(1);
+        assert_eq!(
+            left(&summary, &plan),
+            (
+                "Kept 1 worktree you decided on and 3 undecided worktrees.".to_owned(),
+                names(&["kept", "deleted", "changed", "unasked"])
+            )
+        );
+
+        summary.review_deletion_ended(deleted, removed());
+        assert_eq!(
+            left(&summary, &plan),
+            (
+                "Kept 1 worktree you decided on and 2 undecided worktrees.".to_owned(),
+                names(&["kept", "changed", "unasked"])
+            )
+        );
+
+        summary.review_deletion_ended(changed, kept_by("switched branch"));
+        assert_eq!(
+            left(&summary, &plan),
+            (
+                "Kept 1 worktree you decided on and 1 undecided worktree.".to_owned(),
+                names(&["kept", "unasked"])
+            )
+        );
+        assert_eq!(
+            (
+                summary.kept_merged(),
+                summary.kept_reviews(),
+                summary.unreviewed()
+            ),
+            (0, 1, 1)
+        );
+        assert_eq!((summary.removed(), summary.removed_reviews()), (2, 1));
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|&name| name.to_owned()).collect()
+    }
+
+    #[test]
+    fn failures_keep_their_call_order_and_the_row_leaves_out_the_ones_from_asking() {
+        let plan = one_merged_and_reviews(&["unreadable", "changed"]);
+        let [unreadable, changed] = &plan.reviews[..] else {
+            unreachable!()
+        };
+        let repository = Path::new("/Users/dev/projects/app");
+        let mut summary = Summary::for_plan(&plan);
+
+        summary.review_unreadable(unreadable, anyhow::anyhow!("not a ref"));
+        summary.merged_removal_ended(&plan.to_remove[0], kept_by("switched branch"));
+        summary.stale_records_pruned(repository, Err(anyhow::anyhow!("no such repository")));
+        summary.review_deletion_ended(changed, kept_by("has new commits"));
+
+        let failed: Vec<&Path> = summary
+            .failures()
+            .iter()
+            .map(|failure| failure.step.path())
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                &unreadable.candidate.identity.path,
+                &plan.to_remove[0].identity.path,
+                repository,
+                &changed.candidate.identity.path,
+            ]
+        );
+        assert_eq!(
+            summary.row(),
+            End::Failed("Couldn't remove 3 worktrees".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_merged_worktree_and_a_review_at_one_path_each_debit_only_their_own_count() {
+        let mut plan = one_merged_and_reviews(&["merged"]);
+        plan.reviews[0].candidate.identity.repo = PathBuf::from("/Users/dev/projects/api");
+        let mut summary = Summary::for_plan(&plan);
+
+        summary.merged_removal_ended(&plan.to_remove[0], removed());
+        assert_eq!(
+            (summary.kept_merged(), summary.unreviewed()),
+            (0, 1),
+            "{summary:?}"
+        );
+
+        summary.review_deletion_ended(&plan.reviews[0], kept_by("switched branch"));
+        assert_eq!(
+            (summary.kept_merged(), summary.unreviewed()),
+            (0, 0),
+            "{summary:?}"
+        );
+    }
+
+    #[test]
+    fn a_removed_worktree_whose_branch_was_kept_counts_as_removed_and_as_a_failure() {
+        let plan = one_merged_and_reviews(&[]);
+        let mut summary = Summary::for_plan(&plan);
+
+        summary.merged_removal_ended(
+            &plan.to_remove[0],
+            Outcome::RemovedWithBranchError(anyhow::anyhow!("checked out elsewhere")),
+        );
+
+        assert_eq!(summary.removed(), 1);
+        assert!(!summary.left_in_place(&plan.to_remove[0]));
+        let failures: Vec<String> = summary
+            .failures()
+            .iter()
+            .map(|failure| format!("{:#}", failure.error))
+            .collect();
+        assert_eq!(failures, ["removed the worktree: checked out elsewhere"]);
+        assert_eq!(
+            summary.row(),
+            End::Failed("Removed 1 merged worktree · 1.0 kB · 1 failed".to_owned())
+        );
     }
 }

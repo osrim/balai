@@ -10,7 +10,7 @@ use super::command::{self, Deadlines};
 use super::entries;
 use super::{Action, Detail, Heading, Section, Target, Verb, View};
 use crate::display::{self, join_and, plural};
-use crate::plan::{self, FailedSection, Failure, Step};
+use crate::plan::{self, Failure, Step};
 use crate::progress::{End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::{Held, LeftBehind};
@@ -562,8 +562,7 @@ impl Target for Containers<'_> {
         }
         if self.planned.is_empty() && self.plan_failures.is_empty() {
             sections.push(Section::new(Heading::Plain, |f, decision| {
-                let heading = decision.style(style::HEADING);
-                writeln!(f, "{heading}Couldn't check{heading:#}")?;
+                plan::write_couldnt_check(f, decision)?;
                 writeln!(f, "  {NO_RUNTIME}")?;
                 plan::write_hint(
                     f,
@@ -584,10 +583,6 @@ impl Target for Containers<'_> {
             return Vec::new();
         }
         vec![format!("prune {}", join_and(&names))]
-    }
-
-    fn questions(&self) -> usize {
-        usize::from(!self.names_with_work().is_empty())
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
@@ -622,24 +617,19 @@ impl Target for Containers<'_> {
         self.ran = Ran::Pruned { freed, failures };
     }
 
-    fn outcome(&self, view: View) -> Box<dyn Render + '_> {
+    fn result(&self, view: View) -> Box<dyn Render + '_> {
         Box::new(Outcome {
-            plan_failures: if view.plan_view {
-                &self.plan_failures
-            } else {
-                &[]
-            },
             containers: self,
             width: view.width,
         })
     }
 
-    fn failures_before_removal(&self) -> Box<dyn Render + '_> {
-        Box::new(FailedSection(entries::failed(
-            &self.plan_failures,
-            &[],
-            self.home,
-        )))
+    fn failed(&self) -> plan::Failed<'_> {
+        let pruning = match &self.ran {
+            Ran::Pruned { failures, .. } => failures.as_slice(),
+            Ran::NotAsked | Ran::Declined | Ran::Approved => &[],
+        };
+        entries::failed(&self.plan_failures, pruning, self.home)
     }
 
     fn planned_size(&self) -> Option<Size> {
@@ -656,17 +646,8 @@ impl Target for Containers<'_> {
             .reduce(Add::add)
     }
 
-    fn has_failed_steps(&self) -> bool {
-        !self.plan_failures.is_empty()
-            || matches!(&self.ran, Ran::Pruned { failures, .. } if !failures.is_empty())
-    }
-
     fn left_behind(&self) -> LeftBehind {
-        let pruning = match &self.ran {
-            Ran::Pruned { failures, .. } => failures.as_slice(),
-            Ran::NotAsked | Ran::Declined | Ran::Approved => &[],
-        };
-        let failed_steps = entries::failed(&self.plan_failures, pruning, self.home).steps();
+        let failed_steps = self.failed().steps();
         let skipped_checks = if self.planned.is_empty() && self.plan_failures.is_empty() {
             vec![NO_RUNTIME.to_owned()]
         } else {
@@ -732,7 +713,6 @@ impl Containers<'_> {
 
 /// What each runtime reported as freed, after the questions; empty when it asked nothing.
 struct Outcome<'a> {
-    plan_failures: &'a [Failure],
     containers: &'a Containers<'a>,
     width: usize,
 }
@@ -765,16 +745,7 @@ impl Render for Outcome<'_> {
                 }
             }
         }
-        let removal = match &self.containers.ran {
-            Ran::Pruned { failures, .. } => &failures[..],
-            _ => &[],
-        };
-        FailedSection(entries::failed(
-            self.plan_failures,
-            removal,
-            self.containers.home,
-        ))
-        .render(f, decision)
+        Ok(())
     }
 }
 

@@ -41,13 +41,6 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    pub fn reason(self) -> &'static str {
-        match self {
-            Self::HasChanges => "has changes",
-            Self::HasSubmodules => "has submodules",
-        }
-    }
-
     pub fn applies(self, worktree: &Path, git_dir: &Path) -> Result<bool> {
         match self {
             Self::HasChanges => has_changes(worktree),
@@ -782,7 +775,5 @@ mod tests {
 
         assert!(applies(Refusal::HasChanges));
         assert!(applies(Refusal::HasSubmodules));
-        assert_eq!(Refusal::HasChanges.reason(), "has changes");
-        assert_eq!(Refusal::HasSubmodules.reason(), "has submodules");
     }
 }
