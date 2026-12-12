@@ -554,3 +554,26 @@ fn aged_file(base: &Path, relative: &str, age: Duration) -> PathBuf {
     }
     path
 }
+
+pub fn events(log: &Path) -> Vec<String> {
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The most calls running at once in a log of `start` and `end` lines.
+pub fn peak(events: &[String]) -> usize {
+    let mut running = 0;
+    let mut peak = 0;
+    for event in events {
+        if event.starts_with("start") {
+            running += 1;
+            peak = peak.max(running);
+        } else {
+            running -= 1;
+        }
+    }
+    peak
+}

@@ -12,6 +12,7 @@ use crate::gh::{self, PullRequest, State};
 use crate::git;
 use crate::identity::Identity;
 use crate::plan::{Call, Failure, ReviewReason, SkippedCheck, Step, Unanswered};
+use crate::pool;
 use crate::progress::Progress;
 
 const REMOTE: &str = "origin";
@@ -113,6 +114,7 @@ impl<'a> Rule<'a> {
             origin,
             failures,
             unanswered_fetch,
+            ..
         } = comparison;
         if let Some((host, deadline)) = unanswered_fetch {
             self.record_unanswered(Call::Fetch, &host, deadline, &repo);
@@ -363,6 +365,9 @@ pub struct Comparison {
     repo: PathBuf,
     default_branch: Option<String>,
     compared_with: Result<String, ReviewReason>,
+    /// The commit the default branch was read at without a fetch, so a worktree there needs
+    /// no `merge-base`.
+    last_fetched: Option<String>,
     origin: Origin,
     failures: Vec<Failure>,
     /// The host the fetch got no answer from, and the deadline it waited.
@@ -382,18 +387,15 @@ impl Comparison {
             step: step(repo.to_owned()),
             error,
         };
-        let (default_branch, failed) = match default_branch {
+        let (default_branch, last_fetched, failed) = match default_branch {
             Ok(Some(DefaultBranch {
                 reference, source, ..
-            })) => (
-                Some(reference),
-                source
-                    .into_fetch_result()
-                    .err()
-                    .map(|error| failure(Step::Fetch, error)),
-            ),
-            Ok(None) => (None, None),
-            Err(error) => (None, Some(failure(Step::Repository, error))),
+            })) => match source.into_fetch_result() {
+                Ok(last_fetched) => (Some(reference), last_fetched, None),
+                Err(error) => (Some(reference), None, Some(failure(Step::Fetch, error))),
+            },
+            Ok(None) => (None, None, None),
+            Err(error) => (None, None, Some(failure(Step::Repository, error))),
         };
         let compared_with = match failed {
             None => default_branch
@@ -421,6 +423,7 @@ impl Comparison {
             repo: repo.to_owned(),
             default_branch,
             compared_with,
+            last_fetched,
             origin,
             failures,
             unanswered_fetch,
@@ -440,7 +443,10 @@ impl Comparison {
                 reasons.push(ReviewReason::NoCommits);
                 false
             }
-            (Ok(reference), Some(head)) => commit_is_in(&identity.path, head, reference)?,
+            (Ok(reference), Some(head)) => {
+                self.last_fetched.as_ref() == Some(head)
+                    || commit_is_in(&identity.path, head, reference)?
+            }
             (Err(reason), _) => {
                 reasons.push(*reason);
                 false
@@ -454,6 +460,7 @@ impl Comparison {
 }
 
 /// A worktree's verdict from its commits alone.
+#[derive(Clone)]
 pub struct Commits {
     reasons: Vec<ReviewReason>,
     in_default_branch: bool,
@@ -499,17 +506,24 @@ enum Source {
         branch: String,
         url: Option<String>,
         fetched: Option<Result<()>>,
+        /// The commit `use_last_fetched` read the default branch at.
+        last_fetched: Option<String>,
     },
 }
 
 impl Source {
-    fn into_fetch_result(self) -> Result<()> {
+    /// The fetch result, with the commit the default branch was read at when it wasn't fetched.
+    fn into_fetch_result(self) -> Result<Option<String>> {
         match self {
-            Source::Local => Ok(()),
+            Source::Local => Ok(None),
             Source::Origin {
-                branch, fetched, ..
+                branch,
+                fetched,
+                last_fetched,
+                ..
             } => fetched
                 .unwrap_or_else(|| Err(anyhow!("the fetch ended without a result")))
+                .map(|()| last_fetched)
                 .with_context(|| format!("can't fetch {branch} from {REMOTE}")),
         }
     }
@@ -588,6 +602,7 @@ fn default_branch(
             branch,
             url,
             fetched: None,
+            last_fetched: None,
         },
     }))
 }
@@ -607,6 +622,7 @@ pub fn fetch_default_branches<'b>(
                 branch,
                 url,
                 fetched,
+                ..
             } => {
                 let refspec = format!("+refs/heads/{branch}:refs/remotes/{REMOTE}/{branch}");
                 let fetch = fetch::Fetch {
@@ -629,22 +645,43 @@ pub fn fetch_default_branches<'b>(
 
 /// Compares each default branch with its last fetched ref, for a run that doesn't fetch.
 pub fn use_last_fetched<'b>(branches: impl IntoIterator<Item = &'b mut DefaultBranch>) {
-    for DefaultBranch {
-        repo,
+    pool::each(
+        branches.into_iter().collect(),
+        |DefaultBranch {
+             repo,
+             reference,
+             source,
+         }| {
+            if let Source::Origin {
+                fetched,
+                last_fetched,
+                ..
+            } = source
+            {
+                *fetched = Some(match commit_of(repo, reference) {
+                    Ok(Some(commit)) => {
+                        *last_fetched = Some(commit);
+                        Ok(())
+                    }
+                    Ok(None) => Err(LastFetchedGone.into()),
+                    Err(error) => Err(error),
+                });
+            }
+        },
+    );
+}
+
+/// The commit `reference` points at, or `None` when it is gone.
+fn commit_of(repo: &Path, reference: &str) -> Result<Option<String>> {
+    let refs = git::output(git::at(repo).args([
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
         reference,
-        source,
-    } in branches
-    {
-        if let Source::Origin { fetched, .. } = source {
-            let found =
-                git::query(git::at(repo).args(["show-ref", "--verify", "--quiet", reference]));
-            *fetched = Some(match found {
-                Ok(Some(_)) => Ok(()),
-                Ok(None) => Err(LastFetchedGone.into()),
-                Err(error) => Err(error),
-            });
-        }
-    }
+    ]))?;
+    Ok(refs
+        .split(|byte| *byte == b'\n')
+        .find_map(|line| line.strip_prefix(reference.as_bytes())?.strip_prefix(b" "))
+        .map(|commit| String::from_utf8_lossy(commit).into_owned()))
 }
 
 /// The last fetched ref of the default branch is gone, as after `origin` renames that branch.
