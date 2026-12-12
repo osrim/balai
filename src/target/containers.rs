@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow};
 
 use super::command::{self, Deadlines};
 use super::entries;
-use super::{Action, Detail, Heading, Section, Target, Verb, View};
+use super::{Action, Detail, Heading, PlansOn, Section, Target, Verb, View};
 use crate::display::{self, join_and, plural};
 use crate::plan::{self, Failure, Step};
 use crate::pool;
@@ -501,6 +501,10 @@ impl Target for Containers<'_> {
 
     fn in_repositories(&self) -> bool {
         false
+    }
+
+    fn plans_on(&self) -> PlansOn {
+        PlansOn::OwnThread
     }
 
     fn plan(&mut self, progress: &dyn Progress) {

@@ -1036,9 +1036,16 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
 
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let calls = fs::read_to_string(&calls).expect("calls");
+    let mut calls: Vec<_> = calls.lines().collect();
+    calls[..2].sort_unstable();
     assert_eq!(
-        fs::read_to_string(&calls).expect("calls"),
-        "brew autoremove --dry-run\nmise ls --prunable\nbrew autoremove\n",
+        calls,
+        [
+            "brew autoremove --dry-run",
+            "mise ls --prunable",
+            "brew autoremove"
+        ],
         "{screen}"
     );
     let home = fixture.root.join("home");

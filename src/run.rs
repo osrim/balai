@@ -447,9 +447,10 @@ impl<'a> Planner<'a> {
         let limited = !self.repos.is_empty();
         let (mut targets, left_out) = target::limit_to_repositories(planned, limited);
         let (mut not_unattended, _) = target::limit_to_repositories(not_unattended, limited);
-        for target in targets.iter_mut().chain(&mut not_unattended) {
-            target.plan(screen.progress());
-        }
+        target::plan_all(
+            targets.iter_mut().chain(&mut not_unattended).collect(),
+            screen.progress(),
+        );
         Ok(Run {
             targets,
             left_out,

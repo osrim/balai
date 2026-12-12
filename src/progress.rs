@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+use std::mem;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -26,10 +27,16 @@ const CLEAR: &str = "\r\x1b[K";
 /// What planning tells the live line. Items are indexes into the current phase's items.
 pub trait Progress: Sync {
     fn phase(&self, phase: Phase);
+    fn phase_at(&self, phase: Phase, _began: Instant) {
+        self.phase(phase);
+    }
     fn started(&self, item: usize);
     fn finished(&self, item: usize);
     /// Ends the current phase with a row that stays in the scrollback.
     fn end(&self, end: End);
+    fn end_at(&self, end: End, _ended: Instant) {
+        self.end(end);
+    }
 }
 
 /// Progress that goes nowhere: off a terminal, and in tests.
@@ -362,7 +369,11 @@ impl Shared {
 
 impl Progress for LiveLine {
     fn phase(&self, phase: Phase) {
-        self.shared.lock().state = State::new(phase, Instant::now());
+        self.phase_at(phase, Instant::now());
+    }
+
+    fn phase_at(&self, phase: Phase, began: Instant) {
+        self.shared.lock().state = State::new(phase, began);
     }
 
     fn started(&self, item: usize) {
@@ -374,16 +385,124 @@ impl Progress for LiveLine {
     }
 
     fn end(&self, end: End) {
+        self.end_at(end, Instant::now());
+    }
+
+    fn end_at(&self, end: End, ended: Instant) {
         let mut drawing = self.shared.lock();
         if !drawing.leaves_rows {
             return;
         }
-        let took = Instant::now().saturating_duration_since(drawing.state.began);
+        let took = ended.saturating_duration_since(drawing.state.began);
         let row = end.row(Some(took), (drawing.width)(), drawing.decision);
         let _ = writeln!(drawing.writer, "{CLEAR}{row}");
         let _ = drawing.writer.flush();
         drawing.state.ended = true;
         drawing.drawn.clear();
+    }
+}
+
+/// Phases that run at once, delivered to `sink` in slot order: the slot whose turn it is
+/// streams live, and each later slot keeps its events until its turn.
+pub struct Ordered<'a> {
+    sink: &'a dyn Progress,
+    turns: Mutex<Turns>,
+}
+
+struct Turns {
+    current: usize,
+    waiting: Vec<Vec<Event>>,
+    complete: Vec<bool>,
+}
+
+enum Event {
+    Phase(Phase, Instant),
+    Started(usize),
+    Finished(usize),
+    End(End, Instant),
+}
+
+impl<'a> Ordered<'a> {
+    pub fn new(sink: &'a dyn Progress, slots: usize) -> Self {
+        Self {
+            sink,
+            turns: Mutex::new(Turns {
+                current: 0,
+                waiting: (0..slots).map(|_| Vec::new()).collect(),
+                complete: vec![false; slots],
+            }),
+        }
+    }
+
+    pub fn slot(&self, index: usize) -> Slot<'_, 'a> {
+        Slot {
+            ordered: self,
+            index,
+        }
+    }
+
+    /// Ends the slot's turn once it comes, replaying the waiting events of each slot after it.
+    pub fn complete(&self, index: usize) {
+        let mut turns = self.lock();
+        turns.complete[index] = true;
+        while turns.complete.get(turns.current) == Some(&true) {
+            turns.current += 1;
+            let current = turns.current;
+            let Some(waiting) = turns.waiting.get_mut(current) else {
+                break;
+            };
+            for event in mem::take(waiting) {
+                self.replay(event);
+            }
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn deliver(&self, index: usize, event: Event) {
+        let mut turns = self.lock();
+        if index == turns.current {
+            self.replay(event);
+        } else {
+            turns.waiting[index].push(event);
+        }
+    }
+
+    fn replay(&self, event: Event) {
+        match event {
+            Event::Phase(phase, began) => self.sink.phase_at(phase, began),
+            Event::Started(item) => self.sink.started(item),
+            Event::Finished(item) => self.sink.finished(item),
+            Event::End(end, ended) => self.sink.end_at(end, ended),
+        }
+    }
+}
+
+/// One slot's progress in an `Ordered`.
+pub struct Slot<'o, 'a> {
+    ordered: &'o Ordered<'a>,
+    index: usize,
+}
+
+impl Progress for Slot<'_, '_> {
+    fn phase(&self, phase: Phase) {
+        self.ordered
+            .deliver(self.index, Event::Phase(phase, Instant::now()));
+    }
+
+    fn started(&self, item: usize) {
+        self.ordered.deliver(self.index, Event::Started(item));
+    }
+
+    fn finished(&self, item: usize) {
+        self.ordered.deliver(self.index, Event::Finished(item));
+    }
+
+    fn end(&self, end: End) {
+        self.ordered
+            .deliver(self.index, Event::End(end, Instant::now()));
     }
 }
 
@@ -915,5 +1034,91 @@ mod tests {
         drop(live);
 
         assert!(!written.text().contains("\x1b[?25"), "{:?}", written.text());
+    }
+
+    fn counted_phase(activity: &'static str, item: &str) -> Phase {
+        Phase::Counted {
+            activity,
+            items: vec![item.to_owned()],
+        }
+    }
+
+    #[test]
+    fn ordered_streams_the_front_slot_and_replays_later_slots_in_slot_order() {
+        let recorder = crate::test_support::Recorder::default();
+        let ordered = Ordered::new(&recorder, 3);
+
+        ordered.slot(2).phase(counted_phase("Third", "c"));
+        ordered.slot(2).finished(0);
+        ordered.slot(2).end(End::Done("Third done".to_owned()));
+        ordered.complete(2);
+        assert!(recorder.events().is_empty());
+
+        ordered.slot(0).phase(counted_phase("First", "a"));
+        ordered.slot(0).end(End::Done("First done".to_owned()));
+        ordered.slot(1).phase(counted_phase("Second", "b"));
+        ordered.complete(0);
+        assert_eq!(
+            recorder.events(),
+            [r#"First ["a"]"#, r#"Done("First done")"#, r#"Second ["b"]"#]
+        );
+
+        ordered.slot(1).finished(0);
+        ordered.slot(1).end(End::Done("Second done".to_owned()));
+        ordered.complete(1);
+        assert_eq!(
+            recorder.events(),
+            [
+                r#"First ["a"]"#,
+                r#"Done("First done")"#,
+                r#"Second ["b"]"#,
+                "finished 0",
+                r#"Done("Second done")"#,
+                r#"Third ["c"]"#,
+                "finished 0",
+                r#"Done("Third done")"#,
+            ]
+        );
+    }
+
+    /// Records when each phase began and ended, as the sink was told.
+    #[derive(Default)]
+    struct Clock(Mutex<Vec<(&'static str, Instant)>>);
+
+    impl Progress for Clock {
+        fn phase(&self, phase: Phase) {
+            self.phase_at(phase, Instant::now());
+        }
+        fn phase_at(&self, _: Phase, began: Instant) {
+            self.0.lock().unwrap().push(("began", began));
+        }
+        fn started(&self, _: usize) {}
+        fn finished(&self, _: usize) {}
+        fn end(&self, end: End) {
+            self.end_at(end, Instant::now());
+        }
+        fn end_at(&self, _: End, ended: Instant) {
+            self.0.lock().unwrap().push(("ended", ended));
+        }
+    }
+
+    #[test]
+    fn a_replayed_slot_keeps_when_its_phase_began_and_ended() {
+        let clock = Clock::default();
+        let ordered = Ordered::new(&clock, 2);
+        let before = Instant::now();
+        ordered.slot(1).phase(counted_phase("Second", "b"));
+        ordered.slot(1).end(End::Done("Second done".to_owned()));
+        let after = Instant::now();
+        thread::sleep(Duration::from_millis(20));
+
+        ordered.complete(1);
+        ordered.complete(0);
+
+        let told = clock.0.lock().unwrap().clone();
+        assert_eq!(told.len(), 2);
+        for (event, at) in told {
+            assert!(before <= at && at <= after, "{event} replayed late");
+        }
     }
 }

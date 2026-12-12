@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{Detail, Part, Section, Target, View};
+use super::{Detail, Part, PlansOn, Section, Target, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
@@ -78,6 +78,10 @@ impl Target for Worktrees<'_> {
 
     fn in_repositories(&self) -> bool {
         true
+    }
+
+    fn plans_on(&self) -> PlansOn {
+        PlansOn::Caller
     }
 
     fn plan(&mut self, progress: &dyn Progress) {
