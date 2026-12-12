@@ -141,7 +141,7 @@ struct Footer {
 /// The body's lines, and which of them to bring into sight when a question starts.
 struct Body {
     lines: Vec<String>,
-    /// The current section's group from its heading, with the folded lines above the section.
+    /// The current section's group from its heading, which stays in sight when it fits.
     focus_from: usize,
     /// The current section, under its group's heading when it is the group's first section.
     current_from: usize,
@@ -430,15 +430,15 @@ impl Layout {
         self.focus(&self.footer(question, choices));
     }
 
-    /// Brings the current section into sight, with the folded lines above it when they fit, or
-    /// the question when it scrolls with the body.
+    /// Brings the current section into sight under as many lines above it as fit, or the question
+    /// when it scrolls with the body.
     fn focus(&mut self, footer: &Footer) {
         let body = self.outline.body(self.width(), self.expanded);
         let height = self.body_height(footer);
         self.top = if !footer.scrolled.is_empty() {
             body.lines.len() + 1
         } else if body.focus_to - body.focus_from <= height {
-            body.focus_from
+            body.focus_to.saturating_sub(height).min(body.focus_from)
         } else {
             body.current_from
         };
@@ -1367,6 +1367,38 @@ mod tests {
             1 + 2 + 1 + 3 + 1 + 1
         );
         assert_eq!(narrow.rows_needed(&long, &yes_or_no), 24);
+    }
+
+    #[test]
+    fn expanded_details_keep_the_answers_above_them_in_sight_when_they_fit() {
+        let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![
+                group("Worktrees", vec![listing(merged(), view)]),
+                group("Homebrew", vec![listing(brew(), view)]),
+                group("mise", vec![listing(run("mise prune"), view)]),
+            ]
+        });
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(true));
+        outline.start_target();
+        outline.arrive(RUN);
+        let mut layout = layout(outline, 80, 12);
+        layout.expanded = true;
+        let choices = List::starting_on(&YES_OR_NO, 0, "");
+        layout.fit(layout.size, RUN.text(), &choices);
+
+        let frame = frame(&mut layout, RUN, &YES_OR_NO);
+
+        assert_eq!(
+            frame[2..7],
+            [
+                "  + Will remove 4 merged worktrees  44.9 MB",
+                "",
+                "Homebrew",
+                "  > Run brew autoremove  size unknown until it runs",
+                "    listed at 78 columns",
+            ]
+        );
     }
 
     #[test]
