@@ -241,9 +241,10 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
   such as `ghq root --all`. Otherwise, or when the CLI exits with an error or
   doesn't answer within 2 seconds, it reads the tool's config with programs
   macOS ships: `plutil -extract` for JSON, with or without comments, `sqlite3`
-  with `immutable=1` for SQLite, and `git config` for git config. It reads
-  TOML with the `toml` crate. A folder the config names replaces the default,
-  and a tool's previous worktrees folders count while they exist.
+  with `immutable=1` for SQLite, and `git config` for git config. It waits up
+  to 10 seconds for `sqlite3` or `git config`. It reads TOML with the `toml`
+  crate. A folder the config names replaces the default, and a tool's previous
+  worktrees folders count while they exist.
 - A missing config file or key gives the tool's default folder. A read fails
   when the config can't be read or parsed, or when its value has the wrong
   type, such as a number. balai then suggests the default folder, and the
