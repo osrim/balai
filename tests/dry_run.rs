@@ -1835,6 +1835,33 @@ fn plans_with_one_remote_probe_and_at_most_four_git_calls_per_idle_worktree() {
 }
 
 #[test]
+fn asks_git_once_whether_a_commit_is_merged_for_the_worktrees_that_share_it() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktrees: Vec<PathBuf> = ["one", "two", "three"]
+        .iter()
+        .map(|name| fixture.idle_worktree(&repo, name))
+        .collect();
+    let ahead = fixture.worktree(&repo, "ahead");
+    commit(&ahead, "work.txt");
+    age_worktree(&ahead);
+    let log = fixture.log_git_calls();
+
+    let listing = fixture.listing();
+
+    for worktree in &worktrees {
+        line_for(&fixture, section(&listing, "Would remove"), worktree);
+    }
+    line_for(&fixture, section(&listing, "Decide on"), &ahead);
+    let calls = fs::read_to_string(log).expect("git call log");
+    let merge_bases = calls
+        .lines()
+        .filter(|call| call.contains(" merge-base "))
+        .count();
+    assert_eq!(merge_bases, 2, "{calls}");
+}
+
+#[test]
 fn reviews_a_worktree_with_untracked_files_without_asking_git_status() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");

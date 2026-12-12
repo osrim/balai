@@ -454,6 +454,7 @@ impl Comparison {
 }
 
 /// A worktree's verdict from its commits alone.
+#[derive(Clone)]
 pub struct Commits {
     reasons: Vec<ReviewReason>,
     in_default_branch: bool,

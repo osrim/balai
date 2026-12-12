@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -412,7 +412,8 @@ struct Compared {
     lookups: usize,
 }
 
-/// Checks the commits of every idle worktree, then starts the lookup phase.
+/// Checks the commits of every idle worktree, each repository and head once, then starts the
+/// lookup phase.
 fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Compared {
     let compared: Vec<(Repository, Option<Comparison>)> = repositories
         .into_iter()
@@ -424,17 +425,42 @@ fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Co
             (repository, comparison)
         })
         .collect();
-    let worktrees = compared.iter().flat_map(|(repository, comparison)| {
-        comparison.iter().flat_map(|comparison| {
-            repository
-                .idle
-                .iter()
-                .map(move |idle| (comparison, &idle.identity))
+    let worktrees: Vec<(usize, &Comparison, &Identity)> = compared
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (repository, comparison))| {
+            comparison.iter().flat_map(move |comparison| {
+                repository
+                    .idle
+                    .iter()
+                    .map(move |idle| (index, comparison, &idle.identity))
+            })
         })
-    });
-    let commits = pool::each(worktrees.collect(), |(comparison, identity)| {
+        .collect();
+    let key =
+        |(index, _, identity): &(usize, &Comparison, &Identity)| (*index, identity.head.clone());
+    let mut seen = HashSet::new();
+    let (keys, firsts): (Vec<_>, Vec<_>) = worktrees
+        .iter()
+        .filter(|worktree| seen.insert(key(worktree)))
+        .map(|worktree| (key(worktree), *worktree))
+        .unzip();
+    let checked = pool::each(firsts, |(_, comparison, identity)| {
         comparison.commits(identity)
     });
+    let mut answers: HashMap<_, Result<Commits>> = keys.into_iter().zip(checked).collect();
+    let commits = worktrees
+        .iter()
+        .map(|worktree @ (_, comparison, identity)| {
+            let key = key(worktree);
+            match answers.get(&key) {
+                Some(Ok(commits)) => Ok(commits.clone()),
+                Some(Err(_)) => answers.remove(&key).expect("an answer was found"),
+                // A worktree whose head failed its check in another worktree checks itself.
+                None => comparison.commits(identity),
+            }
+        })
+        .collect();
     let looked_up = compared.iter().filter_map(|(repository, comparison)| {
         let looks_up = comparison
             .as_ref()
