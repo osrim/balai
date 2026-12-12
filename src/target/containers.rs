@@ -11,6 +11,7 @@ use super::entries;
 use super::{Action, Detail, Heading, Section, Target, Verb, View};
 use crate::display::{self, join_and, plural};
 use crate::plan::{self, Failure, Step};
+use crate::pool;
 use crate::progress::{End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::{Held, LeftBehind};
@@ -511,21 +512,28 @@ impl Target for Containers<'_> {
                 .map(|runtime| runtime.name().to_owned())
                 .collect(),
         });
-        for (index, runtime) in std::mem::take(&mut self.runtimes).into_iter().enumerate() {
-            if let Some(info) = runtime.info(self.deadlines.dry_run) {
-                match runtime.candidates(self.cutoff, self.deadlines.dry_run) {
-                    Ok(candidates) => self.planned.push(Planned {
-                        runtime,
-                        info,
-                        candidates,
-                    }),
-                    Err(error) => self.plan_failures.push(Failure {
-                        step: Step::Command(runtime.name().to_owned()),
-                        error,
-                    }),
-                }
-            }
+        let (cutoff, deadline) = (self.cutoff, self.deadlines.dry_run);
+        let runtimes = std::mem::take(&mut self.runtimes).into_iter().enumerate();
+        let checked = pool::each(runtimes.collect(), |(index, runtime)| {
+            let checked = runtime.info(deadline).map(|info| {
+                let candidates = runtime.candidates(cutoff, deadline);
+                (runtime, info, candidates)
+            });
             progress.finished(index);
+            checked
+        });
+        for (runtime, info, candidates) in checked.into_iter().flatten() {
+            match candidates {
+                Ok(candidates) => self.planned.push(Planned {
+                    runtime,
+                    info,
+                    candidates,
+                }),
+                Err(error) => self.plan_failures.push(Failure {
+                    step: Step::Command(runtime.name().to_owned()),
+                    error,
+                }),
+            }
         }
         progress.end(if !self.plan_failures.is_empty() {
             End::Failed("Containers · check failed".to_owned())
