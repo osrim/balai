@@ -1804,7 +1804,7 @@ fn calls_in<'a>(calls: &'a str, dir: &Path) -> Vec<&'a str> {
 }
 
 #[test]
-fn plans_with_one_remote_probe_and_at_most_five_git_calls_per_idle_worktree() {
+fn plans_with_one_remote_probe_and_at_most_four_git_calls_per_idle_worktree() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
     let worktrees: Vec<PathBuf> = ["one", "two", "three"]
@@ -1830,8 +1830,30 @@ fn plans_with_one_remote_probe_and_at_most_five_git_calls_per_idle_worktree() {
     );
     assert!(repository_calls.len() <= 6, "{calls}");
     for worktree in &worktrees {
-        assert!(calls_in(&calls, worktree).len() <= 5, "{calls}");
+        assert!(calls_in(&calls, worktree).len() <= 4, "{calls}");
     }
+}
+
+#[test]
+fn reviews_a_worktree_with_untracked_files_without_asking_git_status() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let untracked = fixture.worktree(&repo, "untracked");
+    fs::write(untracked.join("notes.txt"), "new\n").expect("untracked file");
+    age_worktree(&untracked);
+    let log = fixture.log_git_calls();
+
+    let listing = fixture.listing();
+
+    let line = line_for(&fixture, section(&listing, "Decide on"), &untracked);
+    assert!(line.contains("* uncommitted"), "{listing}");
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert!(
+        !calls_in(&calls, &untracked)
+            .iter()
+            .any(|call| call.contains(" status ")),
+        "{calls}"
+    );
 }
 
 /// A worktree whose files are old and whose git state is new, as after checking out an old commit.
