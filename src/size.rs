@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, Metadata};
 use std::iter::Sum;
@@ -10,6 +10,9 @@ use std::sync::{Condvar, Mutex, mpsc};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
+
+#[cfg(target_os = "macos")]
+mod bulk;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,6 +215,14 @@ fn read_root(worktree: &Path, seen: &Seen) -> Listing {
 }
 
 fn read_folder(folder: &Path, seen: &Seen) -> Listing {
+    #[cfg(target_os = "macos")]
+    if let Some(listing) = bulk::read_folder(folder, seen) {
+        return listing;
+    }
+    read_folder_by_entry(folder, seen)
+}
+
+fn read_folder_by_entry(folder: &Path, seen: &Seen) -> Listing {
     let mut listing = Listing::default();
     let Ok(entries) = fs::read_dir(folder) else {
         listing.size.is_lower_bound = true;
@@ -226,15 +237,21 @@ fn read_folder(folder: &Path, seen: &Seen) -> Listing {
             listing.size.is_lower_bound = true;
             continue;
         };
-        if !seen.first_sight(&metadata) {
-            continue;
-        }
-        listing.size.bytes += allocated(&metadata);
-        if metadata.is_dir() {
-            listing.subfolders.push(entry.file_name());
-        }
+        listing.count(seen, &entry.file_name(), &metadata);
     }
     listing
+}
+
+impl Listing {
+    fn count(&mut self, seen: &Seen, name: &OsStr, metadata: &Metadata) {
+        if !seen.first_sight(metadata) {
+            return;
+        }
+        self.size.bytes += allocated(metadata);
+        if metadata.is_dir() {
+            self.subfolders.push(name.to_owned());
+        }
+    }
 }
 
 pub fn allocated(metadata: &Metadata) -> u64 {
@@ -248,12 +265,11 @@ pub struct Seen(Mutex<HashSet<(u64, u64)>>);
 impl Seen {
     pub fn first_sight(&self, metadata: &Metadata) -> bool {
         let may_repeat = metadata.is_dir() || metadata.nlink() > 1;
-        !may_repeat
-            || self
-                .0
-                .lock()
-                .unwrap()
-                .insert((metadata.dev(), metadata.ino()))
+        !may_repeat || self.insert((metadata.dev(), metadata.ino()))
+    }
+
+    fn insert(&self, key: (u64, u64)) -> bool {
+        self.0.lock().unwrap().insert(key)
     }
 
     fn forget(&self) {
@@ -436,6 +452,119 @@ mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(size.is_lower_bound);
         assert_eq!(size, expected);
+    }
+
+    #[cfg(target_os = "macos")]
+    mod bulk_reads {
+        use super::*;
+
+        fn run(command: &str, args: &[&OsStr]) {
+            let status = std::process::Command::new(command)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{command}");
+        }
+
+        /// The shapes a bulk read reports differently from lstat, or not at all.
+        fn special_tree(root: &Path) {
+            wide_tree(root);
+            let data = root.join("package-0/data");
+            fs::write(&data, vec![1u8; 100_000]).unwrap();
+            fs::hard_link(&data, root.join("package-1/lib/data")).unwrap();
+            fs::hard_link(&data, root.join("data")).unwrap();
+            symlink(&data, root.join("file-link")).unwrap();
+            symlink(root.join("package-2"), root.join("folder-link")).unwrap();
+            symlink("missing", root.join("dangling")).unwrap();
+            symlink(root, root.join("loop")).unwrap();
+            run("mkfifo", &[root.join("fifo").as_os_str()]);
+            fs::write(root.join("new\nline"), vec![1u8; 5_000]).unwrap();
+            fs::write(root.join("x".repeat(255)), vec![1u8; 7_000]).unwrap();
+            fs::write(root.join("caf\u{e9}"), "composed").unwrap();
+            fs::write(root.join("cafe\u{301}"), "decomposed").unwrap();
+            fs::create_dir_all(root.join("名前/empty")).unwrap();
+            fs::write(root.join("名前/ünïcödé"), vec![1u8; 9_000]).unwrap();
+            compressed_file(&root.join("compressed.txt"));
+            run(
+                "cp",
+                &[
+                    "-c".as_ref(),
+                    data.as_os_str(),
+                    root.join("clone").as_os_str(),
+                ],
+            );
+            let fork = "r".repeat(20_000);
+            run(
+                "xattr",
+                &[
+                    "-w".as_ref(),
+                    "com.apple.ResourceFork".as_ref(),
+                    fork.as_ref(),
+                    data.as_os_str(),
+                ],
+            );
+        }
+
+        /// Writes the decmpfs attribute by hand, because `ditto --hfsCompression` no longer compresses.
+        fn compressed_file(path: &Path) {
+            let content = "compress me ".repeat(300);
+            let mut decmpfs = b"fpmc".to_vec();
+            decmpfs.extend(3u32.to_le_bytes()); // the content sits in the attribute
+            decmpfs.extend((content.len() as u64).to_le_bytes());
+            decmpfs.push(0xff); // the content that follows is stored as is
+            decmpfs.extend(content.as_bytes());
+            let hex: String = decmpfs.iter().map(|byte| format!("{byte:02x}")).collect();
+            fs::File::create(path).unwrap();
+            run(
+                "xattr",
+                &[
+                    "-wx".as_ref(),
+                    "com.apple.decmpfs".as_ref(),
+                    hex.as_ref(),
+                    path.as_os_str(),
+                ],
+            );
+            run("chflags", &["compressed".as_ref(), path.as_os_str()]);
+
+            let metadata = fs::symlink_metadata(path).unwrap();
+            assert_ne!(
+                std::os::macos::fs::MetadataExt::st_flags(&metadata) & libc::UF_COMPRESSED,
+                0
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), content);
+        }
+
+        fn walk(root: &Path, read: impl Fn(&Path, &Seen) -> Listing) -> Size {
+            let seen = Seen::default();
+            let mut size = Size::ZERO;
+            let mut folders = vec![root.to_owned()];
+            while let Some(folder) = folders.pop() {
+                let listing = read(&folder, &seen);
+                size = size + listing.size;
+                folders.extend(listing.subfolders.iter().map(|name| folder.join(name)));
+            }
+            size
+        }
+
+        #[test]
+        fn reads_folders_in_bulk_as_read_dir_does() {
+            let dir = tempfile::tempdir().unwrap();
+            special_tree(dir.path());
+            let locked = dir.path().join("package-3");
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+            let in_bulk = walk(dir.path(), |folder, seen| {
+                bulk::read_folder(folder, seen).unwrap()
+            });
+            let by_entry = walk(dir.path(), read_folder_by_entry);
+            let measured = measure(dir.path());
+            let expected = serial(dir.path());
+
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(by_entry.is_lower_bound);
+            assert_eq!(in_bulk, by_entry);
+            assert_eq!(measured, expected);
+        }
     }
 
     #[test]
