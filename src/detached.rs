@@ -24,6 +24,8 @@ const GRACE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(10);
 /// The first wait for the command to exit once its pipes closed; it doubles up to `POLL`.
 const EXIT_WAIT: Duration = Duration::from_micros(100);
+/// The most one read takes from a pipe.
+const CHUNK: usize = 8192;
 
 const INTERRUPTS: [c_int; 3] = [SIGINT, SIGTERM, SIGHUP];
 
@@ -258,7 +260,7 @@ impl Pipes {
         self.0.iter().all(|pipe| pipe.fd.is_none())
     }
 
-    /// Waits up to `timeout` for output on the open pipes, then reads all that came.
+    /// Waits up to `timeout` for output on the open pipes, then reads a chunk from each.
     fn read_within(&mut self, timeout: Duration) -> io::Result<()> {
         let mut open: Vec<PollFd<'_>> = self
             .0
@@ -272,7 +274,7 @@ impl Pipes {
             Err(error) => return Err(error.into()),
         }
         for pipe in &mut self.0 {
-            pipe.read_available();
+            pipe.read_chunk();
         }
         Ok(())
     }
@@ -299,15 +301,17 @@ impl Pipe {
         })
     }
 
-    fn read_available(&mut self) {
+    /// Reads at most one chunk, so a pipe that stays full cannot hold off the deadline or the
+    /// other pipe.
+    fn read_chunk(&mut self) {
         let Some(fd) = &self.fd else {
             return;
         };
-        let mut chunk = [0; 8192];
+        let mut chunk = [0; CHUNK];
         loop {
             match rustix::io::read(fd, &mut chunk) {
                 Ok(0) => break,
-                Ok(count) => self.bytes.extend_from_slice(&chunk[..count]),
+                Ok(count) => return self.bytes.extend_from_slice(&chunk[..count]),
                 Err(Errno::AGAIN) => return,
                 Err(Errno::INTR) => {}
                 // shortcut: a read error ends the pipe and keeps the bytes read so far, as
@@ -364,19 +368,45 @@ mod tests {
     }
 
     #[test]
-    fn answers_a_command_that_exits_at_once_within_milliseconds() {
-        let fastest = (0..5)
-            .map(|_| {
-                let started = Instant::now();
+    fn answers_a_command_that_exits_at_once_about_as_fast_as_a_plain_spawn() {
+        let timed = |call: &dyn Fn()| {
+            let started = Instant::now();
+            call();
+            started.elapsed()
+        };
+        let (mut detached, mut plain) = (Duration::MAX, Duration::MAX);
+        for _ in 0..10 {
+            detached = detached.min(timed(&|| {
                 run(&mut Command::new("/usr/bin/true"), LONG, || false)
                     .unwrap()
                     .expect("an answer");
-                started.elapsed()
-            })
-            .min()
-            .unwrap();
+            }));
+            plain = plain.min(timed(&|| {
+                Command::new("/usr/bin/true").output().unwrap();
+            }));
+        }
 
-        assert!(fastest < Duration::from_millis(10), "{fastest:?}");
+        assert!(
+            detached < plain + Duration::from_millis(5),
+            "detached {detached:?}, plain {plain:?}"
+        );
+    }
+
+    #[test]
+    fn a_pipe_full_of_output_gives_one_chunk_per_read_so_the_deadline_gets_its_turn() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        ioctl_fionbio(&writer, true).unwrap();
+        let mut written = 0;
+        while let Ok(count) = io::Write::write(&mut writer, &[0; 4096]) {
+            written += count;
+        }
+        let mut pipe = Pipe::new(Some(reader.into())).unwrap();
+
+        pipe.read_chunk();
+
+        assert!(written > CHUNK, "{written}");
+        assert_eq!(pipe.bytes.len(), CHUNK);
+        assert!(pipe.fd.is_some());
     }
 
     #[test]
