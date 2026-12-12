@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Output;
 
-use fixture::{Fixture, TEN_DAYS, age_worktree, commit, git, run, text, trash_entry};
+use fixture::{Fixture, TEN_DAYS, age_worktree, commit, events, git, peak, run, text, trash_entry};
 
 /// A clone with one merged idle worktree and one idle worktree a commit ahead of main.
 fn merged_and_review(fixture: &Fixture) -> (PathBuf, PathBuf) {
@@ -67,6 +67,100 @@ fn compares_with_the_last_fetched_default_branch_and_never_fetches() {
     assert!(!merged.exists(), "{stdout}");
     let calls = fs::read_to_string(log).expect("git call log");
     assert!(!calls.lines().any(|call| call.contains("fetch")), "{calls}");
+}
+
+#[test]
+fn proves_merged_without_merge_base_a_worktree_at_the_last_fetched_default_branch() {
+    let fixture = Fixture::new();
+    let (merged, review) = merged_and_review(&fixture);
+    let log = fixture.log_git_calls();
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(!merged.exists(), "{stdout}");
+    assert!(review.exists(), "{stdout}");
+    let calls = fs::read_to_string(log).expect("git call log");
+    let merge_base_in = |worktree: &PathBuf| {
+        calls.lines().any(|call| {
+            call.starts_with(&format!("-C {} ", worktree.display()))
+                && call.contains(" merge-base ")
+        })
+    };
+    assert!(!merge_base_in(&merged), "{calls}");
+    assert!(merge_base_in(&review), "{calls}");
+}
+
+#[test]
+fn keeps_worktrees_whose_commit_is_merged_only_through_a_replace_ref() {
+    let fixture = Fixture::new();
+    let (upstream, repo) = fixture.cloned_repo("app", "main");
+    commit(&upstream, "next.txt");
+    run(&mut git(&repo, &["fetch", "-q"]));
+    let grafted = fixture.worktree(&repo, "a-grafted");
+    commit(&grafted, "work.txt");
+    let unreplaced = fixture.worktree(&repo, "b-unreplaced");
+    run(&mut git(
+        &unreplaced,
+        &["reset", "-q", "--hard", "a-grafted"],
+    ));
+    run(&mut git(
+        &repo,
+        &[
+            "replace",
+            "--graft",
+            "origin/main",
+            "origin/main^",
+            "a-grafted",
+        ],
+    ));
+    run(&mut git(
+        &repo,
+        &["config", "extensions.worktreeConfig", "true"],
+    ));
+    run(&mut git(
+        &unreplaced,
+        &["config", "--worktree", "core.useReplaceRefs", "false"],
+    ));
+    age_worktree(&grafted);
+    age_worktree(&unreplaced);
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(grafted.exists(), "{stdout}");
+    assert!(unreplaced.exists(), "{stdout}");
+    for branch in ["a-grafted", "b-unreplaced"] {
+        run(&mut git(
+            &repo,
+            &["show-ref", "--verify", &format!("refs/heads/{branch}")],
+        ));
+    }
+}
+
+#[test]
+fn reads_the_last_fetched_default_branches_of_several_repositories_at_once() {
+    let fixture = Fixture::new();
+    let worktrees: Vec<PathBuf> = ["alpha", "beta", "gamma"]
+        .iter()
+        .map(|name| {
+            let (_, repo) = fixture.cloned_repo(name, "main");
+            fixture.idle_worktree(&repo, &format!("{name}-merged"))
+        })
+        .collect();
+    let reads = fixture.trace_git("for-each-ref", "0.3");
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    for worktree in &worktrees {
+        assert!(!worktree.exists(), "{stdout}");
+    }
+    let reads = events(&reads);
+    assert_eq!(peak(&reads), 3, "{reads:?}");
 }
 
 fn fetching_unattended(fixture: &Fixture) {

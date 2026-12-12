@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -27,7 +27,7 @@ use crate::progress::{self, End, Phase, Progress};
 use crate::safety;
 use crate::scope::{self, NoMatch};
 use crate::size::{self, Size};
-use crate::worktree_removal::Refusal;
+use crate::worktree_removal;
 
 const GIT_STATE_FILES: [&str; 3] = ["HEAD", "index", "logs/HEAD"];
 const GITFILE_PREFIX: &[u8] = b"gitdir: ";
@@ -87,7 +87,7 @@ pub fn plan(
         .filter_map(|scan_folder| scan_folder.path.canonicalize().ok())
         .collect();
     let listings = pool::each(repositories, |repo| {
-        let entries = list(&repo.main);
+        let entries = list_found(&repo);
         Listing::new(repo.main, entries, &resolved_scan_folders)
     });
     plan_listings(
@@ -412,7 +412,8 @@ struct Compared {
     lookups: usize,
 }
 
-/// Checks the commits of every idle worktree, then starts the lookup phase.
+/// Checks the commits of every idle worktree, each repository and head once, then starts the
+/// lookup phase.
 fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Compared {
     let compared: Vec<(Repository, Option<Comparison>)> = repositories
         .into_iter()
@@ -424,17 +425,42 @@ fn compare_commits(repositories: Vec<Repository>, progress: &dyn Progress) -> Co
             (repository, comparison)
         })
         .collect();
-    let worktrees = compared.iter().flat_map(|(repository, comparison)| {
-        comparison.iter().flat_map(|comparison| {
-            repository
-                .idle
-                .iter()
-                .map(move |idle| (comparison, &idle.identity))
+    let worktrees: Vec<(usize, &Comparison, &Identity)> = compared
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (repository, comparison))| {
+            comparison.iter().flat_map(move |comparison| {
+                repository
+                    .idle
+                    .iter()
+                    .map(move |idle| (index, comparison, &idle.identity))
+            })
         })
-    });
-    let commits = pool::each(worktrees.collect(), |(comparison, identity)| {
+        .collect();
+    let key =
+        |(index, _, identity): &(usize, &Comparison, &Identity)| (*index, identity.head.clone());
+    let mut seen = HashSet::new();
+    let (keys, firsts): (Vec<_>, Vec<_>) = worktrees
+        .iter()
+        .filter(|worktree| seen.insert(key(worktree)))
+        .map(|worktree| (key(worktree), *worktree))
+        .unzip();
+    let checked = pool::each(firsts, |(_, comparison, identity)| {
         comparison.commits(identity)
     });
+    let mut answers: HashMap<_, Result<Commits>> = keys.into_iter().zip(checked).collect();
+    let commits = worktrees
+        .iter()
+        .map(|worktree @ (_, comparison, identity)| {
+            let key = key(worktree);
+            match answers.get(&key) {
+                Some(Ok(commits)) => Ok(commits.clone()),
+                Some(Err(_)) => answers.remove(&key).expect("an answer was found"),
+                // A worktree whose head failed its check in another worktree checks itself.
+                None => comparison.commits(identity),
+            }
+        })
+        .collect();
     let looked_up = compared.iter().filter_map(|(repository, comparison)| {
         let looks_up = comparison
             .as_ref()
@@ -584,13 +610,14 @@ fn judge(
     Idle {
         identity,
         git_dir,
+        files,
         outside,
     }: Idle,
     verdict: Result<Verdict>,
     home: &Path,
 ) -> Judged {
     let review = verdict.and_then(|mut verdict| {
-        if Refusal::HasChanges.applies(&identity.path, &git_dir)? {
+        if files.untracked || worktree_removal::has_changes(&identity.path)? {
             verdict.reasons.push(ReviewReason::Changes);
         }
         Ok(verdict)
@@ -611,7 +638,7 @@ fn judge(
                 reason: format!("{refusal:#}"),
             });
         }
-        match Refusal::HasSubmodules.applies(&identity.path, &git_dir) {
+        match worktree_removal::has_submodules(&identity.path, &git_dir, &files.gitlinks) {
             Ok(false) if outside => verdict.reasons.push(ReviewReason::OutsideScanFolders),
             Ok(false) => return Judged::Remove(identity),
             Ok(true) => verdict.reasons.push(ReviewReason::Submodules),
@@ -778,6 +805,7 @@ fn read_common_dir(command: &mut Command) -> Result<PathBuf> {
 struct Idle {
     identity: Identity,
     git_dir: PathBuf,
+    files: Files,
     /// Outside every scan folder, so never removed without a review.
     outside: bool,
 }
@@ -808,6 +836,34 @@ struct Entry {
     identity: Identity,
     locked: Option<String>,
     prunable: bool,
+}
+
+/// Lists the main worktree alone, without git, when the repository holds no worktree record.
+fn list_found(repo: &Found) -> Result<Vec<Entry>> {
+    if may_have_linked_worktrees(repo) {
+        return list(&repo.main);
+    }
+    Ok(vec![Entry {
+        identity: Identity {
+            path: repo.main.clone(),
+            repo: repo.main.clone(),
+            head: None,
+            reference: None,
+        },
+        locked: None,
+        prunable: false,
+    }])
+}
+
+/// A bare repository, or a `worktrees` folder that holds anything, leaves the answer to git.
+fn may_have_linked_worktrees(repo: &Found) -> bool {
+    if repo.common_dir != repo.main.join(".git") {
+        return true;
+    }
+    match fs::read_dir(repo.common_dir.join("worktrees")) {
+        Ok(mut records) => records.next().is_some(),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
 }
 
 fn list(repo: &Path) -> Result<Vec<Entry>> {
@@ -927,14 +983,13 @@ fn settle_idle(
     outside: bool,
     cutoff: SystemTime,
 ) -> Settled {
-    let idle = idle_git_dir(&identity.path, cutoff).and_then(|git_dir| {
-        git_dir
-            .map(|git_dir| Ok((git_dir, identity::checked_out(&identity.path)?)))
+    let idle = idle_git_dir(&identity.path, cutoff).and_then(|idle| {
+        idle.map(|(git_dir, files)| Ok((git_dir, files, identity::checked_out(&identity.path)?)))
             .transpose()
     });
     match idle {
         Ok(None) => Settled::Active,
-        Ok(Some((git_dir, reference))) => {
+        Ok(Some((git_dir, files, reference))) => {
             let identity = Identity {
                 reference,
                 ..identity
@@ -947,6 +1002,7 @@ fn settle_idle(
                 None => Settled::Idle(Idle {
                     identity,
                     git_dir,
+                    files,
                     outside,
                 }),
             }
@@ -1002,14 +1058,18 @@ pub fn gitfile_path(worktree: &Path) -> Option<PathBuf> {
 }
 
 /// Only a git folder read from the `.git` file may end the check before git lists the files.
-fn idle_git_dir(worktree: &Path, cutoff: SystemTime) -> Result<Option<PathBuf>> {
+fn idle_git_dir(worktree: &Path, cutoff: SystemTime) -> Result<Option<(PathBuf, Files)>> {
     if let Some(git_dir) = gitfile_target(worktree) {
-        let idle = !has_recent_git_state(&git_dir, cutoff)? && !has_recent_files(worktree, cutoff)?;
-        return Ok(idle.then_some(git_dir));
+        if has_recent_git_state(&git_dir, cutoff)? {
+            return Ok(None);
+        }
+        return Ok(idle_files(worktree, cutoff)?.map(|files| (git_dir, files)));
     }
     let git_dir = git_dir(worktree)?;
-    let idle = !has_recent_files(worktree, cutoff)? && !has_recent_git_state(&git_dir, cutoff)?;
-    Ok(idle.then_some(git_dir))
+    let Some(files) = idle_files(worktree, cutoff)? else {
+        return Ok(None);
+    };
+    Ok((!has_recent_git_state(&git_dir, cutoff)?).then_some((git_dir, files)))
 }
 
 fn has_recent_git_state(git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
@@ -1019,20 +1079,50 @@ fn has_recent_git_state(git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
     )
 }
 
-fn has_recent_files(worktree: &Path, cutoff: SystemTime) -> Result<bool> {
-    let files = git::output(git::at(worktree).args([
+/// What `git ls-files` shows of an idle worktree's files.
+struct Files {
+    /// Any untracked file that isn't ignored.
+    untracked: bool,
+    /// The gitlink entries of the index, as `git ls-files --stage -z` gives them.
+    gitlinks: Vec<u8>,
+}
+
+/// The worktree's files, or `None` when one changed after `cutoff`.
+fn idle_files(worktree: &Path, cutoff: SystemTime) -> Result<Option<Files>> {
+    let listed = git::output(git::at(worktree).args([
         "ls-files",
+        "-t",
         "--cached",
         "--others",
         "--exclude-standard",
+        "--stage",
         "-z",
     ]))?;
+    let mut files = Files {
+        untracked: false,
+        gitlinks: Vec::new(),
+    };
+    let mut names = Vec::new();
+    for entry in listed.split(|byte| *byte == 0) {
+        let [tag, b' ', rest @ ..] = entry else {
+            continue;
+        };
+        if *tag == b'?' {
+            files.untracked = true;
+            names.push(rest);
+        } else if let Some(tab) = rest.iter().position(|byte| *byte == b'\t') {
+            names.push(&rest[tab + 1..]);
+            if rest.starts_with(b"160000 ") {
+                files.gitlinks.extend_from_slice(rest);
+                files.gitlinks.push(0);
+            }
+        }
+    }
     // shortcut: the idle check uses surviving file mtimes, so it cannot date deletions.
-    let worktree_files = files
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
+    let paths = names
+        .into_iter()
         .map(|name| worktree.join(OsStr::from_bytes(name)));
-    any_modified_after(worktree_files, cutoff)
+    Ok((!any_modified_after(paths, cutoff)?).then_some(files))
 }
 
 fn any_modified_after(paths: impl Iterator<Item = PathBuf>, cutoff: SystemTime) -> Result<bool> {

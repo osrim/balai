@@ -33,23 +33,8 @@ pub enum Outcome {
     Kept(anyhow::Error),
 }
 
-/// Something that makes git refuse `git worktree remove` without `--force`.
-#[derive(Clone, Copy)]
-pub enum Refusal {
-    HasChanges,
-    HasSubmodules,
-}
-
-impl Refusal {
-    pub fn applies(self, worktree: &Path, git_dir: &Path) -> Result<bool> {
-        match self {
-            Self::HasChanges => has_changes(worktree),
-            Self::HasSubmodules => has_submodules(worktree, git_dir),
-        }
-    }
-}
-
-fn has_changes(worktree: &Path) -> Result<bool> {
+/// Mirrors the check behind git refusing `worktree remove` without `--force` for changes.
+pub fn has_changes(worktree: &Path) -> Result<bool> {
     let status = git::output(git::at(worktree).args([
         "--no-optional-locks",
         "status",
@@ -60,10 +45,11 @@ fn has_changes(worktree: &Path) -> Result<bool> {
     Ok(!status.is_empty())
 }
 
-/// Mirrors the check behind git refusing `worktree remove` without `--force`.
-fn has_submodules(worktree: &Path, git_dir: &Path) -> Result<bool> {
-    Ok(has_module_store(git_dir)?
-        || !initialized_submodules(worktree, &staged(worktree)?)?.is_empty())
+/// Mirrors the check behind git refusing `worktree remove` without `--force` for submodules;
+/// `staged` holds every gitlink entry of the worktree's index, as `git ls-files --stage -z`
+/// gives it.
+pub fn has_submodules(worktree: &Path, git_dir: &Path, staged: &[u8]) -> Result<bool> {
+    Ok(has_module_store(git_dir)? || !initialized_submodules(worktree, staged)?.is_empty())
 }
 
 /// Whether the worktree's git directory holds submodule repositories.
@@ -766,14 +752,15 @@ mod tests {
         fixture.commit_submodule(SUBMODULE);
         let worktree = fixture.worktree("feature");
         let git_dir = crate::worktrees::git_dir(&worktree).unwrap();
-        let applies = |refusal: Refusal| refusal.applies(&worktree, &git_dir).unwrap();
-        assert!(!applies(Refusal::HasChanges));
-        assert!(!applies(Refusal::HasSubmodules));
+        let has_submodules =
+            || has_submodules(&worktree, &git_dir, &staged(&worktree).unwrap()).unwrap();
+        assert!(!has_changes(&worktree).unwrap());
+        assert!(!has_submodules());
 
         init_submodules(&worktree);
         fs::write(worktree.join("notes.txt"), "new\n").unwrap();
 
-        assert!(applies(Refusal::HasChanges));
-        assert!(applies(Refusal::HasSubmodules));
+        assert!(has_changes(&worktree).unwrap());
+        assert!(has_submodules());
     }
 }

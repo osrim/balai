@@ -66,29 +66,6 @@ fn line_for(fixture: &Fixture, text: &str, path: &Path) -> String {
         .to_string()
 }
 
-fn events(log: &Path) -> Vec<String> {
-    fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The most calls running at once in a log of `start` and `end` lines.
-fn peak(events: &[String]) -> usize {
-    let mut running = 0;
-    let mut peak = 0;
-    for event in events {
-        if event.starts_with("start") {
-            running += 1;
-            peak = peak.max(running);
-        } else {
-            running -= 1;
-        }
-    }
-    peak
-}
-
 /// The plan with each size replaced by `<size>`, two spaces before a size in a row.
 fn without_sizes(plan: &str) -> String {
     let is_number =
@@ -655,6 +632,28 @@ fn plans_a_repository_under_its_main_checkout_when_a_linked_worktree_sorts_first
     );
     assert!(
         !calls_in(&calls, &feature).contains(&"worktree list --porcelain -z"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn lists_no_worktrees_of_a_repository_without_linked_worktrees() {
+    let fixture = Fixture::new();
+    let alone = fixture.repo("alone");
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "feature");
+    let log = fixture.log_git_calls();
+
+    fixture.listing();
+
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert_eq!(
+        calls_in(&calls, &alone),
+        ["rev-parse --path-format=absolute --git-common-dir"],
+        "{calls}"
+    );
+    assert!(
+        calls_in(&calls, &repo).contains(&"worktree list --porcelain -z"),
         "{calls}"
     );
 }
@@ -1810,7 +1809,7 @@ fn calls_in<'a>(calls: &'a str, dir: &Path) -> Vec<&'a str> {
 }
 
 #[test]
-fn plans_with_one_remote_probe_and_at_most_five_git_calls_per_idle_worktree() {
+fn plans_with_one_remote_probe_and_at_most_four_git_calls_per_idle_worktree() {
     let fixture = Fixture::new();
     let (_, repo) = fixture.cloned_repo("app", "main");
     let worktrees: Vec<PathBuf> = ["one", "two", "three"]
@@ -1836,8 +1835,57 @@ fn plans_with_one_remote_probe_and_at_most_five_git_calls_per_idle_worktree() {
     );
     assert!(repository_calls.len() <= 6, "{calls}");
     for worktree in &worktrees {
-        assert!(calls_in(&calls, worktree).len() <= 5, "{calls}");
+        assert!(calls_in(&calls, worktree).len() <= 4, "{calls}");
     }
+}
+
+#[test]
+fn asks_git_once_whether_a_commit_is_merged_for_the_worktrees_that_share_it() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let worktrees: Vec<PathBuf> = ["one", "two", "three"]
+        .iter()
+        .map(|name| fixture.idle_worktree(&repo, name))
+        .collect();
+    let ahead = fixture.worktree(&repo, "ahead");
+    commit(&ahead, "work.txt");
+    age_worktree(&ahead);
+    let log = fixture.log_git_calls();
+
+    let listing = fixture.listing();
+
+    for worktree in &worktrees {
+        line_for(&fixture, section(&listing, "Would remove"), worktree);
+    }
+    line_for(&fixture, section(&listing, "Decide on"), &ahead);
+    let calls = fs::read_to_string(log).expect("git call log");
+    let merge_bases = calls
+        .lines()
+        .filter(|call| call.contains(" merge-base "))
+        .count();
+    assert_eq!(merge_bases, 2, "{calls}");
+}
+
+#[test]
+fn reviews_a_worktree_with_untracked_files_without_asking_git_status() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let untracked = fixture.worktree(&repo, "untracked");
+    fs::write(untracked.join("notes.txt"), "new\n").expect("untracked file");
+    age_worktree(&untracked);
+    let log = fixture.log_git_calls();
+
+    let listing = fixture.listing();
+
+    let line = line_for(&fixture, section(&listing, "Decide on"), &untracked);
+    assert!(line.contains("* uncommitted"), "{listing}");
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert!(
+        !calls_in(&calls, &untracked)
+            .iter()
+            .any(|call| call.contains(" status ")),
+        "{calls}"
+    );
 }
 
 /// A worktree whose files are old and whose git state is new, as after checking out an old commit.
