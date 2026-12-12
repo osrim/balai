@@ -175,8 +175,9 @@ a step failed, or worktrees and other items wait for you. Clean clears it.
    balai clean --dry-run
    ```
 
-   A dry run shows each target in one line, with its count and size. To list
-   every item, such as each worktree with its folder, each path and each
+   A dry run shows each target under its heading, with one row for what it
+   would remove or run, and rows for what it would keep, leave alone or
+   couldn't check, each with its count and size. To list every item, such as each worktree with its folder, each path and each
    command's output, add `--verbose` (or `-v`):
 
    ```sh
@@ -194,7 +195,7 @@ a step failed, or worktrees and other items wait for you. Clean clears it.
    remaining idle worktree, then once for the
    [Worktrunk](https://github.com/max-sixty/worktrunk) trash older than 24
    hours, and once for git's temporary files older than 14 days. Each answer
-   folds its section of the plan to one line. Backspace goes back a question,
+   folds its row of the plan to one line. Backspace goes back a question,
    and the left and right arrows scroll the plan. Cleanup starts after the
    last answer, so `q` or Ctrl-C leaves the view and removes nothing, even
    after an earlier yes or Delete. The removal lines and the summary stay in
@@ -213,7 +214,7 @@ comments, and this run plans it. No asks again at the next weekly check. Never
 ask again adds the folder to `never_suggest`, where you can remove it. After a
 Yes, balai doesn't ask about a folder the new scan folder already covers. With
 nothing to suggest, the run asks nothing. A tool config balai can't read shows
-under Couldn't check in the plan, with the default folder balai used instead,
+as a skipped check in the plan, with the default folder balai used instead,
 and doesn't change the exit code. Ctrl-C at a question stops the run with exit
 code 130 and keeps the answers already saved, and the next run checks again.
 balai keeps the date of the last check in
@@ -413,7 +414,7 @@ an entry inside `/private/tmp` that you own, but never `/private/tmp` itself.
 The `tmp` target cleans `/private/tmp` and each Claude Code session folder in
 it. It skips an entry that a running process of yours has as its working
 folder, or that holds such a folder, from one `lsof` call. When `lsof` fails,
-balai skips the target and lists it under Couldn't check. It leaves
+balai skips the target and shows it as a skipped check. It leaves
 `$TMPDIR` to macOS. An automatic run reads the `$TMPDIR` launchd gives it,
 not one that only your shell sets.
 
@@ -423,7 +424,7 @@ installed:
 - `command`: the program and its arguments. balai runs it without a shell,
   from your home folder.
 - `requires`: the program that must be on `PATH`. Without it, balai skips the
-  target and lists it under Couldn't check.
+  target and shows it as a skipped check.
 - `dry_run` (optional): the program and its arguments that show what
   `command` would do. balai runs it the way it runs `command`. The plan shows
   their output, or `command` when the target has no `dry_run`. A dry run
@@ -446,7 +447,7 @@ containers, unused images, and unused networks created more than 7 days ago,
 and never pods or volumes. The plan lists them for each runtime, and the
 summary shows the space Docker reports as freed. After the prune, balai trims
 the disk of a Colima or Podman VM, so macOS gets the space back. When no
-runtime is running, the plan lists the target under Couldn't check.
+runtime is running, the plan shows the target as a skipped check.
 
 balai stops with an error when the config has a key it doesn't know, when a
 `never_suggest` entry doesn't start with `/` or `~/`, when a path target lacks

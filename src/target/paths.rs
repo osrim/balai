@@ -208,25 +208,19 @@ impl Target for Paths<'_> {
                 },
             ));
         }
-        if !self.skipped.is_empty() && lists_items {
+        if !self.skipped.is_empty() {
             sections.push(Section::new(Heading::Plain, move |f, decision| {
-                self.write_skipped(f, decision, view.width)
+                let verb = super::planned(view.dry_run, "leave");
+                self.write_skipped(f, decision, (view.width, &verb), lists_items)
             }));
         }
         if let Some(Err(error)) = &self.working_folders {
-            sections.push(Section::new(Heading::Plain, move |f, decision| {
+            sections.push(Section::new(Heading::Skipped, move |f, decision| {
                 self.write_unlisted_working_folders(f, decision, error)
             }));
         }
         sections.extend(entries::failed_section(&self.failures, self.home));
         sections
-    }
-
-    fn dry_run_work(&self) -> Vec<String> {
-        if self.candidates.is_empty() {
-            return Vec::new();
-        }
-        vec![format!("remove {}", self.noun.count(self.candidates.len()))]
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
@@ -258,11 +252,7 @@ impl Target for Paths<'_> {
     }
 
     fn result(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(self.removal.outcome(
-            &self.noun,
-            self.home,
-            (view.width, view.detail == Detail::Verbose),
-        ))
+        Box::new(Outcome { paths: self, view })
     }
 
     fn failed(&self) -> Failed<'_> {
@@ -444,21 +434,26 @@ impl Paths<'_> {
         Ok(())
     }
 
-    /// The paths the target leaves alone, each with its reason.
+    /// The row of the paths the target leaves alone, as `verb` words it, and each with its reason
+    /// when `lists_items`.
     fn write_skipped(
         &self,
         f: &mut fmt::Formatter<'_>,
         decision: Decision,
-        width: usize,
+        (width, verb): (usize, &str),
+        lists_items: bool,
     ) -> fmt::Result {
-        plan::write_heading(
+        plan::write_row(
             f,
             decision,
             width,
             (style::SKIP_MARK, style::MUTED),
-            &format!("Leave {} alone", self.noun.count(self.skipped.len())),
+            &format!("{verb} {} alone", self.skipped.len()),
             "",
         )?;
+        if !lists_items {
+            return Ok(());
+        }
         let folders: Vec<String> = self
             .skipped
             .iter()
@@ -479,13 +474,9 @@ impl Paths<'_> {
         decision: Decision,
         error: &anyhow::Error,
     ) -> fmt::Result {
-        plan::write_couldnt_check(f, decision)?;
         let error = display::escaped(&format!("{error:#}"));
-        writeln!(
-            f,
-            "  {}: can't list the working folders: {error}",
-            self.name
-        )?;
+        let cause = format!("can't list the working folders: {error}");
+        plan::write_skipped_check(f, decision, &cause)?;
         plan::write_hint(
             f,
             decision,
@@ -494,6 +485,27 @@ impl Paths<'_> {
                 self.name
             ),
         )
+    }
+}
+
+/// What the target removed and kept, then the paths it left alone.
+struct Outcome<'a> {
+    paths: &'a Paths<'a>,
+    view: View,
+}
+
+impl Render for Outcome<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let (paths, view) = (self.paths, self.view);
+        let lists_items = view.detail == Detail::Verbose;
+        paths
+            .removal
+            .outcome(paths.home, (view.width, lists_items))
+            .render(f, decision)?;
+        if paths.skipped.is_empty() {
+            return Ok(());
+        }
+        paths.write_skipped(f, decision, (view.width, "Left"), lists_items)
     }
 }
 
@@ -679,7 +691,7 @@ mod tests {
         assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
         assert_eq!(
             render(&*paths.listing(VIEW)),
-            "\nCouldn't check\n  tmp: can't list the working folders: lsof exited with code 1\n    \
+            "\nOld temporary files\n  - can't list the working folders: lsof exited with code 1\n    \
              hint: check that lsof runs, or set enabled = false in [targets.tmp]\n"
         );
         assert!(!paths.has_failed_steps());
@@ -799,7 +811,6 @@ mod tests {
             "{paths:?}",
             paths = paths.candidates
         );
-        assert_eq!(paths.dry_run_work(), ["remove 1 Codex temporary checkout"]);
     }
 
     #[test]
@@ -1008,7 +1019,7 @@ mod tests {
 
         assert_eq!(
             render(&*paths.listing(VIEW)),
-            "\n- Leave 1 Codex temporary checkout alone\n  \
+            "\nCodex temporary checkouts\n  - Leave 1 alone\n    \
              ~/logs/external.log  won't remove a path outside your home folder\n"
         );
     }
@@ -1032,7 +1043,7 @@ mod tests {
         assert!(log.join("inner").exists());
         assert_eq!(
             render(&*paths.outcome(VIEW)),
-            "\nKept 1 Codex temporary checkout.\n"
+            "\nCodex temporary checkouts\n  - Kept 1\n"
         );
         assert!(!paths.has_failed_steps());
     }
@@ -1048,7 +1059,7 @@ mod tests {
         applied.unwrap();
         assert!(script.questions.is_empty());
         assert_eq!(render(&*paths.listing(VIEW)), "");
-        assert!(paths.dry_run_work().is_empty());
+        assert!(paths.planned_size().is_none());
         assert_eq!(render(&*paths.outcome(VIEW)), "");
         assert!(!paths.has_failed_steps());
     }
@@ -1069,11 +1080,15 @@ mod tests {
         assert!(paths.candidates.is_empty());
         assert_eq!(
             render(&*paths.listing(VIEW)),
-            "\n- Leave 1 Codex temporary checkout alone\n  \
+            "\nCodex temporary checkouts\n  - Leave 1 alone\n    \
              ~/tmp/git-a  won't remove a path outside your home folder\n"
         );
-        assert!(paths.dry_run_work().is_empty());
+        assert!(paths.planned_size().is_none());
         assert!(!paths.has_failed_steps());
+        assert_eq!(
+            render(&*paths.outcome(VIEW)),
+            "\nCodex temporary checkouts\n  - Left 1 alone\n"
+        );
     }
 
     #[test]
@@ -1114,8 +1129,8 @@ mod tests {
 
         assert_eq!(
             render(&*paths.listing(VIEW)),
-            "\n+ Remove 2 Codex temporary checkouts  1.2 GB\n  \
-             ~/.codex/.tmp/git-abc  400.0 MB\n  \
+            "\nCodex temporary checkouts\n  + Remove 2  1.2 GB\n    \
+             ~/.codex/.tmp/git-abc  400.0 MB\n    \
              ~/.codex/.tmp/git-de   800.0 MB\n"
         );
         assert_eq!(paths.planned_size(), Some(paths.total()));
@@ -1152,7 +1167,7 @@ mod tests {
         assert!(!one.exists() && !two.exists());
         assert_eq!(
             render(&*paths.outcome(VIEW)),
-            format!("\nRemoved 2 Codex temporary checkouts. Freed {total}.\n")
+            format!("\nCodex temporary checkouts\n  + Removed 2  {total}\n")
         );
         assert_eq!(paths.freed(), Some(total));
         assert!(!paths.has_failed_steps());
@@ -1176,11 +1191,11 @@ mod tests {
         let total = removed.total();
         assert_eq!(
             render(&*removed.outcome(verbose)),
-            format!("\nRemoved 1 Codex temporary checkout. Freed {total}.\n  ~/logs/one.log\n")
+            format!("\nCodex temporary checkouts\n  + Removed 1  {total}\n    ~/logs/one.log\n")
         );
         assert_eq!(
             render(&*kept.outcome(verbose)),
-            "\nKept 1 Codex temporary checkout.\n  ~/logs/one.log\n"
+            "\nCodex temporary checkouts\n  - Kept 1\n    ~/logs/one.log\n"
         );
     }
 
@@ -1197,7 +1212,7 @@ mod tests {
         assert!(one.exists());
         assert_eq!(
             render(&*paths.outcome(VIEW)),
-            "\nKept 1 Codex temporary checkout.\n"
+            "\nCodex temporary checkouts\n  - Kept 1\n"
         );
         assert_eq!(paths.freed(), None);
     }
@@ -1240,7 +1255,7 @@ mod tests {
         assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
         assert_eq!(
             render(&*paths.listing(VIEW)),
-            "\n- Leave 1 Codex temporary checkout alone\n  \
+            "\nCodex temporary checkouts\n  - Leave 1 alone\n    \
              ~/logs/link  won't remove a path outside your home folder\n"
         );
     }
@@ -1282,7 +1297,7 @@ mod tests {
         applied.unwrap();
         assert!(changed.exists() && !old.exists());
         assert!(
-            render(&*paths.outcome(VIEW)).ends_with("\nKept 1 Codex temporary checkout.\n"),
+            render(&*paths.outcome(VIEW)).ends_with("\n  - Kept 1\n"),
             "{}",
             render(&*paths.outcome(VIEW))
         );
@@ -1320,7 +1335,8 @@ mod tests {
         assert!(paths.has_failed_steps());
         let listing = render(&*paths.listing(VIEW));
         assert!(
-            listing.starts_with("\nFailed\n  x ~/locked: can't read the folder: "),
+            listing
+                .starts_with("\nCodex temporary checkouts\n  x ~/locked: can't read the folder: "),
             "{listing}"
         );
     }

@@ -68,12 +68,28 @@ screen, the run record, and every other target.
   no command, such as `balai --dry-run`, is a usage error.
 - `balai clean` starts an interactive run.
 - `balai clean --dry-run` (or `-n`) prints the plan and removes nothing. It
-  shows its progress as rows (see [Progress](#progress)), then one line per
-  target with its count and size, such as
-  `Would remove 9 T3 Code logs  48.2 MB`, and the worktree reviews in one
-  line too, such as `? 21 worktrees need your decision  4.2 GB`. It lists no
-  paths, nothing the plan leaves alone, and no command output, and ends with
-  `Add --verbose to see every item.`
+  shows its progress as rows (see [Progress](#progress)), then each target
+  under its heading, with one row for what balai would do, one for what it
+  would keep, and one for what it would leave alone:
+
+  ```
+  Clean  dry run, nothing will be removed
+
+  Worktrees  194 in 40 repositories
+    ✓ Would remove 7 merged  1.2 GB · and their 7 branches
+    ? 25 need your decision  4.2 GB
+    · Would keep 161 used in the last 3 days
+
+  T3 Code logs
+    ✓ Would remove 9  48.2 MB
+
+  Total  at least 1.2 GB
+  Add --verbose to see every item.
+  ```
+
+  It lists no paths and no command output, and ends with
+  `Add --verbose to see every item.` when it plans something, or
+  `Nothing to clean.` when it plans nothing.
 - `balai clean --verbose` (or `-v`) lists every item of every target: each
   worktree with its folder, each path, what the plan leaves alone, and each
   command's output.
@@ -231,8 +247,7 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
 - A missing config file or key gives the tool's default folder. A read fails
   when the config can't be read or parsed, or when its value has the wrong
   type, such as a number. balai then suggests the default folder, and the
-  plan reports the failure under Couldn't check, in the form of the other
-  skipped checks:
+  plan reports the failure as a skipped check, in the form of the others:
 
   ```
   tool config unreadable: T3 Code
@@ -467,7 +482,7 @@ inferred and needs a source before it's built.
 - The plan and the final summary show the size of each candidate they list
   and each target's total. The plan ends with `Total` and the sum across
   targets. When a target removed or ran something, the summary ends with the
-  space freed across targets, such as `Freed 1.2 GB in total.` When balai
+  space freed across targets, such as `Freed  1.2 GB`. When balai
   can't measure a candidate, a total is a lower bound.
   A command target's size is unknown: the plan says so, and the summary shows
   the command's output. The container target's size is unknown too, and the
@@ -506,11 +521,16 @@ inferred and needs a source before it's built.
   can keep running.
 - After a run that asked a question, the summary opens with
   `Cleanup complete`, or `Cleanup incomplete` when a step failed.
-- The summary's Failed section lists the plan's failed steps, such as a failed
-  fetch, a failed dry run, or a call that didn't answer in time, then the
-  removal's, so the scrollback explains every exit with 1.
+- The summary lists each target under its heading, with a row for each thing
+  that happened, such as `✓ Removed 7 merged  1.2 GB`, `✓ Deleted 7 branches`,
+  `· Kept 22 you decided on`, `· Kept 161 used in the last 3 days` and
+  `– Left 22 alone`. After the plan view, it repeats each target's skipped
+  checks, since the plan view's screen is gone.
+- Each target's failed steps are `✗` rows under its heading, the plan's first,
+  such as a failed fetch, a failed dry run, or a call that didn't answer in
+  time, then the removal's, so the scrollback explains every exit with 1.
 - balai reports each skipped check, such as the pull request check when `gh`
-  isn't installed, under the heading Couldn't check. A missing scan folder
+  isn't installed, as a `◎` row under its target. A missing scan folder
   reads `folder not found: ~/code`, and one with no repositories reads
   `no repositories 2 levels down: ~/worktrees`. The hint is
   `if repositories sit deeper, set a depth for it in the config` at depth 1,
@@ -611,7 +631,7 @@ home screen, the plan view and the setup screen. See
   ◎ Containers · skipped, Docker and Podman aren't running
   ```
 
-- The plan keeps its Couldn't check section, so the plan view still lists
+- The plan keeps its skipped-check rows, so the plan view still lists
   skipped checks.
 - Each row is cut to fit the terminal width it reads when it draws.
 - `balai clean --unattended`, with or without `--dry-run`, leaves no rows: its
@@ -710,12 +730,19 @@ home screen, the plan view and the setup screen. See
   Clean  2.6 GB to free in 8 cleanups                             question 9 of 12
   ────────────────────────────────────────────────────────────────────────────────
 
-  ✓ Will remove 4 merged worktrees  44.9 MB
-  ✓ Decided on 5 worktrees: deleting 1, keeping 4
-  ✓ Will remove 2 worktrees in Worktrunk's trash  1.2 GB
-  · Will keep 2 Codex temporary checkouts
-  ➤ Remove 9 T3 Code logs  48.2 MB
-    Run brew autoremove
+  Worktrees  194 in 40 repositories
+    ✓ Will remove 4 merged  44.9 MB
+    ✓ Decided on 5: deleting 1, keeping 4
+    · Keep 161 used in the last 3 days
+
+  Worktrunk trash
+    ✓ Will remove 2  1.2 GB
+
+  Codex temporary checkouts
+    · Will keep 2
+
+  T3 Code logs
+    ➤ Remove 9  48.2 MB
 
   ────────────────────────────────────────────────────────────────────────────────
   ? Remove 9 T3 Code logs (48.2 MB)?
@@ -728,14 +755,13 @@ home screen, the plan view and the setup screen. See
   total and the number of targets with candidates, or `Worktree 2 of 5` and
   the worktree during a review. On the right goes the question count, such as
   `question 9 of 12`.
-- The body shows the plan as a dry run prints it: each section on one line
-  with its count and size, and the worktree reviews on one line, such as
-  `? 21 worktrees need your decision  4.2 GB`. The section being asked about
-  has a cyan, bold `➤` in place of its sigil. An answered section reads
-  `✓ Will remove ...` in green for yes, `· Will keep ...` (or `· Won't run
-  ...` for a command target) dimmed for no, and
-  `✓ Decided on 5 worktrees: deleting 1, keeping 4` once every review is
-  answered.
+- The body shows the plan as a dry run prints it, grouped under each
+  target's heading, with the worktree reviews on one row, such as
+  `? 21 need your decision  4.2 GB`. The row being asked about has a cyan,
+  bold `➤` in place of its glyph. An answered row reads `✓ Will remove ...`
+  in green for yes, `· Will keep ...` (or `· Won't run ...` for a command
+  target) dimmed for no, and `✓ Decided on 5: deleting 1, keeping 4` once
+  every review is answered.
 - `v` toggles the details of the current section, the one marked `➤`: its
   full listing, as `--verbose` prints it, such as each path or a command
   target's output. When the details fit, the view keeps the lines above them
@@ -908,11 +934,12 @@ are documentation and follow the docs' style.
   `~/wt`?", never "Do you want balai to add `~/wt` to your scan folders?"
 - **States:** one word per state, everywhere: `removed`, `deleted`, `kept`,
   `skipped`, `failed`, `pruned`, `stopped`.
-- **Headings:** a verb or noun, the count and the noun, then extras after two
-  spaces, such as `Remove 4 merged worktrees  44.9 MB` or
-  `Weekly check  3 new folders`. Sentence case, no period. In a dry run, a
-  heading that removes or runs something starts with `Would`, such as
-  `Would remove 4 merged worktrees  44.9 MB`.
+- **Headings:** a noun, then extras after two spaces, such as
+  `Worktrees  194 in 40 repositories` or `Weekly check  3 new folders`.
+  Sentence case, no period.
+- **Rows:** a verb, the count, and what the heading doesn't already say, then
+  extras after two spaces, such as `Remove 4 merged  44.9 MB`. In a dry run,
+  a row starts with `Would`, such as `Would remove 4 merged  44.9 MB`.
 - **Extras:** on one line, joined with ` · `, such as
   `44.9 MB · and their 4 branches`.
 - **Questions:** one clause that names the object exactly and ends with `?`,
@@ -933,9 +960,10 @@ are documentation and follow the docs' style.
   as `Fetching latest changes, 3 of 12: infra (24 s)` or
   `Scanning home folder: ~/code (8 s)`. The spinner shows that work goes on,
   so progress has no `...`.
-- **Outcomes:** past tense, verb first, one sentence each, ending with a
-  period, such as `Removed 3 merged worktrees. Freed 44.6 MB.` A line that
-  ends with a path or a command has no period, so it copies cleanly.
+- **Outcomes:** past tense, verb first, one row each, with no period, such as
+  `Removed 3 merged  44.6 MB`. A sentence outside a row, such as
+  `Nothing to clean.`, ends with a period, unless it ends with a path or a
+  command, so it copies cleanly.
 - **Lists in a line:** joined with `, ` and ` and `, with no serial comma. A
   list too long for the line ends with `and N more`.
 - **Numbers:** digits, with the singular for 1: `1 repo`, `2 repos`.

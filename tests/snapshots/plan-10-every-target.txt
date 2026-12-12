@@ -1,19 +1,17 @@
 Clean  dry run, nothing will be removed
 
-+ Would remove 1 merged worktree  <size> · and its branch
-
-? 1 worktree needs your decision  <size>
-
-Couldn't check
-  folder not found: <root>/nowhere
+Worktrees  2 in 1 repository
+  + Would remove 1 merged  <size> · and its branch
+  ? 1 needs your decision  <size>
+  - folder not found: <root>/nowhere
     hint: fix scan_folders in ~/.config/balai/config.toml
 
-+ Would remove 1 build-logs path  <size>
+build-logs
+  + Would remove 1  <size>
+  - Would leave 1 alone
 
-+ Would run brew autoremove  size unknown until it runs
+Homebrew
+  + Would run brew autoremove  size unknown until it runs
 
 Total  at least  <size>
-
-Dry run complete, nothing removed. Run balai clean to remove 1 worktree, decide
-on 1, remove 1 build-logs path and run brew autoremove.
 Add --verbose to see every item.

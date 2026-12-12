@@ -173,9 +173,9 @@ fn a_plan_written_to_a_pipe_keeps_the_live_line_on_the_terminal() {
         ended.output
     );
     assert!(
-        ended.output.ends_with(
-            "\r\x1b[K\r\nDry run complete, nothing removed. Run \x1b[1m\x1b[36mbalai clean\x1b[0m to remove 1 worktree.\r\n"
-        ),
+        ended
+            .output
+            .ends_with("Checked Docker and Podman containers\r\n\r\x1b[K"),
         "{:?}",
         ended.output
     );
@@ -195,10 +195,7 @@ fn with_stderr_off_the_terminal_no_live_line_is_written() {
     let ended = pty.spawn(command).finish();
 
     assert!(ended.status.success(), "{:?}", ended.output);
-    assert_eq!(
-        fs::read_to_string(errors).expect("errors"),
-        "\nDry run complete, nothing removed. Run balai clean to remove 1 worktree.\n"
-    );
+    assert_eq!(fs::read_to_string(errors).expect("errors"), "");
     assert!(ended.output.contains("Would remove"), "{:?}", ended.output);
     assert!(!ended.output.contains("Finding"), "{:?}", ended.output);
 }

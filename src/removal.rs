@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::display::{self, count, plural};
-use crate::plan::{Candidate, Failure, Plan, Review, Step};
+use crate::plan::{self, Candidate, Failure, Plan, Review, Step};
 use crate::progress::{End, Phase};
 use crate::prompt::{Applying, Prompt};
 use crate::screen::Render;
@@ -22,16 +22,21 @@ pub struct Summary {
     removed: usize,
     /// The folders of the worktrees removed.
     removed_worktrees: Vec<PathBuf>,
-    removed_reviews: usize,
+    /// The folders of the reviews deleted, among `removed_worktrees`.
+    deleted_reviews: Vec<PathBuf>,
+    /// The space the removed merged worktrees freed.
+    freed_merged: Size,
+    /// The space the deleted reviews freed.
+    freed_reviews: Size,
     /// Merged worktrees left in place because the merged question wasn't answered yes.
     kept_merged: usize,
-    kept_reviews: usize,
+    /// The folders of the reviews answered Keep.
+    decided_worktrees: Vec<PathBuf>,
     /// Reviews no answer reached: kept with the rest of the queue, or after Ctrl-C.
     unreviewed: usize,
-    /// The folders of the worktrees the Kept line counts, in its order.
+    /// The folders of the merged and undecided worktrees left in place, in plan order.
     kept_worktrees: Vec<PathBuf>,
     deleted_branches: Vec<DeletedBranch>,
-    freed: Size,
     pruned: usize,
     failures: Vec<Failure>,
     /// The failures recorded before any removal, which the removal row leaves out.
@@ -236,7 +241,9 @@ impl Summary {
     pub fn merged_removal_ended(&mut self, merged: &Candidate, outcome: Outcome) {
         self.kept_merged -= 1;
         self.no_longer_kept(&merged.identity.path);
-        self.record_removal(merged, outcome);
+        if self.record_removal(merged, outcome) {
+            self.freed_merged = self.freed_merged + merged.size;
+        }
         debug_assert!(self.counts_each_kept_worktree());
     }
 
@@ -251,10 +258,19 @@ impl Summary {
         debug_assert!(self.counts_each_kept_worktree());
     }
 
-    /// Counts the reviews answered Keep as decided on.
-    pub fn reviews_kept(&mut self, answered: usize) {
-        self.unreviewed -= answered;
-        self.kept_reviews += answered;
+    /// Moves the reviews answered Keep from the undecided to the decided on.
+    pub fn reviews_kept(&mut self, kept: Vec<PathBuf>) {
+        self.unreviewed -= kept.len();
+        for folder in &kept {
+            if let Some(at) = self
+                .kept_worktrees
+                .iter()
+                .rposition(|listed| listed == folder)
+            {
+                self.kept_worktrees.remove(at);
+            }
+        }
+        self.decided_worktrees.extend(kept);
         debug_assert!(self.counts_each_kept_worktree());
     }
 
@@ -262,7 +278,9 @@ impl Summary {
         self.unreviewed -= 1;
         self.no_longer_kept(&review.candidate.identity.path);
         if self.record_removal(&review.candidate, outcome) {
-            self.removed_reviews += 1;
+            let candidate = &review.candidate;
+            self.deleted_reviews.push(candidate.identity.path.clone());
+            self.freed_reviews = self.freed_reviews + candidate.size;
         }
         debug_assert!(self.counts_each_kept_worktree());
     }
@@ -270,7 +288,7 @@ impl Summary {
     /// shortcut: a folder two repositories list leaves the list at the first removal or failure
     /// of either, while the other's count stays, so the Kept count can exceed the folders listed.
     fn counts_each_kept_worktree(&self) -> bool {
-        self.kept_worktrees.len() <= self.kept_merged + self.kept_reviews + self.unreviewed
+        self.kept_worktrees.len() <= self.kept_merged + self.unreviewed
     }
 
     fn no_longer_kept(&mut self, worktree: &Path) {
@@ -297,7 +315,6 @@ impl Summary {
         if removed {
             self.removed += 1;
             self.removed_worktrees.push(candidate.identity.path.clone());
-            self.freed = self.freed + candidate.size;
         }
         if let Some(error) = failure {
             self.failures.push(Failure {
@@ -327,7 +344,7 @@ impl Summary {
     }
 
     pub fn freed(&self) -> Size {
-        self.freed
+        self.freed_merged + self.freed_reviews
     }
 }
 
@@ -346,7 +363,7 @@ impl Summary {
     }
 
     pub fn kept_reviews(&self) -> usize {
-        self.kept_reviews
+        self.decided_worktrees.len()
     }
 
     pub fn unreviewed(&self) -> usize {
@@ -354,7 +371,7 @@ impl Summary {
     }
 
     pub fn removed_reviews(&self) -> usize {
-        self.removed_reviews
+        self.deleted_reviews.len()
     }
 }
 
@@ -380,57 +397,108 @@ pub struct Report<'a> {
 impl Render for Report<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let summary = self.summary;
-        if let Some(removed) = summary.removed_clauses() {
-            let heading = decision.style(style::HEADING);
-            let result = format!("{removed}. Freed {}.", summary.freed);
-            writeln!(f)?;
-            for line in display::wrap_hanging(&result, self.width, 2) {
-                writeln!(f, "{heading}{line}{heading:#}")?;
-            }
-            if self.detail == Detail::Verbose {
-                for worktree in &summary.removed_worktrees {
-                    writeln!(f, "  {}", display::folder(worktree, self.home))?;
-                }
-            }
-        } else if summary.asked {
-            writeln!(f, "\nNothing removed.")?;
-        }
-        let branches = plural(summary.deleted_branches.len(), "branch", "branches");
-        if !summary.deleted_branches.is_empty() && self.detail == Detail::Short {
-            writeln!(f, "Deleted {branches}.")?;
-        } else if let Some((last, others)) = summary.deleted_branches.split_last() {
-            let label = format!("Deleted {branches}:");
-            let item = |branch: &DeletedBranch| {
-                let repository = display::repository(&branch.repo, self.repositories, self.home);
-                format!("{repository} {}", display::escaped(&branch.name))
-            };
-            let items: Vec<String> = others
+        let done = (style::DONE_MARK, style::DONE);
+        let kept = (style::KEPT_MARK, style::MUTED);
+        let verbose = self.detail == Detail::Verbose;
+        let merged = summary.removed - summary.deleted_reviews.len();
+        if merged > 0 {
+            let removed = format!("Removed {merged} merged");
+            let freed = summary.freed_merged.to_string();
+            self.row(f, decision, done, &removed, &freed)?;
+            let folders = summary
+                .removed_worktrees
                 .iter()
-                .map(|branch| format!("{},", item(branch)))
-                .chain([item(last)])
-                .collect();
-            let units = [label.as_str()]
-                .into_iter()
-                .chain(items.iter().map(String::as_str));
-            for line in display::wrap_units(units, self.width, 2) {
-                writeln!(f, "{line}")?;
+                .filter(|folder| verbose && !summary.deleted_reviews.contains(folder));
+            self.folders(f, folders)?;
+        }
+        if !summary.deleted_reviews.is_empty() {
+            let deleted = format!("Deleted {} you chose", summary.deleted_reviews.len());
+            self.row(
+                f,
+                decision,
+                done,
+                &deleted,
+                &summary.freed_reviews.to_string(),
+            )?;
+            self.folders(f, summary.deleted_reviews.iter().filter(|_| verbose))?;
+        }
+        if !summary.deleted_branches.is_empty() {
+            let branches = plural(summary.deleted_branches.len(), "branch", "branches");
+            self.row(f, decision, done, &format!("Deleted {branches}"), "")?;
+            if self.detail != Detail::Short {
+                self.branches(f)?;
             }
         }
         if summary.pruned > 0 {
-            writeln!(
-                f,
-                "Cleaned up git's records of {}.",
+            let pruned = format!(
+                "Cleaned up git's records of {}",
                 count(summary.pruned, "deleted worktree")
-            )?;
+            );
+            self.row(f, decision, done, &pruned, "")?;
         }
-        let kept = summary.kept_clauses();
-        for line in display::wrap_units(kept.iter().map(String::as_str), self.width, 2) {
-            writeln!(f, "{line}")?;
-        }
-        if self.detail == Detail::Verbose {
-            for worktree in &summary.kept_worktrees {
-                writeln!(f, "  {}", display::folder(worktree, self.home))?;
+        let (kept_merged, undecided) = summary
+            .kept_worktrees
+            .split_at(summary.kept_merged.min(summary.kept_worktrees.len()));
+        let kept_rows = [
+            (summary.kept_merged, "merged", kept_merged),
+            (
+                summary.decided_worktrees.len(),
+                "you decided on",
+                &summary.decided_worktrees[..],
+            ),
+            (summary.unreviewed, "undecided", undecided),
+        ];
+        for (n, which, folders) in kept_rows {
+            if n > 0 {
+                self.row(f, decision, kept, &format!("Kept {n} {which}"), "")?;
+                self.folders(f, folders.iter().filter(|_| verbose))?;
             }
+        }
+        Ok(())
+    }
+}
+
+impl Report<'_> {
+    fn row(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        decision: Decision,
+        mark: (style::Glyph, anstyle::Style),
+        text: &str,
+        details: &str,
+    ) -> fmt::Result {
+        plan::write_row(f, decision, self.width, mark, text, details)
+    }
+
+    /// Each folder under the row before it, two columns in.
+    fn folders<'p>(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        folders: impl Iterator<Item = &'p PathBuf>,
+    ) -> fmt::Result {
+        for folder in folders {
+            writeln!(f, "  {}", display::folder(folder, self.home))?;
+        }
+        Ok(())
+    }
+
+    /// The deleted branches under their row, each with its repository, wrapped two columns in.
+    fn branches(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some((last, others)) = self.summary.deleted_branches.split_last() else {
+            return Ok(());
+        };
+        let item = |branch: &DeletedBranch| {
+            let repository = display::repository(&branch.repo, self.repositories, self.home);
+            format!("{repository} {}", display::escaped(&branch.name))
+        };
+        let items: Vec<String> = others
+            .iter()
+            .map(|branch| format!("{},", item(branch)))
+            .chain([item(last)])
+            .collect();
+        let width = self.width.saturating_sub(2);
+        for line in display::wrap_units(items.iter().map(String::as_str), width, 0) {
+            writeln!(f, "  {line}")?;
         }
         Ok(())
     }
@@ -452,45 +520,12 @@ impl Summary {
         }
     }
 
-    /// The Kept line's clauses, each a unit it may wrap between; empty when nothing was kept.
-    fn kept_clauses(&self) -> Vec<String> {
-        let clauses: Vec<String> = [
-            (self.kept_merged, "merged worktree", ""),
-            (self.kept_reviews, "worktree", " you decided on"),
-            (self.unreviewed, "undecided worktree", ""),
-        ]
-        .into_iter()
-        .filter(|(n, _, _)| *n > 0)
-        .map(|(n, noun, rest)| format!("{}{rest}", count(n, noun)))
-        .collect();
-        let last = clauses.len().saturating_sub(1);
-        clauses
-            .into_iter()
-            .enumerate()
-            .map(|(index, clause)| {
-                let lead = match index {
-                    0 => "Kept ",
-                    _ if index == last => "and ",
-                    _ => "",
-                };
-                let end = if index == last {
-                    "."
-                } else if index + 1 < last {
-                    ","
-                } else {
-                    ""
-                };
-                format!("{lead}{clause}{end}")
-            })
-            .collect()
-    }
-
     /// The row a removal leaves, with the failed steps it added.
     pub fn row(&self) -> End {
         let failed = self.failures.len() - self.failed_while_asking;
         let removed = self
             .removed_clauses()
-            .map(|removed| format!("{removed} · {}", self.freed));
+            .map(|removed| format!("{removed} · {}", self.freed()));
         match (removed, failed) {
             (Some(removed), 0) => End::Done(removed),
             (Some(removed), failed) => End::Failed(format!("{removed} · {failed} failed")),
@@ -498,11 +533,12 @@ impl Summary {
         }
     }
 
-    /// What was removed, each kind with the verb of its outcome line; `None` when nothing was.
+    /// What was removed, each kind with the verb of its progress row; `None` when nothing was.
     fn removed_clauses(&self) -> Option<String> {
-        let merged = self.removed - self.removed_reviews;
-        let reviewed = format!("{} you chose", count(self.removed_reviews, "worktree"));
-        match (merged, self.removed_reviews) {
+        let reviews = self.deleted_reviews.len();
+        let merged = self.removed - reviews;
+        let reviewed = format!("{} you chose", count(reviews, "worktree"));
+        match (merged, reviews) {
             (0, 0) => None,
             (0, _) => Some(format!("Deleted {reviewed}")),
             (_, 0) => Some(format!("Removed {}", count(merged, "merged worktree"))),
@@ -528,7 +564,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::identity::{Change, Identity};
-    use crate::plan::{Call, FailedSection, Review, StaleRecord, Unanswered};
+    use crate::plan::{Call, Review, StaleRecord, Unanswered};
     use crate::screen::Styled;
     use crate::target::entries;
     use crate::test_support::{
@@ -544,6 +580,13 @@ mod tests {
             bytes,
             is_lower_bound: false,
         }
+    }
+
+    /// The folders of `n` deleted reviews.
+    fn reviews(n: usize) -> Vec<PathBuf> {
+        (0..n)
+            .map(|index| PathBuf::from(format!("/Users/dev/worktrees/review-{index}")))
+            .collect()
     }
 
     fn branches(names: &[(&str, &str)]) -> Vec<DeletedBranch> {
@@ -564,7 +607,7 @@ mod tests {
             width: 80,
             detail: Detail::Items,
         };
-        let failed = FailedSection(entries::failed(&[], summary.failures(), report.home));
+        let failed = entries::failed(&[], summary.failures(), report.home);
         format!(
             "{}{}",
             Styled::new(&report, decision),
@@ -590,15 +633,16 @@ mod tests {
         Summary {
             asked: true,
             removed: 5,
-            removed_reviews: 1,
-            kept_reviews: 4,
+            deleted_reviews: reviews(1),
+            decided_worktrees: reviews(4),
             deleted_branches: branches(&[
                 ("balai", "feat/deliver-mvp-milestone-issues"),
                 ("infra", "feat/alerts-v2"),
                 ("infra", "chore/bump-terraform-1.9"),
                 ("webapp", "fix/login-redirect"),
             ]),
-            freed: size(84_900_000),
+            freed_merged: size(44_900_000),
+            freed_reviews: size(40_000_000),
             ..Summary::default()
         }
     }
@@ -608,13 +652,13 @@ mod tests {
         Summary {
             asked: true,
             removed: 3,
-            kept_reviews: 5,
+            decided_worktrees: reviews(5),
             deleted_branches: branches(&[
                 ("balai", "feat/deliver-mvp-milestone-issues"),
                 ("infra", "feat/alerts-v2"),
                 ("webapp", "fix/login-redirect"),
             ]),
-            freed: size(44_600_000),
+            freed_merged: size(44_600_000),
             failures: vec![Failure {
                 step: Step::Worktree(Identity {
                     path: PathBuf::from("/Users/dev/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01"),
@@ -646,9 +690,10 @@ mod tests {
 
         assert_eq!(
             Styled::new(&report, Decision::PLAIN).to_string(),
-            "\nRemoved 4 merged worktrees and deleted 1 worktree you chose. Freed 84.9 MB.\n\
-             Deleted 4 branches.\n\
-             Kept 4 worktrees you decided on.\n"
+            "+ Removed 4 merged  44.9 MB\n\
+             + Deleted 1 you chose  40.0 MB\n\
+             + Deleted 4 branches\n\
+             - Kept 4 you decided on\n"
         );
     }
 
@@ -658,28 +703,27 @@ mod tests {
     }
 
     #[test]
-    fn the_result_line_is_bold_the_failed_heading_bold_red_and_the_mark_red() {
+    fn each_row_mark_takes_its_colour_and_sizes_and_kept_rows_are_muted() {
         let styled = render(&screen_19(), STYLED);
 
-        assert!(
-            styled.starts_with("\n\x1b[1mRemoved 3 merged worktrees. Freed 44.6 MB.\x1b[0m\n"),
-            "{styled:?}"
-        );
-        assert!(
-            styled.contains("\n\x1b[1m\x1b[31mFailed\x1b[0m\n  \x1b[31m✗\x1b[0m infra "),
-            "{styled:?}"
-        );
-        assert_eq!(sgr_codes(&styled), ["1", "0", "1", "31", "0", "31", "0"]);
+        for span in [
+            "\x1b[32m✓\x1b[0m Removed 3 merged  \x1b[2m44.6 MB\x1b[0m\n",
+            "\x1b[32m✓\x1b[0m Deleted 3 branches\n",
+            "\x1b[2m·\x1b[0m \x1b[2mKept 5 you decided on\x1b[0m\n",
+            "\x1b[31m✗\x1b[0m infra chore/bump-terraform-1.9: ",
+        ] {
+            assert!(styled.contains(span), "{span:?} not in {styled:?}");
+        }
     }
 
     #[test]
-    fn a_run_that_removed_nothing_says_so() {
+    fn a_run_that_removed_and_kept_nothing_prints_no_row() {
         let summary = Summary {
             asked: true,
             ..Summary::default()
         };
 
-        assert_eq!(render(&summary, Decision::PLAIN), "\nNothing removed.\n");
+        assert_eq!(render(&summary, Decision::PLAIN), "");
     }
 
     #[test]
@@ -687,7 +731,7 @@ mod tests {
         let summary = Summary {
             asked: true,
             removed: 2,
-            freed: Size {
+            freed_merged: Size {
                 bytes: 24_600,
                 is_lower_bound: true,
             },
@@ -696,7 +740,7 @@ mod tests {
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nRemoved 2 merged worktrees. Freed at least 24.6 kB.\n"
+            "+ Removed 2 merged  at least 24.6 kB\n"
         );
     }
 
@@ -705,18 +749,23 @@ mod tests {
         let summary = Summary {
             asked: true,
             removed: 2,
-            removed_reviews: 1,
-            kept_reviews: 1,
+            deleted_reviews: reviews(1),
+            decided_worktrees: reviews(1),
             deleted_branches: branches(&[("alpha", "feature")]),
-            freed: size(2_000),
+            freed_merged: size(1_000),
+            freed_reviews: size(1_000),
             pruned: 1,
             ..Summary::default()
         };
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nRemoved 1 merged worktree and deleted 1 worktree you chose. Freed 2.0 kB.\n\
-Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.\nKept 1 worktree you decided on.\n"
+            "+ Removed 1 merged  1.0 kB\n\
+             + Deleted 1 you chose  1.0 kB\n\
+             + Deleted 1 branch\n\
+             \x20 alpha feature\n\
+             + Cleaned up git's records of 1 deleted worktree\n\
+             - Kept 1 you decided on\n"
         );
     }
 
@@ -725,14 +774,14 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         let summary = Summary {
             asked: true,
             removed: 2,
-            removed_reviews: 2,
-            freed: size(2_000),
+            deleted_reviews: reviews(2),
+            freed_reviews: size(2_000),
             ..Summary::default()
         };
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nDeleted 2 worktrees you chose. Freed 2.0 kB.\n"
+            "+ Deleted 2 you chose  2.0 kB\n"
         );
     }
 
@@ -740,13 +789,13 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     fn a_run_that_removed_nothing_still_counts_the_kept_reviews() {
         let summary = Summary {
             asked: true,
-            kept_reviews: 2,
+            decided_worktrees: reviews(2),
             ..Summary::default()
         };
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "\nNothing removed.\nKept 2 worktrees you decided on.\n"
+            "- Kept 2 you decided on\n"
         );
     }
 
@@ -754,82 +803,27 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         Summary {
             asked: true,
             kept_merged,
-            kept_reviews,
+            decided_worktrees: reviews(kept_reviews),
             unreviewed,
             ..Summary::default()
         }
     }
 
-    fn kept_line(summary: &Summary, width: usize) -> String {
-        let report = Report {
-            summary,
-            repositories: &[],
-            home: Path::new("/Users/dev"),
-            width,
-            detail: Detail::Items,
-        };
-        let shown = Styled::new(&report, Decision::PLAIN).to_string();
-        shown
-            .strip_prefix("\nNothing removed.\n")
-            .unwrap_or_else(|| panic!("{shown:?}"))
-            .to_owned()
-    }
-
     #[test]
-    fn the_kept_line_counts_merged_reviewed_and_unreviewed_worktrees_in_that_order() {
-        for (summary, line) in [
+    fn kept_rows_count_merged_reviewed_and_unreviewed_worktrees_in_that_order() {
+        for (summary, rows) in [
             (
                 kept(0, 3, 28),
-                "Kept 3 worktrees you decided on and 28 undecided worktrees.",
+                "- Kept 3 you decided on\n- Kept 28 undecided\n",
             ),
-            (
-                kept(0, 1, 1),
-                "Kept 1 worktree you decided on and 1 undecided worktree.",
-            ),
-            (
-                kept(2, 3, 0),
-                "Kept 2 merged worktrees and 3 worktrees you decided on.",
-            ),
-            (kept(0, 0, 3), "Kept 3 undecided worktrees."),
+            (kept(0, 0, 3), "- Kept 3 undecided\n"),
             (
                 kept(2, 1, 2),
-                "Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
+                "- Kept 2 merged\n- Kept 1 you decided on\n- Kept 2 undecided\n",
             ),
         ] {
-            assert_eq!(kept_line(&summary, 80), format!("{line}\n"));
+            assert_eq!(render(&summary, Decision::PLAIN), rows);
         }
-    }
-
-    #[test]
-    fn the_kept_line_breaks_only_between_clauses_with_a_hanging_indent() {
-        for (summary, lines) in [
-            (
-                kept(0, 1, 2),
-                "Kept 1 worktree you decided on\n  and 2 undecided worktrees.\n",
-            ),
-            (
-                kept(2, 1, 2),
-                "Kept 2 merged worktrees,\n  1 worktree you decided on\n  and 2 undecided worktrees.\n",
-            ),
-            (
-                kept(120, 13, 67),
-                "Kept 120 merged worktrees,\n  13 worktrees you decided on\n  and 67 undecided worktrees.\n",
-            ),
-        ] {
-            assert_eq!(kept_line(&summary, 48), lines);
-        }
-    }
-
-    #[test]
-    fn the_kept_line_is_default_weight() {
-        let styled = render(&kept(2, 1, 2), STYLED);
-
-        assert!(
-            styled.ends_with(
-                "\nKept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.\n"
-            ),
-            "{styled:?}"
-        );
     }
 
     #[test]
@@ -848,10 +842,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         );
 
         assert_eq!(summary.kept_merged, 2);
-        assert_eq!(
-            report(&summary),
-            "\nNothing removed.\nKept 2 merged worktrees.\n"
-        );
+        assert_eq!(report(&summary), "- Kept 2 merged\n");
     }
 
     #[test]
@@ -891,36 +882,9 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(
             lines,
             [
-                "Deleted 4 branches: balai feat/deliver-mvp-milestone-issues,",
-                "  infra feat/alerts-v2, infra chore/bump-terraform-1.9,",
-                "  webapp fix/login-redirect",
+                "  balai feat/deliver-mvp-milestone-issues, infra feat/alerts-v2,",
+                "  infra chore/bump-terraform-1.9, webapp fix/login-redirect",
             ]
-        );
-    }
-
-    #[test]
-    fn the_result_line_wraps_at_the_width_each_line_bold() {
-        let summary = Summary {
-            asked: true,
-            removed: 3,
-            removed_reviews: 1,
-            freed: size(41_000),
-            ..Summary::default()
-        };
-        let report = Report {
-            summary: &summary,
-            repositories: &[],
-            home: Path::new("/Users/dev"),
-            width: 48,
-            detail: Detail::Items,
-        };
-
-        let shown = Styled::new(&report, STYLED).to_string();
-
-        assert_eq!(
-            shown,
-            "\n\x1b[1mRemoved 2 merged worktrees and deleted 1\x1b[0m\n\
-\x1b[1m  worktree you chose. Freed 41.0 kB.\x1b[0m\n"
         );
     }
 
@@ -936,7 +900,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         let shown = render(&summary, Decision::PLAIN);
 
         assert!(
-            shown.ends_with("\nDeleted 2 branches: alpha main-fix, beta main-fix\n"),
+            shown.ends_with("\n+ Deleted 2 branches\n  alpha main-fix, beta main-fix\n"),
             "{shown}"
         );
     }
@@ -1036,7 +1000,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     fn on_a_terminal_each_removal_shows_on_the_live_line_then_leaves_its_outcome_line() {
         let (fixture, summary, script) = two_removals_one_failing(true);
 
-        let other_size = summary.freed;
+        let other_size = summary.freed();
         assert_eq!(
             script.events.events(),
             [
@@ -1096,7 +1060,10 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
                 other.display()
             );
             let expected = if on_terminal {
-                format!("  + removed  app  feature  {}\n    {kept}\n", summary.freed)
+                format!(
+                    "  + removed  app  feature  {}\n    {kept}\n",
+                    summary.freed()
+                )
             } else {
                 format!("{}  {kept}\n", removing("feature", &fixture))
             };
@@ -1207,8 +1174,11 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
             ]
         );
         assert!(summary.failures.is_empty(), "{summary}");
-        assert!(summary.freed.bytes > 0);
-        assert!(report(&summary).contains("Freed"), "{summary}");
+        assert!(summary.freed().bytes > 0);
+        assert!(
+            report(&summary).starts_with("+ Removed 2 merged  16.4 kB\n"),
+            "{summary}"
+        );
     }
 
     #[test]
@@ -1306,7 +1276,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert!(fixture.has_branch("feature"));
         assert!(fixture.records().contains(&text(&gone)));
         assert_eq!(summary.removed, 0);
-        assert!(report(&summary).contains("Nothing removed"), "{summary}");
+        assert_eq!(report(&summary), "- Kept 1 merged\n", "{summary}");
     }
 
     #[test]
@@ -1332,14 +1302,9 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
 
         assert!(!fixture.records().contains(&text(&gone)));
         assert_eq!(summary.pruned, 1);
-        assert!(
-            report(&summary).contains("\nCleaned up git's records of 1 deleted worktree.\n"),
-            "{summary}"
-        );
-        assert!(
-            report(&summary).starts_with(
-                "\nNothing removed.\nCleaned up git's records of 1 deleted worktree.\n"
-            ),
+        assert_eq!(
+            report(&summary),
+            "+ Cleaned up git's records of 1 deleted worktree\n",
             "{summary}"
         );
     }
@@ -1360,7 +1325,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(summary.removed, 1);
         assert_eq!(summary.failures.len(), 1, "{summary}");
         assert_eq!(summary.failures[0].step.path(), failing);
-        assert!(report(&summary).contains("Failed"), "{summary}");
+        assert!(report(&summary).contains("\nx app failing: "), "{summary}");
     }
 
     #[test]
@@ -1463,7 +1428,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert!(!shown.contains("Deleted"), "{shown}");
         assert!(
             shown.contains(&format!(
-                "\nFailed\n  x app feature: removed the worktree: kept the branch feature, checked out in {}",
+                "\nx app feature: removed the worktree: kept the branch feature, checked out in {}",
                 other.display()
             )),
             "{shown}"
@@ -1673,7 +1638,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
     }
 
     #[test]
-    fn says_nothing_removed_when_every_removal_fails() {
+    fn shows_only_the_failure_when_every_removal_fails() {
         let fixture = Fixture::new();
         let failing = fixture.worktree("failing");
         let plan = fixture.plan();
@@ -1681,10 +1646,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
 
         let summary = run(&plan, &fixture.home, &mut Script::new([Reply::Yes]));
 
-        assert!(
-            report(&summary).starts_with("\nNothing removed.\n"),
-            "{summary}"
-        );
+        assert!(report(&summary).starts_with("x app failing: "), "{summary}");
     }
 
     fn has_ref(repo: &Path, reference: &[u8]) -> bool {
@@ -1806,10 +1768,13 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         Outcome::Kept(anyhow::anyhow!(reason))
     }
 
-    /// The Kept line, and the name of each planned worktree the tally says it left in place.
+    /// The Kept rows, and the name of each planned worktree the tally says it left in place.
     fn left(summary: &Summary, plan: &Plan) -> (String, Vec<String>) {
         let shown = report(summary);
-        let line = shown.lines().find(|line| line.starts_with("Kept "));
+        let rows: Vec<&str> = shown
+            .lines()
+            .filter(|line| line.starts_with("- Kept "))
+            .collect();
         let in_place = plan
             .to_remove
             .iter()
@@ -1825,7 +1790,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
                     .into_owned()
             })
             .collect();
-        (line.unwrap_or_default().to_owned(), in_place)
+        (rows.join("; "), in_place)
     }
 
     #[test]
@@ -1838,7 +1803,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(
             left(&summary, &plan),
             (
-                "Kept 1 merged worktree and 5 undecided worktrees.".to_owned(),
+                "- Kept 1 merged; - Kept 5 undecided".to_owned(),
                 names(&[
                     "merged",
                     "unreadable",
@@ -1855,7 +1820,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(
             left(&summary, &plan),
             (
-                "Kept 1 merged worktree and 4 undecided worktrees.".to_owned(),
+                "- Kept 1 merged; - Kept 4 undecided".to_owned(),
                 names(&["merged", "kept", "deleted", "changed", "unasked"])
             )
         );
@@ -1864,16 +1829,16 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(
             left(&summary, &plan),
             (
-                "Kept 4 undecided worktrees.".to_owned(),
+                "- Kept 4 undecided".to_owned(),
                 names(&["kept", "deleted", "changed", "unasked"])
             )
         );
 
-        summary.reviews_kept(1);
+        summary.reviews_kept(vec![plan.reviews[1].candidate.identity.path.clone()]);
         assert_eq!(
             left(&summary, &plan),
             (
-                "Kept 1 worktree you decided on and 3 undecided worktrees.".to_owned(),
+                "- Kept 1 you decided on; - Kept 3 undecided".to_owned(),
                 names(&["kept", "deleted", "changed", "unasked"])
             )
         );
@@ -1882,7 +1847,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(
             left(&summary, &plan),
             (
-                "Kept 1 worktree you decided on and 2 undecided worktrees.".to_owned(),
+                "- Kept 1 you decided on; - Kept 2 undecided".to_owned(),
                 names(&["kept", "changed", "unasked"])
             )
         );
@@ -1891,7 +1856,7 @@ Deleted 1 branch: alpha feature\nCleaned up git's records of 1 deleted worktree.
         assert_eq!(
             left(&summary, &plan),
             (
-                "Kept 1 worktree you decided on and 1 undecided worktree.".to_owned(),
+                "- Kept 1 you decided on; - Kept 1 undecided".to_owned(),
                 names(&["kept", "unasked"])
             )
         );

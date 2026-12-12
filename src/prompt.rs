@@ -482,10 +482,6 @@ mod tests {
             Vec::new()
         }
 
-        fn dry_run_work(&self) -> Vec<String> {
-            Vec::new()
-        }
-
         fn planned_size(&self) -> Option<Size> {
             None
         }

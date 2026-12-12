@@ -485,8 +485,9 @@ fn a_tool_config_the_check_cant_read_is_a_skipped_check_and_the_check_counts_as_
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(
         screen.contains(
-            "Couldn't check\n\
-             \x20 tool config unreadable: T3 Code\n\
+            "\nWorktrees\n\
+             \x20 ○ No repositories found: run balai setup to choose where to look\n\
+             \x20 ◎ tool config unreadable: T3 Code\n\
              \x20   ~/.t3/userdata/settings.json: worktreesDirectory isn't a path\n\
              \x20   default used: ~/.t3/worktrees\n"
         ),

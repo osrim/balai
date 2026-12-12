@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result};
@@ -28,7 +28,8 @@ const CANT_READ_LOSSES: &str = "can't read what deleting would discard";
 /// The answers to the reviews, which `apply` carries out.
 #[derive(Default)]
 pub struct Answers {
-    kept: usize,
+    /// The folders of the reviews answered Keep.
+    kept: Vec<PathBuf>,
     deletions: Vec<Deletion>,
 }
 
@@ -97,9 +98,9 @@ pub fn ask_each(
             departing: &departing,
         };
         match ask(&asking, &card, &choices, home, prompt, launch)? {
-            Answer::Keep => answers.kept += 1,
+            Answer::Keep => answers.kept.push(review.candidate.identity.path.clone()),
             Answer::KeepRest => {
-                answers.kept += 1;
+                answers.kept.push(review.candidate.identity.path.clone());
                 break;
             }
             Answer::Delete(losses) => answers.deletions.push(Deletion {
@@ -1498,8 +1499,7 @@ merged\n  Last commit    second change ({})\n  Not in main    2 commits\n       
             assert!(review.candidate.identity.path.exists());
         }
         assert!(
-            report(&summary)
-                .ends_with("Kept 2 worktrees you decided on and 1 undecided worktree.\n"),
+            report(&summary).ends_with("- Kept 2 you decided on\n- Kept 1 undecided\n"),
             "{summary}"
         );
     }
@@ -1528,20 +1528,19 @@ merged\n  Last commit    second change ({})\n  Not in main    2 commits\n       
         let cases = [
             (
                 vec![Reply::Yes, keep(), keep(), keep()],
-                "Kept 3 worktrees you decided on.",
+                "- Kept 3 you decided on",
             ),
             (
                 vec![Reply::Yes, Reply::Pick(Choice::KeepWithNext(2))],
-                "Kept 1 worktree you decided on and 2 undecided worktrees.",
+                "- Kept 1 you decided on\n- Kept 2 undecided",
             ),
             (
                 vec![Reply::No, keep(), keep(), keep()],
-                "Nothing removed.\nKept 2 merged worktrees and 3 worktrees you decided on.",
+                "- Kept 2 merged\n- Kept 3 you decided on",
             ),
             (
                 vec![Reply::No, Reply::Pick(Choice::KeepWithNext(2))],
-                "Nothing removed.\n\
-Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
+                "- Kept 2 merged\n- Kept 1 you decided on\n- Kept 2 undecided",
             ),
         ];
         for (replies, ending) in cases {
@@ -1552,7 +1551,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
     }
 
     #[test]
-    fn the_verbose_summary_lists_each_kept_worktree_under_the_kept_line() {
+    fn the_verbose_summary_lists_each_kept_worktree_under_the_row_that_counts_it() {
         let fixture = Fixture::new();
         let plan = merged_and_three_reviews(&fixture);
         let mut script = Script::new([Reply::No, Reply::Pick(Choice::KeepWithNext(2))]);
@@ -1567,7 +1566,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
 
         let shown = Styled::new(&report, Decision::PLAIN).to_string();
 
-        let folders = plan
+        let folders: Vec<String> = plan
             .to_remove
             .iter()
             .chain(plan.reviews.iter().map(|review| &review.candidate))
@@ -1576,10 +1575,11 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
                     "  {}\n",
                     display::folder(&candidate.identity.path, &fixture.home)
                 )
-            });
+            })
+            .collect();
         let expected = format!(
-            "Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.\n{}",
-            folders.collect::<String>()
+            "- Kept 2 merged\n{}{}- Kept 1 you decided on\n{}- Kept 2 undecided\n{}{}",
+            folders[0], folders[1], folders[2], folders[3], folders[4]
         );
         assert!(shown.ends_with(&expected), "{shown}");
     }
@@ -1665,7 +1665,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
 
         assert_eq!(summary.failures().len(), 1, "{summary}");
         assert!(
-            report(&summary).contains("\nKept 2 worktrees you decided on.\n"),
+            report(&summary).starts_with("- Kept 2 you decided on\n"),
             "{}",
             report(&summary)
         );
@@ -1983,7 +1983,7 @@ Kept 2 merged worktrees, 1 worktree you decided on and 2 undecided worktrees.",
         assert_eq!(summary.removed(), 0);
         assert_eq!(summary.kept_reviews(), 1);
         assert!(launched.commands.is_empty());
-        assert!(report(&summary).contains("Nothing removed"), "{summary}");
+        assert_eq!(report(&summary), "- Kept 1 you decided on\n", "{summary}");
     }
 
     #[test]
@@ -2055,7 +2055,7 @@ uncommitted file, for good. Keeps the branch.\n"
         assert!(summary.freed().bytes > 0);
         assert!(summary.failures().is_empty(), "{summary}");
         assert!(
-            report(&summary).starts_with("\nDeleted 1 worktree you chose. Freed "),
+            report(&summary).starts_with("+ Deleted 1 you chose  "),
             "{summary}"
         );
         let size = plan.reviews[0].candidate.size;

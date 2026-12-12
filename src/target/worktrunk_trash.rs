@@ -154,7 +154,7 @@ impl Target for WorktrunkTrash<'_> {
             ));
         }
         if !self.skipped_checks.is_empty() {
-            sections.push(Section::new(Heading::Plain, |f, decision| {
+            sections.push(Section::new(Heading::Skipped, |f, decision| {
                 plan::write_skipped_checks(
                     f,
                     decision,
@@ -166,13 +166,6 @@ impl Target for WorktrunkTrash<'_> {
         }
         sections.extend(entries::failed_section(&self.failures, self.home));
         sections
-    }
-
-    fn dry_run_work(&self) -> Vec<String> {
-        if self.entries.is_empty() {
-            return Vec::new();
-        }
-        vec![format!("remove {}", self.noun.count(self.entries.len()))]
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
@@ -198,11 +191,10 @@ impl Target for WorktrunkTrash<'_> {
     }
 
     fn result(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(self.removal.outcome(
-            &self.noun,
-            self.home,
-            (view.width, view.detail == Detail::Verbose),
-        ))
+        Box::new(
+            self.removal
+                .outcome(self.home, (view.width, view.detail == Detail::Verbose)),
+        )
     }
 
     fn failed(&self) -> Failed<'_> {
@@ -411,10 +403,6 @@ mod tests {
                 trash.total()
             ))
         );
-        assert_eq!(
-            trash.dry_run_work(),
-            ["remove 1 worktree in Worktrunk's trash"]
-        );
     }
 
     #[test]
@@ -456,7 +444,7 @@ mod tests {
         applied.unwrap();
         assert!(script.questions.is_empty());
         assert_eq!(render(&*trash.listing(VIEW)), "");
-        assert!(trash.dry_run_work().is_empty());
+        assert!(trash.planned_size().is_none());
         assert_eq!(render(&*trash.outcome(VIEW)), "");
         assert!(!trash.has_failed_steps());
     }
@@ -488,8 +476,8 @@ mod tests {
 
         assert_eq!(
             render(&*trash.listing(VIEW)),
-            "\n+ Remove 2 worktrees in Worktrunk's trash  1.2 GB\n  \
-             app    feature-x-1733000000  400.0 MB\n  \
+            "\nWorktrunk trash\n  + Remove 2  1.2 GB\n    \
+             app    feature-x-1733000000  400.0 MB\n    \
              infra  old-1732000000        800.0 MB\n"
         );
         assert_eq!(trash.planned_size(), Some(trash.total()));
@@ -517,7 +505,7 @@ mod tests {
         assert!(!one.exists() && !two.exists());
         assert_eq!(
             render(&*trash.outcome(VIEW)),
-            format!("\nRemoved 2 worktrees in Worktrunk's trash. Freed {total}.\n")
+            format!("\nWorktrunk trash\n  + Removed 2  {total}\n")
         );
         assert_eq!(trash.freed(), Some(total));
         assert!(!trash.has_failed_steps());
@@ -537,7 +525,7 @@ mod tests {
         assert!(one.exists());
         assert_eq!(
             render(&*trash.outcome(VIEW)),
-            "\nKept 1 worktree in Worktrunk's trash.\n"
+            "\nWorktrunk trash\n  - Kept 1\n"
         );
         assert_eq!(trash.freed(), None);
     }
@@ -565,12 +553,12 @@ mod tests {
         assert!(trash.has_failed_steps());
         let outcome = render(&*trash.outcome(VIEW));
         assert!(
-            outcome.starts_with("\nRemoved 1 worktree in Worktrunk's trash. Freed "),
+            outcome.starts_with("\nWorktrunk trash\n  + Removed 1  "),
             "{outcome}"
         );
         assert!(
             outcome.ends_with(&format!(
-                "\nFailed\n  x {}: won't remove a path outside your home folder\n",
+                "\n  x {}: won't remove a path outside your home folder\n",
                 kept.display()
             )),
             "{outcome}"
@@ -615,7 +603,7 @@ mod tests {
         let listing = render(&*trash.listing(VIEW));
         assert!(
             listing.starts_with(
-                "\nFailed\n  x ~/code/app/.git/wt/trash: can't read the Worktrunk trash: "
+                "\nWorktrunk trash\n  x ~/code/app/.git/wt/trash: can't read the Worktrunk trash: "
             ),
             "{listing}"
         );

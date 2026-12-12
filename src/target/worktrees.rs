@@ -6,12 +6,12 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{Detail, Part, PlansOn, Section, Target, View};
+use super::{Detail, Part, PlansOn, Section, Target, Title, View};
 use crate::config::{Config, ScanFolder};
 use crate::detached;
 use crate::gh;
 use crate::merged::PullRequests;
-use crate::plan::{Candidate, Failed, Listing, Plan};
+use crate::plan::{self, Candidate, Failed, Listing, Plan};
 use crate::progress::Progress;
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::removal::{self, Summary};
@@ -19,6 +19,7 @@ use crate::review;
 use crate::run_record::{Held, LeftBehind, Reason};
 use crate::screen::Render;
 use crate::size::Size;
+use crate::style;
 use crate::term::Decision;
 use crate::worktrees::Discovery;
 
@@ -111,13 +112,15 @@ impl Target for Worktrees<'_> {
             width: view.width,
             dry_run: view.dry_run,
             detail: view.detail,
-            plan_view: view.plan_view,
         };
         listing.sections()
     }
 
-    fn dry_run_work(&self) -> Vec<String> {
-        self.plan.dry_run_work(self.part == Part::Asked)
+    fn title(&self) -> Title {
+        Title {
+            name: super::title(self.name()),
+            detail: self.plan.detail(self.home),
+        }
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
@@ -264,6 +267,7 @@ impl Render for Outcome<'_> {
             plan,
             summary,
             home,
+            idle_days,
             ..
         } = self.worktrees;
         removal::Report {
@@ -273,7 +277,35 @@ impl Render for Outcome<'_> {
             width: self.width,
             detail: self.detail,
         }
-        .render(f, decision)
+        .render(f, decision)?;
+        let muted = |mark| (mark, style::MUTED);
+        if plan.seen.active > 0 {
+            let recent = format!(
+                "Kept {} used in the last {}",
+                plan.seen.active,
+                plan::idle_period(*idle_days)
+            );
+            plan::write_row(
+                f,
+                decision,
+                self.width,
+                muted(style::KEPT_MARK),
+                &recent,
+                "",
+            )?;
+        }
+        if !plan.skipped.is_empty() {
+            let left_alone = format!("Left {} alone", plan.skipped.len());
+            plan::write_row(
+                f,
+                decision,
+                self.width,
+                muted(style::SKIP_MARK),
+                &left_alone,
+                "",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -375,18 +407,20 @@ mod tests {
             plan_view: false,
         };
         let outcome = Styled::new(&*worktrees.outcome(view), Decision::PLAIN).to_string();
-        let folders: String = worktrees
-            .plan
-            .to_remove
-            .iter()
-            .chain(kept)
-            .map(|candidate| {
-                let folder = display::folder(&candidate.identity.path, &fixture.home);
-                format!("  {folder}\n")
-            })
-            .collect();
-        let expected =
-            format!("Kept 2 merged worktrees and 2 worktrees you decided on.\n{folders}");
+        let folders = |candidates: &[&Candidate]| -> String {
+            candidates
+                .iter()
+                .map(|candidate| {
+                    let folder = display::folder(&candidate.identity.path, &fixture.home);
+                    format!("    {folder}\n")
+                })
+                .collect()
+        };
+        let expected = format!(
+            "  - Kept 2 merged\n{}  - Kept 2 you decided on\n{}",
+            folders(&worktrees.plan.to_remove.iter().collect::<Vec<_>>()),
+            folders(&kept)
+        );
         assert!(outcome.ends_with(&expected), "{outcome}");
     }
 
@@ -506,10 +540,7 @@ mod tests {
         assert_eq!(left.held, Vec::new());
         assert_eq!(left.reviews, Vec::new());
         let outcome = verbose_outcome(&worktrees);
-        assert!(
-            outcome.ends_with("Kept 1 undecided worktree.\n"),
-            "{outcome}"
-        );
+        assert!(outcome.ends_with("\n  - Kept 1 undecided\n"), "{outcome}");
     }
 
     #[test]
@@ -531,7 +562,7 @@ mod tests {
         assert_eq!(left.failed_steps.len(), 1, "{:?}", left.failed_steps);
         let outcome = verbose_outcome(&worktrees);
         assert!(
-            outcome.contains("\nKept 1 merged worktree.\n\nFailed\n"),
+            outcome.contains("\n  - Kept 1 merged\n  x api review: "),
             "{outcome}"
         );
     }

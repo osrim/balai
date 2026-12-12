@@ -10,7 +10,7 @@ use crate::prompt::{Answer, Ask, Choice, Question, Reply};
 use crate::question::{self, Field, List, Pressed};
 use crate::screen::{Reflow, Styled};
 use crate::style::{self, Glyph};
-use crate::target::{Detail, Heading, Section, View};
+use crate::target::{Detail, Heading, INDENT, Section, Title, View};
 use crate::term::Decision;
 
 /// The rows the view needed before it laid out at the terminal's width: it still shows a
@@ -21,10 +21,6 @@ const SHORTEST_WORKTREE: usize = 12;
 
 const GAP: &str = "  ";
 
-const KEPT_MARK: Glyph = Glyph {
-    unicode: "·",
-    ascii: "-",
-};
 const HIDDEN_ABOVE: Glyph = Glyph {
     unicode: "↑",
     ascii: "^",
@@ -89,10 +85,15 @@ impl Reflowed {
 /// no key and draws nothing.
 struct Outline {
     decision: Decision,
+    /// Each target's heading, laid out at each width; `None` for the sections of no target.
+    titles: Vec<Option<Reflowed>>,
     /// Each target's sections in the order the targets ask, then the sections of no target.
     targets: Vec<Vec<Listed>>,
     pass: Pass,
 }
+
+/// A target's heading and its plan's sections, or the sections of no target without a heading.
+pub type Grouped<'a> = (Option<Title>, Vec<Section<'a>>);
 
 /// A section of the short plan.
 struct Listed {
@@ -140,19 +141,20 @@ struct Footer {
 /// The body's lines, and which of them to bring into sight when a question starts.
 struct Body {
     lines: Vec<String>,
-    /// The folded lines above the current section, or the section itself without them.
+    /// The current section's group from its heading, which stays in sight when it fits.
     focus_from: usize,
+    /// The current section, under its group's heading when it is the group's first section.
     current_from: usize,
     focus_to: usize,
 }
 
 impl Outline {
-    /// Lays out each target's sections, as `sections_at` gives them for a view, at each width
-    /// the view can take, short and verbose.
+    /// Lays out each target's heading and sections, as `sections_at` gives them for a view, at
+    /// each width the view can take, short and verbose. The sections lay out under the heading.
     fn new<'a>(
         decision: Decision,
         view: View,
-        sections_at: impl Fn(View) -> Vec<Vec<Section<'a>>>,
+        sections_at: impl Fn(View) -> Vec<Grouped<'a>>,
     ) -> Self {
         let at_each_width = |detail| -> Vec<(View, Vec<Vec<Section<'a>>>)> {
             (NARROWEST..=WIDEST)
@@ -161,11 +163,24 @@ impl Outline {
                         width,
                         detail,
                         ..view
-                    };
-                    (view, sections_at(view))
+                    }
+                    .inner();
+                    let sections = sections_at(view).into_iter().map(|(_, sections)| sections);
+                    (view, sections.collect())
                 })
                 .collect()
         };
+        let titles = sections_at(view)
+            .into_iter()
+            .map(|(title, _)| {
+                title.map(|title| {
+                    Reflowed::new(|width| {
+                        let line = Styled::new(&title.line(width), decision).to_string();
+                        rows(&line, width).collect()
+                    })
+                })
+            })
+            .collect();
         let (short, verbose) = (at_each_width(Detail::Short), at_each_width(Detail::Verbose));
         let listed = |target: usize, index: usize, section: &Section| {
             let heading = section.heading.clone();
@@ -210,6 +225,7 @@ impl Outline {
             .collect();
         Self {
             decision,
+            titles,
             targets,
             pass: Pass::default(),
         }
@@ -325,39 +341,44 @@ impl Outline {
             current_from: 0,
             focus_to: 0,
         };
-        let mut one_line_from: Option<usize> = None;
-        let sections = self
-            .targets
-            .iter()
-            .enumerate()
-            .flat_map(|(target, sections)| {
-                sections
-                    .iter()
-                    .enumerate()
-                    .map(move |(index, section)| ((target, index), section))
-            });
-        for (at, section) in sections {
-            let current = self.pass.current == Some(at);
-            let lines = match (section.folded(self.decision), &section.marked) {
-                (Some(line), _) => rows(&line, width).collect(),
-                (None, Some(marked)) if current && expanded => marked.details.at(width).to_vec(),
-                (None, Some(marked)) if current => marked.lines.at(width).to_vec(),
-                (None, _) => section.lines.at(width).to_vec(),
-            };
-            let one_line = section.marked.is_some() && !(current && expanded);
-            let separate = body.lines.len() > 1;
-            if !one_line || one_line_from.is_none() {
-                if separate {
-                    body.lines.push(String::new());
-                }
-                one_line_from = one_line.then_some(body.lines.len() - 1);
+        let inner = width.saturating_sub(INDENT.len());
+        for (target, sections) in self.targets.iter().enumerate() {
+            let title = self.titles[target].as_ref();
+            let indent = if title.is_some() { INDENT } else { "" };
+            let row_width = if title.is_some() { inner } else { width };
+            if sections.is_empty() {
+                continue;
             }
-            let start = body.lines.len() - 1;
-            body.lines.extend(lines);
-            if current {
-                body.current_from = start;
-                body.focus_from = one_line_from.unwrap_or(start);
-                body.focus_to = body.lines.len();
+            if body.lines.len() > 1 {
+                body.lines.push(String::new());
+            }
+            let group_from = body.lines.len() - 1;
+            body.lines.extend(
+                title
+                    .map(|title| title.at(width).to_vec())
+                    .unwrap_or_default(),
+            );
+            for (index, section) in sections.iter().enumerate() {
+                let current = self.pass.current == Some((target, index));
+                let lines = match (section.folded(self.decision), &section.marked) {
+                    (Some(line), _) => rows(&line, row_width).collect(),
+                    (None, Some(marked)) if current && expanded => {
+                        marked.details.at(width).to_vec()
+                    }
+                    (None, Some(marked)) if current => marked.lines.at(width).to_vec(),
+                    (None, _) => section.lines.at(width).to_vec(),
+                };
+                let start = body.lines.len();
+                body.lines
+                    .extend(lines.into_iter().map(|line| match line.is_empty() {
+                        true => line,
+                        false => format!("{indent}{line}"),
+                    }));
+                if current {
+                    body.current_from = if index == 0 { group_from } else { start };
+                    body.focus_from = group_from;
+                    body.focus_to = body.lines.len();
+                }
             }
         }
         body
@@ -372,7 +393,7 @@ impl PlanView {
         title: String,
         questions: usize,
         view: View,
-        sections_at: impl Fn(View) -> Vec<Vec<Section<'a>>>,
+        sections_at: impl Fn(View) -> Vec<Grouped<'a>>,
     ) -> io::Result<Self> {
         let keys = Keys::open()?;
         termios::tcflush(io::stdin(), QueueSelector::IFlush)?;
@@ -409,15 +430,15 @@ impl Layout {
         self.focus(&self.footer(question, choices));
     }
 
-    /// Brings the current section into sight, with the folded lines above it when they fit, or
-    /// the question when it scrolls with the body.
+    /// Brings the current section into sight under as many lines above it as fit, or the question
+    /// when it scrolls with the body.
     fn focus(&mut self, footer: &Footer) {
         let body = self.outline.body(self.width(), self.expanded);
         let height = self.body_height(footer);
         self.top = if !footer.scrolled.is_empty() {
             body.lines.len() + 1
         } else if body.focus_to - body.focus_from <= height {
-            body.focus_from
+            body.focus_to.saturating_sub(height).min(body.focus_from)
         } else {
             body.current_from
         };
@@ -687,12 +708,11 @@ impl Listed {
             }
             (Heading::Action(action), State::Answered(false)) => Some(format!(
                 "{muted}{} {}{muted:#}",
-                decision.glyph(KEPT_MARK),
+                decision.glyph(style::KEPT_MARK),
                 action.declined()
             )),
             (Heading::Reviews { count, .. }, State::Reviewed { deleting }) => Some(format!(
-                "{done}{done_mark} Decided on {}: deleting {deleting}, keeping {}{done:#}",
-                display::count(*count, "worktree"),
+                "{done}{done_mark} Decided on {count}: deleting {deleting}, keeping {}{done:#}",
                 count.saturating_sub(deleting)
             )),
             _ => None,
@@ -835,17 +855,29 @@ mod tests {
         Section::new(Heading::Plain, move |f, _| writeln!(f, "{line}"))
     }
 
-    /// The worktrees target with its merged question and five reviews, then brew autoremove.
+    /// A target's heading over its sections.
+    fn group<'a>(name: &str, sections: Vec<Section<'a>>) -> Grouped<'a> {
+        let title = Title {
+            name: name.to_owned(),
+            detail: None,
+        };
+        (Some(title), sections)
+    }
+
+    /// The worktrees target with its merged question, five reviews and its recent worktrees,
+    /// then brew autoremove.
     fn outline() -> Outline {
         Outline::new(Decision::PLAIN, VIEW, |view| {
             vec![
-                vec![
-                    plain("Only 1 of 3 repositories: app"),
-                    listing(merged(), view),
-                    listing(reviews(), view),
-                    plain("Couldn't check"),
-                ],
-                vec![listing(brew(), view)],
+                group(
+                    "Worktrees",
+                    vec![
+                        listing(merged(), view),
+                        listing(reviews(), view),
+                        plain("- Keep 2 used in the last 3 days"),
+                    ],
+                ),
+                group("Homebrew", vec![listing(brew(), view)]),
             ]
         })
     }
@@ -865,14 +897,13 @@ mod tests {
             plan(&outline),
             [
                 "",
-                "Only 1 of 3 repositories: app",
+                "Worktrees",
+                "  > Remove 4 merged worktrees  44.9 MB · and their 4 branches",
+                "  ? 5 need your decision  2.0 kB",
+                "  - Keep 2 used in the last 3 days",
                 "",
-                "> Remove 4 merged worktrees  44.9 MB · and their 4 branches",
-                "? 5 worktrees need your decision  2.0 kB",
-                "",
-                "Couldn't check",
-                "",
-                "+ Run brew autoremove  size unknown until it runs",
+                "Homebrew",
+                "  + Run brew autoremove  size unknown until it runs",
             ]
         );
     }
@@ -880,7 +911,10 @@ mod tests {
     #[test]
     fn a_question_finds_its_section_by_what_it_asks_about_not_by_its_place() {
         let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
-            vec![vec![listing(reviews(), view), listing(merged(), view)]]
+            vec![group(
+                "Worktrees",
+                vec![listing(reviews(), view), listing(merged(), view)],
+            )]
         });
 
         outline.start_target();
@@ -890,8 +924,9 @@ mod tests {
             plan(&outline),
             [
                 "",
-                "? 5 worktrees need your decision  2.0 kB",
-                "> Remove 4 merged worktrees  44.9 MB · and their 4 branches",
+                "Worktrees",
+                "  ? 5 need your decision  2.0 kB",
+                "  > Remove 4 merged worktrees  44.9 MB · and their 4 branches",
             ]
         );
     }
@@ -904,8 +939,8 @@ mod tests {
         outline.replay(REMOVE, Answer::Confirmed(true));
 
         assert_eq!(
-            plan(&outline)[3],
-            "+ Will remove 4 merged worktrees  44.9 MB"
+            plan(&outline)[2],
+            "  + Will remove 4 merged worktrees  44.9 MB"
         );
     }
 
@@ -922,14 +957,13 @@ mod tests {
             plan(&outline),
             [
                 "",
-                "Only 1 of 3 repositories: app",
+                "Worktrees",
+                "  - Will keep 4 merged worktrees",
+                "  ? 5 need your decision  2.0 kB",
+                "  - Keep 2 used in the last 3 days",
                 "",
-                "- Will keep 4 merged worktrees",
-                "? 5 worktrees need your decision  2.0 kB",
-                "",
-                "Couldn't check",
-                "",
-                "- Won't run brew autoremove",
+                "Homebrew",
+                "  - Won't run brew autoremove",
             ]
         );
     }
@@ -937,7 +971,7 @@ mod tests {
     #[test]
     fn a_yes_without_a_size_folds_to_what_will_happen_alone() {
         let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
-            vec![vec![listing(stale(), view)]]
+            vec![group("Worktrees", vec![listing(stale(), view)])]
         });
 
         outline.start_target();
@@ -947,7 +981,8 @@ mod tests {
             plan(&outline),
             [
                 "",
-                "+ Will clean up git's records of deleted worktrees in 2 repositories"
+                "Worktrees",
+                "  + Will clean up git's records of deleted worktrees in 2 repositories"
             ]
         );
     }
@@ -955,13 +990,13 @@ mod tests {
     #[test]
     fn a_no_to_a_title_with_two_spaces_folds_to_the_whole_title() {
         let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
-            vec![vec![listing(run("sweep  caches"), view)]]
+            vec![group("sweep", vec![listing(run("sweep  caches"), view)])]
         });
 
         outline.start_target();
         outline.replay(RUN, Answer::Confirmed(false));
 
-        assert_eq!(plan(&outline), ["", "- Won't run sweep  caches"]);
+        assert_eq!(plan(&outline), ["", "sweep", "  - Won't run sweep  caches"]);
     }
 
     #[test]
@@ -969,7 +1004,7 @@ mod tests {
         let title =
             "sweep the caches of every simulator, runtime and device support folder on this Mac";
         let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
-            vec![vec![listing(run(title), view)]]
+            vec![group("sweep", vec![listing(run(title), view)])]
         });
 
         outline.start_target();
@@ -979,8 +1014,9 @@ mod tests {
             plan(&outline),
             [
                 "",
-                "+ Will run sweep the caches of every simulator, runtime and device support folde",
-                "r on this Mac  size unknown until it runs",
+                "sweep",
+                "  + Will run sweep the caches of every simulator, runtime and device support fol",
+                "  der on this Mac  size unknown until it runs",
             ]
         );
     }
@@ -1007,14 +1043,13 @@ mod tests {
             plan(&outline),
             [
                 "",
-                "Only 1 of 3 repositories: app",
+                "Worktrees",
+                "  + Will remove 4 merged worktrees  44.9 MB",
+                "  + Decided on 5: deleting 1, keeping 4",
+                "  - Keep 2 used in the last 3 days",
                 "",
-                "+ Will remove 4 merged worktrees  44.9 MB",
-                "+ Decided on 5 worktrees: deleting 1, keeping 4",
-                "",
-                "Couldn't check",
-                "",
-                "> Run brew autoremove  size unknown until it runs",
+                "Homebrew",
+                "  > Run brew autoremove  size unknown until it runs",
             ]
         );
     }
@@ -1030,10 +1065,10 @@ mod tests {
         outline.arrive(REVIEW);
 
         assert_eq!(
-            plan(&outline)[3..5],
+            plan(&outline)[2..4],
             [
-                "- Will keep 4 merged worktrees",
-                "> 5 worktrees need your decision  2.0 kB",
+                "  - Will keep 4 merged worktrees",
+                "  > 5 need your decision  2.0 kB",
             ]
         );
     }
@@ -1075,16 +1110,15 @@ mod tests {
             outline.body(60, true).lines,
             [
                 "",
-                "Only 1 of 3 repositories: app",
+                "Worktrees",
+                "  > Remove 4 merged worktrees",
+                "    44.9 MB · and their 4 branches",
+                "    listed at 58 columns",
+                "  ? 5 need your decision  2.0 kB",
+                "  - Keep 2 used in the last 3 days",
                 "",
-                "> Remove 4 merged worktrees  44.9 MB · and their 4 branches",
-                "  listed at 60 columns",
-                "",
-                "? 5 worktrees need your decision  2.0 kB",
-                "",
-                "Couldn't check",
-                "",
-                "+ Run brew autoremove  size unknown until it runs",
+                "Homebrew",
+                "  + Run brew autoremove  size unknown until it runs",
             ]
         );
     }
@@ -1109,23 +1143,24 @@ mod tests {
             colour: true,
             unicode: false,
         };
-        let mut outline = Outline::new(colour, VIEW, |view| vec![vec![listing(stale(), view)]]);
+        let mut outline = Outline::new(colour, VIEW, |view| {
+            vec![group("Worktrees", vec![listing(stale(), view)])]
+        });
 
         outline.start_target();
         outline.arrive(REMOVE);
 
         assert_eq!(
-            outline.body(80, false).lines[1..],
+            outline.body(80, false).lines[2..],
             [
-                "\x1b[1m\x1b[36m>\x1b[0m \x1b[1mClean up git's records of deleted \
-              worktrees in 2 repositories\x1b[0m"
+                "  \x1b[1m\x1b[36m>\x1b[0m Clean up git's records of deleted worktrees in 2 repositories"
             ]
         );
         assert_eq!(
-            outline.body(40, false).lines[1..],
+            outline.body(40, false).lines[2..],
             [
-                "\x1b[1m\x1b[36m>\x1b[0m Clean up git's records of deleted work",
-                "trees in 2 repositories",
+                "  \x1b[1m\x1b[36m>\x1b[0m Clean up git's records of deleted wo",
+                "  rktrees in 2 repositories",
             ]
         );
     }
@@ -1204,27 +1239,37 @@ mod tests {
 
     #[test]
     fn the_rules_count_the_body_lines_out_of_sight_above_and_below() {
-        let outline = asking_to_remove();
-        assert_eq!(plan(&outline).len(), 9);
-        let mut layout = layout(outline, 80, 12);
-        layout.fit(
-            layout.size,
-            REMOVE.text(),
-            &List::starting_on(&YES_OR_NO, 0, ""),
-        );
+        let rules = |outline: Outline, question: Question| {
+            let mut layout = layout(outline, 80, 10);
+            let choices = List::starting_on(&YES_OR_NO, 0, "");
+            layout.fit(layout.size, question.text(), &choices);
+            frame(&mut layout, question, &YES_OR_NO)[1..6].to_vec()
+        };
+        let mut asking_to_run = outline();
+        asking_to_run.start_target();
+        asking_to_run.replay(REMOVE, Answer::Confirmed(true));
+        asking_to_run.start_target();
+        asking_to_run.arrive(RUN);
 
-        let frame = frame(&mut layout, REMOVE, &YES_OR_NO);
-
+        assert_eq!(plan(&asking_to_remove()).len(), 8);
         assert_eq!(
-            frame[1..8],
+            rules(asking_to_remove(), REMOVE),
             [
-                "----------------------------------------------------------------------- ^ 2 more",
+                "--------------------------------------------------------------------------------",
                 "",
-                "> Remove 4 merged worktrees  44.9 MB · and their 4 branches",
-                "? 5 worktrees need your decision  2.0 kB",
+                "Worktrees",
+                "  > Remove 4 merged worktrees  44.9 MB · and their 4 branches",
+                "----------------------------------------------------------------------- v 5 more",
+            ]
+        );
+        assert_eq!(
+            rules(asking_to_run, RUN),
+            [
+                "----------------------------------------------------------------------- ^ 5 more",
                 "",
-                "Couldn't check",
-                "----------------------------------------------------------------------- v 2 more",
+                "Homebrew",
+                "  > Run brew autoremove  size unknown until it runs",
+                "--------------------------------------------------------------------------------",
             ]
         );
     }
@@ -1325,8 +1370,40 @@ mod tests {
     }
 
     #[test]
+    fn expanded_details_keep_the_answers_above_them_in_sight_when_they_fit() {
+        let mut outline = Outline::new(Decision::PLAIN, VIEW, |view| {
+            vec![
+                group("Worktrees", vec![listing(merged(), view)]),
+                group("Homebrew", vec![listing(brew(), view)]),
+                group("mise", vec![listing(run("mise prune"), view)]),
+            ]
+        });
+        outline.start_target();
+        outline.replay(REMOVE, Answer::Confirmed(true));
+        outline.start_target();
+        outline.arrive(RUN);
+        let mut layout = layout(outline, 80, 12);
+        layout.expanded = true;
+        let choices = List::starting_on(&YES_OR_NO, 0, "");
+        layout.fit(layout.size, RUN.text(), &choices);
+
+        let frame = frame(&mut layout, RUN, &YES_OR_NO);
+
+        assert_eq!(
+            frame[2..7],
+            [
+                "  + Will remove 4 merged worktrees  44.9 MB",
+                "",
+                "Homebrew",
+                "  > Run brew autoremove  size unknown until it runs",
+                "    listed at 78 columns",
+            ]
+        );
+    }
+
+    #[test]
     fn a_new_size_brings_the_asked_section_back_into_sight() {
-        let asked = "> Remove 4 merged worktrees  44.9 MB · and their 4 branches".to_owned();
+        let asked = "  > Remove 4 merged worktrees  44.9 MB · and their 4 branches".to_owned();
         let choices = List::starting_on(&YES_OR_NO, 0, "");
         let mut layout = layout(asking_to_remove(), 80, 9);
         let footer = layout.footer(REMOVE.text(), &choices);

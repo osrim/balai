@@ -190,7 +190,7 @@ impl Target for GitTmp<'_> {
             ));
         }
         if !self.skipped_checks.is_empty() {
-            sections.push(Section::new(Heading::Plain, |f, decision| {
+            sections.push(Section::new(Heading::Skipped, |f, decision| {
                 plan::write_skipped_checks(
                     f,
                     decision,
@@ -202,13 +202,6 @@ impl Target for GitTmp<'_> {
         }
         sections.extend(entries::failed_section(&self.failures, self.home));
         sections
-    }
-
-    fn dry_run_work(&self) -> Vec<String> {
-        if self.files.is_empty() {
-            return Vec::new();
-        }
-        vec![format!("remove {}", self.noun.count(self.files.len()))]
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
@@ -235,11 +228,10 @@ impl Target for GitTmp<'_> {
     }
 
     fn result(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(self.removal.outcome(
-            &self.noun,
-            self.home,
-            (view.width, view.detail == Detail::Verbose),
-        ))
+        Box::new(
+            self.removal
+                .outcome(self.home, (view.width, view.detail == Detail::Verbose)),
+        )
     }
 
     fn failed(&self) -> Failed<'_> {
@@ -477,7 +469,6 @@ mod tests {
             ]
         );
         assert!(tmp.total().bytes >= 10_030, "{:?}", tmp.files);
-        assert_eq!(tmp.dry_run_work(), ["remove 4 leftover git fetch files"]);
     }
 
     #[test]
@@ -527,7 +518,7 @@ mod tests {
         applied.unwrap();
         assert!(script.questions.is_empty());
         assert_eq!(render(&*tmp.listing(VIEW)), "");
-        assert!(tmp.dry_run_work().is_empty());
+        assert!(tmp.planned_size().is_none());
         assert_eq!(render(&*tmp.outcome(VIEW)), "");
         assert!(!tmp.has_failed_steps());
     }
@@ -557,8 +548,8 @@ mod tests {
 
         assert_eq!(
             render(&*tmp.listing(VIEW)),
-            "\n+ Remove 3 leftover git fetch files  800.0 MB\n  \
-             app    2 files  800.0 MB\n  \
+            "\nLeftover git fetch files\n  + Remove 3  800.0 MB\n    \
+             app    2 files  800.0 MB\n    \
              infra  1 file     1.0 kB\n"
         );
         assert_eq!(tmp.planned_size(), Some(tmp.total()));
@@ -585,7 +576,7 @@ mod tests {
         assert!(!one.exists() && !two.exists());
         assert_eq!(
             render(&*tmp.outcome(VIEW)),
-            format!("\nRemoved 2 leftover git fetch files. Freed {total}.\n")
+            format!("\nLeftover git fetch files\n  + Removed 2  {total}\n")
         );
         assert_eq!(tmp.freed(), Some(total));
         assert!(!tmp.has_failed_steps());
@@ -605,7 +596,7 @@ mod tests {
         assert!(kept.exists());
         assert_eq!(
             render(&*tmp.outcome(VIEW)),
-            "\nKept 1 leftover git fetch file.\n"
+            "\nLeftover git fetch files\n  - Kept 1\n"
         );
     }
 
@@ -638,7 +629,7 @@ mod tests {
         assert!(resumed.exists());
         assert_eq!(
             render(&*tmp.outcome(VIEW)),
-            "\nKept 1 leftover git fetch file.\n"
+            "\nLeftover git fetch files\n  - Kept 1\n"
         );
         assert!(!tmp.has_failed_steps());
     }
@@ -657,7 +648,7 @@ mod tests {
         assert_eq!(
             render(&*tmp.listing(VIEW)),
             format!(
-                "\nFailed\n  x {}: won't remove a path outside your home folder\n",
+                "\nLeftover git fetch files\n  x {}: won't remove a path outside your home folder\n",
                 kept.display()
             )
         );
@@ -695,8 +686,26 @@ mod tests {
         let listing = render(&*tmp.listing(VIEW));
         assert!(
             listing
-                .starts_with("\nFailed\n  x ~/code/app/.git/objects/pack: can't read the folder"),
+                .starts_with("\nLeftover git fetch files\n  x ~/code/app/.git/objects/pack: can't read the folder"),
             "{listing}"
         );
+    }
+
+    #[test]
+    fn the_outcome_after_the_plan_view_repeats_the_skipped_discovery_checks() {
+        let home = Home::new();
+        let skipped = Plan {
+            skipped_checks: vec![SkippedCheck::ScanFolderNotFound(home.home.join("code"))],
+            ..Plan::default()
+        };
+        let tmp = GitTmp::new(Vec::new(), skipped, &home.home, Path::new("config.toml"));
+        let after_the_plan_view = View {
+            plan_view: true,
+            ..VIEW
+        };
+
+        let outcome = render(&*tmp.outcome(after_the_plan_view));
+
+        assert!(outcome.contains("folder not found: ~/code"), "{outcome}");
     }
 }

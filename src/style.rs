@@ -46,6 +46,10 @@ pub const QUESTION_MARK: Glyph = Glyph {
     unicode: "?",
     ascii: "?",
 };
+pub const KEPT_MARK: Glyph = Glyph {
+    unicode: "·",
+    ascii: "-",
+};
 pub const SKIP_MARK: Glyph = Glyph {
     unicode: "–",
     ascii: "-",

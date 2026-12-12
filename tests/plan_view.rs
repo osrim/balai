@@ -208,7 +208,7 @@ fn the_next_question_and_backspace_show_each_section_folded() {
 
     let body = |frame: &str| frame.lines().take(20).collect::<Vec<_>>().join("\n");
     assert!(
-        next.contains("➤ Remove 1 Codex temporary checkout  <size>\n\n"),
+        next.contains("\nCodex temporary checkouts\n  ➤ Remove 1  <size>\n\n"),
         "{next}"
     );
     assert_eq!(body(&frame(&session)), body(&folded));
@@ -319,11 +319,11 @@ fn a_heading_with_its_details_on_the_next_line_folds_with_its_size() {
     let folded = frame(&session);
 
     assert!(
-        first.contains("➤ Remove 1 merged worktree\n  <size> · and its branch"),
+        first.contains("\n  ➤ Remove 1 merged\n    <size> · and its branch"),
         "{first}"
     );
     assert!(
-        folded.contains("✓ Will remove 1 merged worktree  <size>\n"),
+        folded.contains("\n  ✓ Will remove 1 merged  <size>\n"),
         "{folded}"
     );
     ending_with(session, "q");
@@ -533,20 +533,20 @@ fn a_long_plan_scrolls_by_page_and_counts_the_lines_out_of_sight() {
     session.press(ENTER);
     session.press("v");
     session.press(HOME);
-    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
+    assert_eq!(rules(&session), rules_of("", "↓ 21 more"));
 
     session.press(RIGHT);
-    assert_eq!(rules(&session), rules_of("↑ 17 more", "↓ 2 more"));
+    assert_eq!(rules(&session), rules_of("↑ 17 more", "↓ 4 more"));
     session.press(PAGE_DOWN);
-    assert_eq!(rules(&session), rules_of("↑ 19 more", ""));
+    assert_eq!(rules(&session), rules_of("↑ 21 more", ""));
     session.press(LEFT);
-    assert_eq!(rules(&session), rules_of("↑ 2 more", "↓ 17 more"));
+    assert_eq!(rules(&session), rules_of("↑ 4 more", "↓ 17 more"));
     session.press(PAGE_UP);
-    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
+    assert_eq!(rules(&session), rules_of("", "↓ 21 more"));
     session.press(END);
-    assert_eq!(rules(&session), rules_of("↑ 19 more", ""));
+    assert_eq!(rules(&session), rules_of("↑ 21 more", ""));
     session.press(HOME);
-    assert_eq!(rules(&session), rules_of("", "↓ 19 more"));
+    assert_eq!(rules(&session), rules_of("", "↓ 21 more"));
     session.press(END);
     let ended = ending_with(session, "q");
 
@@ -570,16 +570,18 @@ fn the_folded_lines_stay_in_sight_above_a_section_that_fits() {
     session.press("v");
     let asked = frame(&session);
 
-    let body: Vec<&str> = asked.lines().skip(2).take(6).collect();
+    let body: Vec<&str> = asked.lines().skip(2).take(8).collect();
     assert_eq!(
         body,
         [
             "",
-            "✓ Will remove 1 merged worktree  <size>",
-            "✓ Decided on 1 worktree: deleting 0, keeping 1",
+            "Worktrees  2 in 1 repository",
+            "  ✓ Will remove 1 merged  <size>",
+            "  ✓ Decided on 1: deleting 0, keeping 1",
             "",
-            "➤ Remove 1 worktree in Worktrunk's trash  <size>",
-            body[5],
+            "Worktrunk trash",
+            "  ➤ Remove 1  <size>",
+            body[7],
         ],
         "{asked}"
     );
@@ -588,7 +590,7 @@ fn the_folded_lines_stay_in_sight_above_a_section_that_fits() {
 }
 
 #[test]
-fn a_section_too_long_to_fit_starts_the_body_with_the_folded_lines_out_of_sight() {
+fn a_section_too_long_to_fit_starts_the_body_at_its_heading_with_the_folded_lines_out_of_sight() {
     let plan = Plan::new();
     for n in 0..30 {
         plan.fixture
@@ -604,12 +606,12 @@ fn a_section_too_long_to_fit_starts_the_body_with_the_folded_lines_out_of_sight(
 
     assert_eq!(
         rules(&session),
-        rules_of("↑ 3 more", "↓ 16 more"),
+        rules_of("↑ 4 more", "↓ 17 more"),
         "{asked}"
     );
     assert_eq!(
-        asked.lines().nth(3),
-        Some("➤ Remove 31 Codex temporary checkouts  <size>"),
+        asked.lines().skip(2).take(3).collect::<Vec<_>>(),
+        ["", "Codex temporary checkouts", "  ➤ Remove 31  <size>"],
         "{asked}"
     );
     ending_with(session, "q");
@@ -636,9 +638,10 @@ fn colour_marks_the_asked_section_and_the_folded_lines() {
     for coloured in [
         "\x1b[1mClean\x1b[0m  ",
         "\x1b[90m────",
-        "\x1b[2m· Will keep 1 merged worktree\x1b[0m",
-        "\x1b[32m✓ Decided on 1 worktree: deleting 0, keeping 1\x1b[0m",
-        "\x1b[1m\x1b[36m➤\x1b[0m \x1b[1mRemove 1 Codex temporary checkout\x1b[0m",
+        "\x1b[1mWorktrees\x1b[0m  \x1b[2m2 in 1 repository\x1b[0m",
+        "  \x1b[2m· Will keep 1 merged\x1b[0m",
+        "  \x1b[32m✓ Decided on 1: deleting 0, keeping 1\x1b[0m",
+        "  \x1b[1m\x1b[36m➤\x1b[0m Remove 1  \x1b[2m",
         "\x1b[36m➤ n  No\x1b[0m",
         "\x1b[90m↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit\x1b[0m",
     ] {
@@ -736,7 +739,8 @@ fn q_after_a_failed_plan_step_prints_the_failed_section_then_nothing_removed_and
     let printed = scrollback(&ended);
     assert_eq!(ended.status.code(), Some(1), "{printed}");
     assert!(
-        printed.starts_with("\nFailed\n  ✗ app: can't fetch main from origin\n"),
+        printed
+            .starts_with("\nWorktrees  1 in 1 repository\n  ✗ app: can't fetch main from origin\n"),
         "{printed}"
     );
     assert!(
@@ -774,7 +778,7 @@ fn the_summary_lists_the_plans_failed_steps_before_the_removals() {
     assert_eq!(ended.status.code(), Some(1), "{printed}");
     let failed: Vec<&str> = printed
         .lines()
-        .skip_while(|line| *line != "Failed")
+        .skip_while(|line| *line != "T3 Code logs")
         .filter(|line| line.starts_with("  ✗ "))
         .collect();
     assert_eq!(
@@ -974,7 +978,10 @@ fn q_after_a_review_card_failed_to_read_prints_why_and_exits_1() {
 
     let printed = scrollback(&ended);
     assert_eq!(ended.status.code(), Some(1), "{printed}");
-    assert!(printed.starts_with("\nFailed\n  ✗ "), "{printed}");
+    assert!(
+        printed.starts_with("\nWorktrees  2 in 1 repository\n  ✗ "),
+        "{printed}"
+    );
     assert!(printed.contains("work"), "{printed}");
     assert!(printed.ends_with("\nNothing removed.\n"), "{printed}");
 }

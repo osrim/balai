@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use super::{Action, Heading, Section, Verb};
 use crate::display::{self, plural};
-use crate::plan::{Failed, Failure, Step};
+use crate::plan::{self, Failed, Failure, Step};
 use crate::progress::{End, Phase};
 use crate::prompt::{Applying, Prompt};
 use crate::run_record::{Held, LeftBehind, Reason};
@@ -37,11 +37,12 @@ impl Noun {
         plural(n, &self.one, &self.many)
     }
 
-    /// The heading of the section that removes `n` of them, which weigh `total`.
+    /// The heading of the section that removes `n` of them, which weigh `total`; the group's
+    /// heading names what they are.
     pub fn removal(&self, n: usize, total: Size) -> Heading {
         Heading::Action(Action {
             verb: Verb::Remove,
-            object: self.count(n),
+            object: n.to_string(),
             size: Some(total.to_string()),
             more: Vec::new(),
         })
@@ -177,13 +178,11 @@ impl Removal {
     /// What the run removed and kept, after the questions, each path too when `lists_items`.
     pub fn outcome<'a>(
         &'a self,
-        noun: &'a Noun,
         home: &'a Path,
         (width, lists_items): (usize, bool),
     ) -> Outcome<'a> {
         Outcome {
             removal: self,
-            noun,
             home,
             width,
             lists_items,
@@ -228,7 +227,6 @@ pub fn failed_section<'a>(failures: &'a [Failure], home: &'a Path) -> Option<Sec
 
 pub struct Outcome<'a> {
     removal: &'a Removal,
-    noun: &'a Noun,
     home: &'a Path,
     width: usize,
     lists_items: bool,
@@ -251,25 +249,29 @@ impl Render for Outcome<'_> {
         if !removal.asked {
             return Ok(());
         }
-        writeln!(f)?;
         if !removal.removed.is_empty() {
-            let heading = decision.style(style::HEADING);
-            let result = format!(
-                "Removed {}. Freed {}.",
-                self.noun.count(removal.removed.len()),
-                removal.freed
-            );
-            for line in display::wrap_hanging(&result, self.width, 2) {
-                writeln!(f, "{heading}{line}{heading:#}")?;
-            }
+            let removed = format!("Removed {}", removal.removed.len());
+            plan::write_row(
+                f,
+                decision,
+                self.width,
+                (style::DONE_MARK, style::DONE),
+                &removed,
+                &removal.freed.to_string(),
+            )?;
             self.list(f, &removal.removed)?;
         }
         if !removal.kept.is_empty() {
-            writeln!(f, "Kept {}.", self.noun.count(removal.kept.len()))?;
+            let kept = format!("Kept {}", removal.kept.len());
+            plan::write_row(
+                f,
+                decision,
+                self.width,
+                (style::KEPT_MARK, style::MUTED),
+                &kept,
+                "",
+            )?;
             self.list(f, &removal.kept)?;
-        }
-        if removal.removed.is_empty() && removal.kept.is_empty() {
-            writeln!(f, "Nothing removed.")?;
         }
         Ok(())
     }

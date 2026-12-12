@@ -16,7 +16,7 @@ use crate::discovery::FailedRead;
 use crate::display;
 use crate::error::Report;
 use crate::lock;
-use crate::plan::{DryRunFooter, FailedSection, Plan, SkippedCheck};
+use crate::plan::{Plan, SkippedCheck};
 use crate::plan_view;
 use crate::progress::{End, Phase};
 use crate::prompt::{self, Asked, Interrupted};
@@ -25,13 +25,16 @@ use crate::run_record::{self, LeftBehind, Record, SetupError};
 use crate::scope::NoMatch;
 use crate::screen::{Render, Screen, Styled};
 use crate::size::Size;
+use crate::style;
 use crate::target::command::{Cleanup, Deadlines};
 use crate::target::containers::{Containers, Runtime};
 use crate::target::git_tmp::GitTmp;
 use crate::target::paths::Paths;
 use crate::target::worktrees::Worktrees;
 use crate::target::worktrunk_trash::WorktrunkTrash;
-use crate::target::{self, Completion, Detail, FreedTotal, Part, PlanTotal, Printed, Target, View};
+use crate::target::{
+    self, Completion, Detail, FreedTotal, Group, Heading, Part, PlanTotal, Printed, Target, View,
+};
 use crate::term::{self, Decision};
 use crate::terminal::{CLEAN, Terminal, require_terminal, stderr_columns};
 use crate::weekly_check;
@@ -194,18 +197,9 @@ pub fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::
             Err(no_match) => return wrong_repos(no_match, screen),
         };
         run.print_plan(view, screen)?;
-        let work: Vec<String> = run
-            .targets
-            .iter()
-            .flat_map(|target| target.dry_run_work())
-            .collect();
-        screen.show(&DryRunFooter {
-            work: &work,
-            repos: &args.repos,
-            unattended: kind.plans_as_automatic(),
-            verbose: view.detail == Detail::Verbose,
-            width: view.width,
-        })?;
+        if view.detail != Detail::Verbose && run.plans_work(view) {
+            screen.show(&VERBOSE_HINT)?;
+        }
         return Ok(Cleaned::Ended(exit_code(!run.has_failed_steps())));
     };
     let mut run = match planner.plan(env, screen) {
@@ -229,8 +223,8 @@ pub fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::
         };
         match run.ask_in_plan_view(view, questions, screen)? {
             Asked::Answered => {}
-            Asked::Quit => return Ok(Cleaned::Quit(run.quit(false, screen)?)),
-            Asked::Stopped => return Ok(Cleaned::Ended(run.quit(true, screen)?)),
+            Asked::Quit => return Ok(Cleaned::Quit(run.quit(false, view, screen)?)),
+            Asked::Stopped => return Ok(Cleaned::Ended(run.quit(true, view, screen)?)),
         }
     }
     let view = View {
@@ -280,6 +274,35 @@ pub fn clean(args: &CleanArgs, env: &term::Env, screen: &mut Screen) -> anyhow::
         code: exit_code(!run.has_failed_steps()),
         details,
     })
+}
+
+/// The muted line after a dry run's short plan.
+const VERBOSE_HINT: Muted = Muted("Add --verbose to see every item.");
+
+struct Muted(&'static str);
+
+impl Render for Muted {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let muted = decision.style(style::MUTED);
+        writeln!(f, "{muted}{}{muted:#}", self.0)
+    }
+}
+
+/// The plan's first line: `Clean`, and in a dry run that it removes nothing.
+struct RunTitle {
+    dry_run: bool,
+}
+
+impl Render for RunTitle {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let title = decision.style(style::TITLE);
+        let muted = decision.style(style::MUTED);
+        write!(f, "{title}Clean{title:#}")?;
+        if self.dry_run {
+            write!(f, "  {muted}dry run, nothing will be removed{muted:#}")?;
+        }
+        writeln!(f)
+    }
 }
 
 /// The end of a run: the heading when it asked questions, each target's outcome, and the total.
@@ -460,15 +483,41 @@ impl<'a> Planner<'a> {
 }
 
 impl Run<'_> {
+    /// The plan on the normal screen: the title, each target's group, and the total, or that
+    /// there is nothing to clean.
     fn print_plan(&self, view: View, screen: &mut Screen) -> io::Result<()> {
+        screen.print(&RunTitle {
+            dry_run: view.dry_run,
+        })?;
         for target in &self.targets {
             screen.print(&*target.listing(view))?;
         }
         let left_out = target::left_out(&self.left_out, view.width);
-        screen.print(&Printed(left_out.into_iter().collect(), view))?;
-        screen.print(&PlanTotal(target::run_total(
-            self.targets.iter().map(|target| target.planned_size()),
-        )))
+        if let Some(left_out) = left_out {
+            screen.print(&"\n".to_owned())?;
+            screen.print(&Printed(vec![left_out], view))?;
+        }
+        if !self.plans_work(view) {
+            return screen.print(&"\nNothing to clean.\n".to_owned());
+        }
+        screen.print(&PlanTotal(self.planned_size()))
+    }
+
+    /// Whether a target plans to remove or run something, or has worktrees to decide on.
+    fn plans_work(&self, view: View) -> bool {
+        self.targets.iter().any(|target| {
+            target.sections(view).iter().any(|section| {
+                matches!(
+                    section.heading,
+                    Heading::Action(_) | Heading::Reviews { .. }
+                )
+            })
+        })
+    }
+
+    /// The size of everything the plan lists; `None` when it lists nothing.
+    fn planned_size(&self) -> Option<Size> {
+        target::run_total(self.targets.iter().map(|target| target.planned_size()))
     }
 
     fn has_failed_steps(&self) -> bool {
@@ -511,8 +560,8 @@ impl Run<'_> {
             let left_out = target::left_out(&self.left_out, view.width);
             self.targets
                 .iter()
-                .map(|target| target.sections(view))
-                .chain([left_out.into_iter().collect()])
+                .map(|target| (Some(target.title()), target.sections(view)))
+                .chain([(None, left_out.into_iter().collect())])
                 .collect()
         };
         let mut plan_view =
@@ -523,9 +572,9 @@ impl Run<'_> {
     }
 
     /// After a quit, removes nothing: prints the steps that failed so far, then says so.
-    fn quit(&self, stopped: bool, screen: &mut Screen) -> anyhow::Result<u8> {
+    fn quit(&self, stopped: bool, view: View, screen: &mut Screen) -> anyhow::Result<u8> {
         for target in &self.targets {
-            screen.print(&FailedSection(target.failed()))?;
+            screen.print(&Group::new(target.title(), view.width, target.failed()))?;
         }
         screen.print(&"\nNothing removed.\n".to_owned())?;
         if stopped {

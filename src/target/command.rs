@@ -194,20 +194,13 @@ impl Target for Cleanup<'_> {
                 }));
             }
             Planned::NotInstalled => {
-                sections.push(Section::new(Heading::Plain, |f, decision| {
+                sections.push(Section::new(Heading::Skipped, |f, decision| {
                     self.write_not_installed(f, decision)
                 }));
             }
         }
         sections.extend(entries::failed_section(&self.plan_failures, self.home));
         sections
-    }
-
-    fn dry_run_work(&self) -> Vec<String> {
-        match self.plan {
-            Planned::Run(_) => vec![format!("run {}", self.title)],
-            Planned::Nothing | Planned::NotInstalled => Vec::new(),
-        }
     }
 
     fn ask(&mut self, prompt: &mut dyn Prompt, _: &mut dyn Launch) -> Result<()> {
@@ -368,9 +361,8 @@ pub fn execute(arguments: &[String], folder: Option<&Path>, deadline: Duration) 
 
 impl Cleanup<'_> {
     fn write_not_installed(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        plan::write_couldnt_check(f, decision)?;
         let program = display::escaped(&self.target.requires);
-        writeln!(f, "  {}", self.not_installed())?;
+        plan::write_skipped_check(f, decision, &format!("{program} isn't installed"))?;
         plan::write_hint(
             f,
             decision,
@@ -396,16 +388,23 @@ impl Render for Outcome<'_> {
         let name = &self.cleanup.title;
         match &self.cleanup.ran {
             Ran::NotAsked => {}
-            Ran::Declined | Ran::Approved => {
-                writeln!(f)?;
-                writeln!(f, "Skipped {name}")?;
-            }
+            Ran::Declined | Ran::Approved => plan::write_row(
+                f,
+                decision,
+                self.width,
+                (style::KEPT_MARK, style::MUTED),
+                &format!("Didn't run {name}"),
+                "",
+            )?,
             Ran::Succeeded(output) => {
-                writeln!(f)?;
-                let heading = decision.style(style::HEADING);
-                for line in display::wrap_hanging(&format!("Ran {name}"), self.width, 2) {
-                    writeln!(f, "{heading}{line}{heading:#}")?;
-                }
+                plan::write_row(
+                    f,
+                    decision,
+                    self.width,
+                    (style::DONE_MARK, style::DONE),
+                    &format!("Ran {name}"),
+                    "",
+                )?;
                 if self.lists_output {
                     let muted = decision.style(style::MUTED);
                     for line in display::lines(output) {
@@ -482,10 +481,9 @@ mod tests {
 
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\n+ Run tool-clean  size unknown until it runs\n  would remove node@20\n  \
+            "\ntool-clean\n  + Run tool-clean  size unknown until it runs\n    would remove node@20\n    \
              from stderr\n"
         );
-        assert_eq!(cleanup.dry_run_work(), ["run tool-clean"]);
         assert_eq!(cleanup.planned_size(), Some(Size::UNKNOWN));
 
         let (script, applied) = apply(&mut cleanup, vec![Reply::No]);
@@ -511,7 +509,7 @@ mod tests {
 
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\n+ Run tool-clean  size unknown until it runs\n  printf %s 'a b'\n"
+            "\ntool-clean\n  + Run tool-clean  size unknown until it runs\n    printf %s 'a b'\n"
         );
     }
 
@@ -525,7 +523,7 @@ mod tests {
         applied.unwrap();
         assert!(script.questions.is_empty());
         assert_eq!(render(&*cleanup.listing(VIEW)), "");
-        assert!(cleanup.dry_run_work().is_empty());
+        assert!(cleanup.planned_size().is_none());
         assert_eq!(cleanup.planned_size(), None);
         assert_eq!(render(&*cleanup.outcome(VIEW)), "");
         assert!(!cleanup.has_failed_steps());
@@ -543,11 +541,11 @@ mod tests {
         assert!(script.questions.is_empty());
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\nCouldn't check\n  tool-clean: balai-test-not-installed isn't installed\n    \
+            "\ntool-clean\n  - balai-test-not-installed isn't installed\n    \
              hint: install balai-test-not-installed or add it to PATH, or set enabled = false \
              in [targets.tool-clean]\n"
         );
-        assert!(cleanup.dry_run_work().is_empty());
+        assert!(cleanup.planned_size().is_none());
         assert!(!cleanup.has_failed_steps());
         assert_eq!(
             cleanup.left_behind().skipped_checks,
@@ -616,10 +614,10 @@ mod tests {
         assert!(script.questions.is_empty());
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\nFailed\n  x tool-clean: sh -c 'echo broken config >&2; exit 3' exited with code 3\n    \
+            "\ntool-clean\n  x tool-clean: sh -c 'echo broken config >&2; exit 3' exited with code 3\n    \
              broken config\n"
         );
-        assert!(cleanup.dry_run_work().is_empty());
+        assert!(cleanup.planned_size().is_none());
         assert!(cleanup.has_failed_steps());
     }
 
@@ -635,7 +633,7 @@ mod tests {
 
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\nFailed\n  x tool-clean: sh -c 'sleep 20' didn't finish within 1 s\n"
+            "\ntool-clean\n  x tool-clean: sh -c 'sleep 20' didn't finish within 1 s\n"
         );
         assert!(cleanup.has_failed_steps());
     }
@@ -654,7 +652,7 @@ mod tests {
         );
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
-            "\nRan tool-clean\n  a b|\n  $HOME; rm -rf x|\n"
+            "\ntool-clean\n  + Ran tool-clean\n    a b|\n    $HOME; rm -rf x|\n"
         );
         assert_eq!(cleanup.freed(), Some(Size::UNKNOWN));
         assert!(!cleanup.has_failed_steps());
@@ -674,7 +672,10 @@ mod tests {
 
         applied.unwrap();
         assert!(!marker.exists());
-        assert_eq!(render(&*cleanup.outcome(VIEW)), "\nSkipped tool-clean\n");
+        assert_eq!(
+            render(&*cleanup.outcome(VIEW)),
+            "\ntool-clean\n  - Didn't run tool-clean\n"
+        );
     }
 
     #[test]
@@ -691,7 +692,7 @@ mod tests {
         );
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
-            "\nFailed\n  x tool-clean: sh -c 'echo removing; echo disk full >&2; exit 1' exited \
+            "\ntool-clean\n  x tool-clean: sh -c 'echo removing; echo disk full >&2; exit 1' exited \
              with code 1\n    removing\n    disk full\n"
         );
         assert_eq!(cleanup.freed(), None);
@@ -712,7 +713,7 @@ mod tests {
         applied.unwrap();
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
-            "\nFailed\n  x tool-clean: sh -c 'sleep 20' didn't finish within 1 s\n"
+            "\ntool-clean\n  x tool-clean: sh -c 'sleep 20' didn't finish within 1 s\n"
         );
         assert!(cleanup.has_failed_steps());
     }
@@ -732,11 +733,11 @@ mod tests {
         let shown = home.display();
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            format!("\n+ Run tool-clean  size unknown until it runs\n  {shown}\n")
+            format!("\ntool-clean\n  + Run tool-clean  size unknown until it runs\n    {shown}\n")
         );
         assert_eq!(
             render(&*cleanup.outcome(VIEW)),
-            format!("\nRan tool-clean\n  {shown}\n")
+            format!("\ntool-clean\n  + Ran tool-clean\n    {shown}\n")
         );
     }
 
@@ -750,7 +751,7 @@ mod tests {
         assert_eq!(cleanup.name(), "tool\\u{1b}[2J");
         assert_eq!(
             render(&*cleanup.listing(VIEW)),
-            "\n+ Run tool\\u{1b}[2J  size unknown until it runs\n  a\\u{1b}[2Jb\n"
+            "\ntool\\u{1b}[2J\n  + Run tool\\u{1b}[2J  size unknown until it runs\n    a\\u{1b}[2Jb\n"
         );
     }
 }

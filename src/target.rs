@@ -14,11 +14,11 @@ use anstyle::Style;
 use anyhow::Result;
 
 use crate::display::{self, join_and};
-use crate::plan::{self, Failed, FailedSection};
+use crate::plan::{self, Failed};
 use crate::progress::{Ordered, Progress};
 use crate::prompt::{Applying, Launch, Prompt, Question};
 use crate::run_record::LeftBehind;
-use crate::screen::Render;
+use crate::screen::{Render, Styled};
 use crate::size::Size;
 use crate::style::{self, Glyph};
 use crate::term::Decision;
@@ -33,6 +33,27 @@ pub struct View {
     /// the plan view has a header, and `Target::outcome` reads it to repeat the plan's failed
     /// steps, as the plan view left none in the scrollback.
     pub plan_view: bool,
+}
+
+/// The columns a group's rows sit in from its heading.
+pub const INDENT: &str = "  ";
+
+impl View {
+    /// The view of the rows under a group's heading, which sit `INDENT` columns in.
+    pub fn inner(self) -> Self {
+        Self {
+            width: self.width.saturating_sub(INDENT.len()),
+            ..self
+        }
+    }
+}
+
+/// A plan row's verb: `Would keep` in a dry run, `Keep` otherwise.
+pub fn planned(dry_run: bool, verb: &str) -> String {
+    match dry_run {
+        true => format!("Would {verb}"),
+        false => display::sentence_case(verb),
+    }
 }
 
 /// A target's part in a run.
@@ -80,18 +101,24 @@ pub trait Target: Send {
     fn plans_on(&self) -> PlansOn {
         PlansOn::SharedThread
     }
+    /// The heading over the target's rows in the plan and the summary.
+    fn title(&self) -> Title {
+        Title {
+            name: title(self.name()),
+            detail: None,
+        }
+    }
     /// Finds the candidates and measures their sizes.
     fn plan(&mut self, progress: &dyn Progress);
-    /// The plan in sections, in the order balai prints them. A section a question asks about
-    /// has the same heading at every width and detail.
+    /// The plan's rows in sections, in the order balai prints them, at the width under the
+    /// target's heading. A section a question asks about has the same heading at every width and
+    /// detail.
     fn sections(&self, view: View) -> Vec<Section<'_>>;
-    /// The plan as balai prints it on stdout.
+    /// The plan as balai prints it on stdout: the target's heading over its rows.
     fn listing(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(Printed(self.sections(view), view))
+        let rows = Printed(self.sections(view.inner()), view.inner());
+        Box::new(Group::new(self.title(), view.width, rows))
     }
-    /// What `balai clean` would do with the plan, as clauses of the note after a dry run's
-    /// listing; empty when it would do nothing.
-    fn dry_run_work(&self) -> Vec<String>;
     /// The size of every candidate the plan lists, a lower bound when one has no size; `None`
     /// when it lists none.
     fn planned_size(&self) -> Option<Size>;
@@ -100,20 +127,30 @@ pub trait Target: Send {
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()>;
     /// Removes what the answers allow, once every target is asked.
     fn apply(&mut self, applying: &mut dyn Applying);
-    /// What the run removed and kept, without the steps that failed.
+    /// What the run removed and kept as rows, without the steps that failed.
     fn result(&self, view: View) -> Box<dyn Render + '_>;
     /// The steps that failed so far: the plan's in `unanswered` and `failures`, those of the
     /// questions and the removal in `then`.
     fn failed(&self) -> Failed<'_>;
-    /// The result, then the steps that failed, for stdout after the questions. The plan's are
-    /// among them only after the plan view.
+    /// The target's heading over the result and the steps that failed, for stdout after the
+    /// questions. The plan's failed steps are among them only after the plan view.
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
-        let failed = if view.plan_view {
-            self.failed()
+        let (skipped, failed) = if view.plan_view {
+            let sections = self.sections(view.inner());
+            let skipped = sections
+                .into_iter()
+                .filter(|section| matches!(section.heading, Heading::Skipped))
+                .collect();
+            (skipped, self.failed())
         } else {
-            self.failed().after_the_plan()
+            (Vec::new(), self.failed().after_the_plan())
         };
-        Box::new(Outcome(self.result(view), FailedSection(failed)))
+        let rows = Outcome(
+            self.result(view.inner()),
+            Printed(skipped, view.inner()),
+            failed,
+        );
+        Box::new(Group::new(self.title(), view.width, rows))
     }
     /// The space the run freed, a lower bound when what it ran reports no size; `None` when it
     /// removed and ran nothing.
@@ -126,12 +163,14 @@ pub trait Target: Send {
     fn left_behind(&self) -> LeftBehind;
 }
 
-struct Outcome<'a>(Box<dyn Render + 'a>, FailedSection<'a>);
+/// A target's result, then after the plan view its skipped checks, then its failed steps.
+struct Outcome<'a>(Box<dyn Render + 'a>, Printed<'a>, Failed<'a>);
 
 impl Render for Outcome<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         self.0.render(f, decision)?;
-        self.1.render(f, decision)
+        self.1.render(f, decision)?;
+        self.2.render(f, decision)
     }
 }
 
@@ -173,7 +212,7 @@ pub fn questions(sections: &[Section<'_>], asks_reviews: bool) -> usize {
     sections
         .iter()
         .map(|section| match section.heading {
-            Heading::Title | Heading::Plain => 0,
+            Heading::Plain | Heading::Skipped => 0,
             Heading::Action(_) => 1,
             Heading::Reviews { count, .. } if asks_reviews => count,
             Heading::Reviews { .. } => 0,
@@ -193,10 +232,10 @@ type Body<'a> = dyn Fn(&mut fmt::Formatter<'_>, Decision) -> fmt::Result + 'a;
 // shortcut: a question finds its section by the heading's kind: a second of a kind is never marked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heading {
-    /// The body holds the plan's first lines, which no blank line comes before.
-    Title,
     /// The body holds every line, and no question asks about them.
     Plain,
+    /// Like `Plain`: the checks the plan skipped, which the summary repeats after the plan view.
+    Skipped,
     /// What a yes to the target's `Prompt::confirm` removes or runs.
     Action(Action),
     /// The reviews, which the target asks about one at a time with `Prompt::choose` and
@@ -251,12 +290,7 @@ impl Action {
 
     /// The heading in the plan, which a dry run words as what it would do.
     fn planned(&self, dry_run: bool) -> String {
-        let verb = self.verb.word();
-        if dry_run {
-            format!("Would {verb} {}", self.object)
-        } else {
-            format!("{} {}", display::sentence_case(verb), self.object)
-        }
+        format!("{} {}", planned(dry_run, self.verb.word()), self.object)
     }
 }
 
@@ -264,7 +298,7 @@ impl Heading {
     /// Whether `question` asks about the section under this heading.
     pub fn is_asked_by(&self, question: Question) -> bool {
         match self {
-            Heading::Title | Heading::Plain => false,
+            Heading::Plain | Heading::Skipped => false,
             Heading::Action(_) => matches!(question, Question::Confirm(_)),
             Heading::Reviews { .. } => {
                 matches!(question, Question::Choose(..) | Question::ConfirmDelete(_))
@@ -304,7 +338,7 @@ impl Render for SectionLines<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let view = self.view;
         let (mark, heading, details) = match &self.section.heading {
-            Heading::Title | Heading::Plain => return (self.section.body)(f, decision),
+            Heading::Plain | Heading::Skipped => return (self.section.body)(f, decision),
             Heading::Action(action) => {
                 let details = action.size.iter().chain(&action.more);
                 (
@@ -314,11 +348,10 @@ impl Render for SectionLines<'_> {
                 )
             }
             Heading::Reviews { count, size } => {
-                let worktrees = display::count(*count, "worktree");
                 let heading = match view.detail {
-                    Detail::Short if *count == 1 => format!("{worktrees} needs your decision"),
-                    Detail::Short => format!("{worktrees} need your decision"),
-                    Detail::Items | Detail::Verbose => format!("Decide on {worktrees}"),
+                    Detail::Short if *count == 1 => format!("{count} needs your decision"),
+                    Detail::Short => format!("{count} need your decision"),
+                    Detail::Items | Detail::Verbose => format!("Decide on {count}"),
                 };
                 (
                     (style::QUESTION_MARK, style::WARN),
@@ -327,7 +360,7 @@ impl Render for SectionLines<'_> {
                 )
             }
         };
-        plan::write_heading(
+        plan::write_row(
             f,
             decision,
             view.width,
@@ -339,16 +372,89 @@ impl Render for SectionLines<'_> {
     }
 }
 
-/// Sections as the plan prints them at a view: each after a blank line, but the title.
+/// Sections as the plan prints them at a view, one after the other.
 pub struct Printed<'a>(pub Vec<Section<'a>>, pub View);
 
 impl Render for Printed<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         for section in &self.0 {
-            if section.heading != Heading::Title {
-                writeln!(f)?;
-            }
             section.lines(self.1, None).render(f, decision)?;
+        }
+        Ok(())
+    }
+}
+
+/// The heading of a group of rows: a target's name, and faint context after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Title {
+    pub name: String,
+    pub detail: Option<String>,
+}
+
+impl Title {
+    /// The heading at `width` columns; context that doesn't fit after the name goes under it.
+    pub fn line(&self, width: usize) -> impl Render + '_ {
+        TitleLine { title: self, width }
+    }
+}
+
+struct TitleLine<'a> {
+    title: &'a Title,
+    width: usize,
+}
+
+impl Render for TitleLine<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let bold = decision.style(style::HEADING);
+        let muted = decision.style(style::MUTED);
+        let name = &self.title.name;
+        write!(f, "{bold}{name}{bold:#}")?;
+        let Some(detail) = &self.title.detail else {
+            return writeln!(f);
+        };
+        let length = name.chars().count() + INDENT.len() + detail.chars().count();
+        if length <= self.width {
+            return writeln!(f, "{INDENT}{muted}{detail}{muted:#}");
+        }
+        writeln!(f)?;
+        for line in display::wrap(detail, self.width.saturating_sub(INDENT.len())) {
+            writeln!(f, "{INDENT}{muted}{line}{muted:#}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A heading over rows that sit `INDENT` columns in, after a blank line; nothing without rows.
+pub struct Group<'a> {
+    title: Title,
+    width: usize,
+    rows: Box<dyn Render + 'a>,
+}
+
+impl<'a> Group<'a> {
+    /// The group of `rows`, which lay out at the width under the heading.
+    pub fn new(title: Title, width: usize, rows: impl Render + 'a) -> Self {
+        Self {
+            title,
+            width,
+            rows: Box::new(rows),
+        }
+    }
+}
+
+impl Render for Group<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let rows = Styled::new(&*self.rows, decision).to_string();
+        if rows.is_empty() {
+            return Ok(());
+        }
+        writeln!(f)?;
+        self.title.line(self.width).render(f, decision)?;
+        for line in rows.lines() {
+            match line.is_empty() {
+                true => writeln!(f)?,
+                false => writeln!(f, "{INDENT}{line}")?,
+            }
         }
         Ok(())
     }
@@ -376,38 +482,64 @@ pub struct Label {
     pub one: &'static str,
     pub many: &'static str,
     pub whole: &'static str,
+    /// The heading over the target's rows.
+    pub title: &'static str,
 }
 
 pub fn label(name: &str) -> Option<Label> {
-    let (one, many, whole) = match name {
-        "worktrees" => ("merged worktree", "merged worktrees", "merged worktrees"),
+    let (one, many, whole, title) = match name {
+        "worktrees" => (
+            "merged worktree",
+            "merged worktrees",
+            "merged worktrees",
+            "Worktrees",
+        ),
         "worktrunk-trash" => (
             "worktree in Worktrunk's trash",
             "worktrees in Worktrunk's trash",
             "Worktrunk's removed worktrees",
+            "Worktrunk trash",
         ),
         "git-tmp" => (
             "leftover git fetch file",
             "leftover git fetch files",
             "leftover git fetch files",
+            "Leftover git fetch files",
         ),
         "codex-tmp" => (
             "Codex temporary checkout",
             "Codex temporary checkouts",
             "Codex temporary checkouts",
+            "Codex temporary checkouts",
         ),
-        "t3-logs" => ("T3 Code log", "T3 Code logs", "T3 Code logs"),
+        "t3-logs" => (
+            "T3 Code log",
+            "T3 Code logs",
+            "T3 Code logs",
+            "T3 Code logs",
+        ),
         "tmp" => (
             "old temporary file",
             "old temporary files",
             "old temporary files",
+            "Old temporary files",
         ),
-        "brew-autoremove" => ("", "", "Homebrew packages nothing needs"),
-        "mise-prune" => ("", "", "unused mise tool versions"),
-        "containers" => ("", "", "stopped containers and unused images"),
+        "brew-autoremove" => ("", "", "Homebrew packages nothing needs", "Homebrew"),
+        "mise-prune" => ("", "", "unused mise tool versions", "mise"),
+        "containers" => ("", "", "stopped containers and unused images", "Containers"),
         _ => return None,
     };
-    Some(Label { one, many, whole })
+    Some(Label {
+        one,
+        many,
+        whole,
+        title,
+    })
+}
+
+/// The heading over a target's rows: its label's, or the config name of a target a user adds.
+pub fn title(name: &str) -> String {
+    label(name).map_or_else(|| name.to_owned(), |label| label.title.to_owned())
 }
 
 /// The target as a whole in a sentence: its label, or the config name of a target a user adds.
@@ -460,8 +592,9 @@ impl Render for FreedTotal {
             return Ok(());
         };
         let heading = decision.style(style::HEADING);
+        let muted = decision.style(style::MUTED);
         writeln!(f)?;
-        writeln!(f, "{heading}Freed {size} in total.{heading:#}")
+        writeln!(f, "{heading}Freed{heading:#}  {muted}{size}{muted:#}")
     }
 }
 
@@ -497,6 +630,8 @@ mod tests {
         plans_on: PlansOn,
         plan_failures: Vec<Failure>,
         removal_failures: Vec<Failure>,
+        /// The row of a check the plan skipped.
+        skipped: Option<&'static str>,
         /// Each planned target's name and the thread it planned on.
         planned_on: Arc<Mutex<Vec<(&'static str, ThreadId)>>>,
     }
@@ -511,6 +646,7 @@ mod tests {
     /// A target whose plan couldn't read one folder and whose removal couldn't remove another.
     fn failing() -> Fake {
         Fake {
+            name: "t3-logs",
             plan_failures: vec![failure("/Users/dev/unread", "can't read the folder")],
             removal_failures: vec![failure("/Users/dev/logs/a", "can't remove the entry")],
             ..Fake::default()
@@ -548,11 +684,10 @@ mod tests {
         }
 
         fn sections(&self, _: View) -> Vec<Section<'_>> {
-            Vec::new()
-        }
-
-        fn dry_run_work(&self) -> Vec<String> {
-            Vec::new()
+            self.skipped
+                .iter()
+                .map(|row| Section::new(Heading::Skipped, move |f, _| writeln!(f, "- {row}")))
+                .collect()
         }
 
         fn planned_size(&self) -> Option<Size> {
@@ -566,7 +701,7 @@ mod tests {
         fn apply(&mut self, _: &mut dyn Applying) {}
 
         fn result(&self, _: View) -> Box<dyn Render + '_> {
-            Box::new("\nRemoved 1 log.\n".to_owned())
+            Box::new("+ Removed 1\n".to_owned())
         }
 
         fn failed(&self) -> Failed<'_> {
@@ -639,7 +774,6 @@ mod tests {
 
     fn sections() -> Vec<Section<'static>> {
         vec![
-            Section::new(Heading::Title, |f, _| writeln!(f, "Clean")),
             Section::new(Heading::Action(logs()), |f, _| writeln!(f, "  ~/logs/a")),
             Section::new(
                 Heading::Reviews {
@@ -648,31 +782,65 @@ mod tests {
                 },
                 |_, _| Ok(()),
             ),
-            Section::new(Heading::Plain, |f, _| writeln!(f, "Couldn't check")),
+            Section::new(Heading::Plain, |f, _| writeln!(f, "- Couldn't check")),
         ]
     }
 
     #[test]
-    fn the_plan_prints_each_section_after_a_blank_line_with_its_heading_over_its_body() {
+    fn the_plan_prints_each_section_as_rows_with_its_heading_over_its_body() {
         assert_eq!(
             render(&Printed(sections(), VIEW)),
-            "Clean\n\
-             \n\
-             + Remove 2 T3 Code logs  1.2 kB · and their folder\n  ~/logs/a\n\
-             \n\
-             ? 1 worktree needs your decision  2.0 kB\n\
-             \n\
-             Couldn't check\n"
+            "+ Remove 2 T3 Code logs  1.2 kB · and their folder\n  ~/logs/a\n\
+             ? 1 needs your decision  2.0 kB\n\
+             - Couldn't check\n"
         );
+    }
+
+    #[test]
+    fn a_group_puts_its_heading_over_its_rows_two_columns_in_after_a_blank_line() {
+        let title = Title {
+            name: "Worktrees".to_owned(),
+            detail: Some("3 in 1 repository".to_owned()),
+        };
+        let rows = Printed(sections(), VIEW.inner());
+
+        assert_eq!(
+            render(&Group::new(title, 80, rows)),
+            "\nWorktrees  3 in 1 repository\n\
+             \x20 + Remove 2 T3 Code logs  1.2 kB · and their folder\n    ~/logs/a\n\
+             \x20 ? 1 needs your decision  2.0 kB\n\
+             \x20 - Couldn't check\n"
+        );
+    }
+
+    #[test]
+    fn a_group_s_context_that_does_not_fit_goes_under_its_heading() {
+        let title = Title {
+            name: "Worktrees".to_owned(),
+            detail: Some("12 in 2 of 40 repositories: balai and infra".to_owned()),
+        };
+
+        assert_eq!(
+            render(&title.line(30)),
+            "Worktrees\n  12 in 2 of 40 repositories:\n  balai and infra\n"
+        );
+    }
+
+    #[test]
+    fn a_group_without_rows_prints_nothing() {
+        let title = Title {
+            name: "Worktrees".to_owned(),
+            detail: None,
+        };
+
+        assert_eq!(render(&Group::new(title, 80, String::new())), "");
     }
 
     #[test]
     fn after_a_printed_plan_the_outcome_lists_the_failed_steps_of_the_removal_alone() {
         assert_eq!(
             render(&*failing().outcome(VIEW)),
-            "\nRemoved 1 log.\n\
-             \n\
-             Failed\n  x ~/logs/a: can't remove the entry\n"
+            "\nT3 Code logs\n  + Removed 1\n  x ~/logs/a: can't remove the entry\n"
         );
     }
 
@@ -685,17 +853,44 @@ mod tests {
 
         assert_eq!(
             render(&*failing().outcome(view)),
-            "\nRemoved 1 log.\n\
-             \n\
-             Failed\n  x ~/unread: can't read the folder\n  x ~/logs/a: can't remove the entry\n"
+            "\nT3 Code logs\n  + Removed 1\n\
+             \x20 x ~/unread: can't read the folder\n  x ~/logs/a: can't remove the entry\n"
+        );
+    }
+
+    #[test]
+    fn the_outcome_repeats_the_skipped_checks_after_the_plan_view_alone() {
+        let target = Fake {
+            name: "containers",
+            skipped: Some("Docker and Podman aren't running"),
+            ..Fake::default()
+        };
+        let after_the_plan_view = View {
+            plan_view: true,
+            ..VIEW
+        };
+
+        assert_eq!(
+            render(&*target.outcome(after_the_plan_view)),
+            "\nContainers\n  + Removed 1\n  - Docker and Podman aren't running\n"
+        );
+        assert_eq!(
+            render(&*target.outcome(VIEW)),
+            "\nContainers\n  + Removed 1\n"
         );
     }
 
     #[test]
     fn without_a_failed_step_the_outcome_is_the_result_alone() {
-        let target = Fake::default();
+        let target = Fake {
+            name: "t3-logs",
+            ..Fake::default()
+        };
 
-        assert_eq!(render(&*target.outcome(VIEW)), "\nRemoved 1 log.\n");
+        assert_eq!(
+            render(&*target.outcome(VIEW)),
+            "\nT3 Code logs\n  + Removed 1\n"
+        );
         assert!(!target.has_failed_steps());
     }
 
@@ -706,7 +901,10 @@ mod tests {
             ..failing()
         };
 
-        assert_eq!(render(&*target.outcome(VIEW)), "\nRemoved 1 log.\n");
+        assert_eq!(
+            render(&*target.outcome(VIEW)),
+            "\nT3 Code logs\n  + Removed 1\n"
+        );
         assert!(target.has_failed_steps());
     }
 
@@ -726,7 +924,7 @@ mod tests {
 
         assert_eq!(
             render(&Printed(sections, view)),
-            "\n+ Would run brew autoremove  size unknown until it runs\n"
+            "+ Would run brew autoremove  size unknown until it runs\n"
         );
     }
 
@@ -744,7 +942,7 @@ mod tests {
 
         assert_eq!(
             render(&Printed(sections, view)),
-            "\n? Decide on 5 worktrees  2.0 kB\n  app  work\n"
+            "? Decide on 5  2.0 kB\n  app  work\n"
         );
     }
 
@@ -801,11 +999,11 @@ mod tests {
         assert_eq!(names(&kept), ["worktrees", "Worktrunk trash"]);
         assert_eq!(
             line(&left_out, 80),
-            "\nNot run with --repo: Codex checkouts and T3 Code logs.\n"
+            "Not run with --repo: Codex checkouts and T3 Code logs.\n"
         );
         assert_eq!(
             line(&left_out, 30),
-            "\nNot run with --repo: Codex\ncheckouts and T3 Code logs.\n"
+            "Not run with --repo: Codex\ncheckouts and T3 Code logs.\n"
         );
     }
 
@@ -814,10 +1012,7 @@ mod tests {
         let sizes = [Some(exact(44_900_000)), None, Some(exact(1_200_000))];
 
         assert_eq!(render(&PlanTotal(run_total(sizes))), "\nTotal  46.1 MB\n");
-        assert_eq!(
-            render(&FreedTotal(run_total(sizes))),
-            "\nFreed 46.1 MB in total.\n"
-        );
+        assert_eq!(render(&FreedTotal(run_total(sizes))), "\nFreed  46.1 MB\n");
     }
 
     #[test]
@@ -830,7 +1025,7 @@ mod tests {
         );
         assert_eq!(
             render(&FreedTotal(run_total(sizes))),
-            "\nFreed at least 44.9 MB in total.\n"
+            "\nFreed  at least 44.9 MB\n"
         );
     }
 
@@ -855,10 +1050,7 @@ mod tests {
 
         assert_eq!(total, Some(Size::UNKNOWN));
         assert_eq!(render(&PlanTotal(total)), "\nTotal  at least 0 B\n");
-        assert_eq!(
-            render(&FreedTotal(total)),
-            "\nFreed at least 0 B in total.\n"
-        );
+        assert_eq!(render(&FreedTotal(total)), "\nFreed  at least 0 B\n");
     }
 
     #[test]
@@ -875,7 +1067,7 @@ mod tests {
         );
         assert_eq!(
             Styled::new(&FreedTotal(total), colour).to_string(),
-            "\n\x1b[1mFreed 2.0 kB in total.\x1b[0m\n"
+            "\n\x1b[1mFreed\x1b[0m  \x1b[2m2.0 kB\x1b[0m\n"
         );
     }
 

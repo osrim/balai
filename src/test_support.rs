@@ -16,7 +16,6 @@ use crate::error;
 use crate::gh::{self, PullRequest, State};
 use crate::identity::Identity;
 use crate::merged::{Lookup, PullRequests};
-use crate::plan::FailedSection;
 use crate::plan::Plan;
 use crate::progress::{self, End, Phase, Progress, Silent};
 use crate::prompt::{
@@ -50,7 +49,7 @@ pub fn report(summary: &Summary) -> String {
         width: 80,
         detail: Detail::Items,
     };
-    let failed = FailedSection(entries::failed(&[], summary.failures(), report.home));
+    let failed = entries::failed(&[], summary.failures(), report.home);
     format!(
         "{}{}",
         Styled::new(&report, Decision::PLAIN),

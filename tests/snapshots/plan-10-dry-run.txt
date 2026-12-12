@@ -1,11 +1,5 @@
-Clean  dry run, nothing will be removed
 
-+ Would remove 4 merged worktrees  44.9 MB · and their 4 branches
-
-? 5 worktrees need your decision  83.8 MB
-
-Not shown: 1 left alone
-
-Dry run complete, nothing removed. Run balai clean to remove 4 worktrees and
-decide on 5.
-Add --verbose to see every item.
+Worktrees
+  + Would remove 4 merged  44.9 MB · and their 4 branches
+  ? 5 need your decision  83.8 MB
+  - Would leave 1 alone
