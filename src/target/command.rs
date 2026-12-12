@@ -194,7 +194,7 @@ impl Target for Cleanup<'_> {
                 }));
             }
             Planned::NotInstalled => {
-                sections.push(Section::new(Heading::Plain, |f, decision| {
+                sections.push(Section::new(Heading::Skipped, |f, decision| {
                     self.write_not_installed(f, decision)
                 }));
             }

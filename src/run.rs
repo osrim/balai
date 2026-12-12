@@ -506,10 +506,12 @@ impl Run<'_> {
     /// Whether a target plans to remove or run something, or has worktrees to decide on.
     fn plans_work(&self, view: View) -> bool {
         self.targets.iter().any(|target| {
-            target
-                .sections(view)
-                .iter()
-                .any(|section| !matches!(section.heading, Heading::Plain))
+            target.sections(view).iter().any(|section| {
+                matches!(
+                    section.heading,
+                    Heading::Action(_) | Heading::Reviews { .. }
+                )
+            })
         })
     }
 

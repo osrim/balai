@@ -135,12 +135,21 @@ pub trait Target: Send {
     /// The target's heading over the result and the steps that failed, for stdout after the
     /// questions. The plan's failed steps are among them only after the plan view.
     fn outcome(&self, view: View) -> Box<dyn Render + '_> {
-        let failed = if view.plan_view {
-            self.failed()
+        let (skipped, failed) = if view.plan_view {
+            let sections = self.sections(view.inner());
+            let skipped = sections
+                .into_iter()
+                .filter(|section| matches!(section.heading, Heading::Skipped))
+                .collect();
+            (skipped, self.failed())
         } else {
-            self.failed().after_the_plan()
+            (Vec::new(), self.failed().after_the_plan())
         };
-        let rows = Outcome(self.result(view.inner()), failed);
+        let rows = Outcome(
+            self.result(view.inner()),
+            Printed(skipped, view.inner()),
+            failed,
+        );
         Box::new(Group::new(self.title(), view.width, rows))
     }
     /// The space the run freed, a lower bound when what it ran reports no size; `None` when it
@@ -154,12 +163,14 @@ pub trait Target: Send {
     fn left_behind(&self) -> LeftBehind;
 }
 
-struct Outcome<'a>(Box<dyn Render + 'a>, Failed<'a>);
+/// A target's result, then after the plan view its skipped checks, then its failed steps.
+struct Outcome<'a>(Box<dyn Render + 'a>, Printed<'a>, Failed<'a>);
 
 impl Render for Outcome<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         self.0.render(f, decision)?;
-        self.1.render(f, decision)
+        self.1.render(f, decision)?;
+        self.2.render(f, decision)
     }
 }
 
@@ -201,7 +212,7 @@ pub fn questions(sections: &[Section<'_>], asks_reviews: bool) -> usize {
     sections
         .iter()
         .map(|section| match section.heading {
-            Heading::Plain => 0,
+            Heading::Plain | Heading::Skipped => 0,
             Heading::Action(_) => 1,
             Heading::Reviews { count, .. } if asks_reviews => count,
             Heading::Reviews { .. } => 0,
@@ -223,6 +234,8 @@ type Body<'a> = dyn Fn(&mut fmt::Formatter<'_>, Decision) -> fmt::Result + 'a;
 pub enum Heading {
     /// The body holds every line, and no question asks about them.
     Plain,
+    /// Like `Plain`: the checks the plan skipped, which the summary repeats after the plan view.
+    Skipped,
     /// What a yes to the target's `Prompt::confirm` removes or runs.
     Action(Action),
     /// The reviews, which the target asks about one at a time with `Prompt::choose` and
@@ -285,7 +298,7 @@ impl Heading {
     /// Whether `question` asks about the section under this heading.
     pub fn is_asked_by(&self, question: Question) -> bool {
         match self {
-            Heading::Plain => false,
+            Heading::Plain | Heading::Skipped => false,
             Heading::Action(_) => matches!(question, Question::Confirm(_)),
             Heading::Reviews { .. } => {
                 matches!(question, Question::Choose(..) | Question::ConfirmDelete(_))
@@ -325,7 +338,7 @@ impl Render for SectionLines<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let view = self.view;
         let (mark, heading, details) = match &self.section.heading {
-            Heading::Plain => return (self.section.body)(f, decision),
+            Heading::Plain | Heading::Skipped => return (self.section.body)(f, decision),
             Heading::Action(action) => {
                 let details = action.size.iter().chain(&action.more);
                 (
@@ -617,6 +630,8 @@ mod tests {
         plans_on: PlansOn,
         plan_failures: Vec<Failure>,
         removal_failures: Vec<Failure>,
+        /// The row of a check the plan skipped.
+        skipped: Option<&'static str>,
         /// Each planned target's name and the thread it planned on.
         planned_on: Arc<Mutex<Vec<(&'static str, ThreadId)>>>,
     }
@@ -669,7 +684,10 @@ mod tests {
         }
 
         fn sections(&self, _: View) -> Vec<Section<'_>> {
-            Vec::new()
+            self.skipped
+                .iter()
+                .map(|row| Section::new(Heading::Skipped, move |f, _| writeln!(f, "- {row}")))
+                .collect()
         }
 
         fn planned_size(&self) -> Option<Size> {
@@ -837,6 +855,28 @@ mod tests {
             render(&*failing().outcome(view)),
             "\nT3 Code logs\n  + Removed 1\n\
              \x20 x ~/unread: can't read the folder\n  x ~/logs/a: can't remove the entry\n"
+        );
+    }
+
+    #[test]
+    fn the_outcome_repeats_the_skipped_checks_after_the_plan_view_alone() {
+        let target = Fake {
+            name: "containers",
+            skipped: Some("Docker and Podman aren't running"),
+            ..Fake::default()
+        };
+        let after_the_plan_view = View {
+            plan_view: true,
+            ..VIEW
+        };
+
+        assert_eq!(
+            render(&*target.outcome(after_the_plan_view)),
+            "\nContainers\n  + Removed 1\n  - Docker and Podman aren't running\n"
+        );
+        assert_eq!(
+            render(&*target.outcome(VIEW)),
+            "\nContainers\n  + Removed 1\n"
         );
     }
 

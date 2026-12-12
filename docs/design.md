@@ -523,7 +523,9 @@ inferred and needs a source before it's built.
   `Cleanup complete`, or `Cleanup incomplete` when a step failed.
 - The summary lists each target under its heading, with a row for each thing
   that happened, such as `✓ Removed 7 merged  1.2 GB`, `✓ Deleted 7 branches`,
-  `· Kept 22 you decided on` and `· Kept 161 used in the last 3 days`.
+  `· Kept 22 you decided on`, `· Kept 161 used in the last 3 days` and
+  `– Left 22 alone`. After the plan view, it repeats each target's skipped
+  checks, since the plan view's screen is gone.
 - Each target's failed steps are `✗` rows under its heading, the plan's first,
   such as a failed fetch, a failed dry run, or a call that didn't answer in
   time, then the removal's, so the scrollback explains every exit with 1.

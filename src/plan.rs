@@ -672,7 +672,7 @@ impl<'a> Listing<'a> {
             }));
         }
         if !plan.skipped_checks.is_empty() {
-            sections.push(Section::new(Heading::Plain, move |f, decision| {
+            sections.push(Section::new(Heading::Skipped, move |f, decision| {
                 write_skipped_checks(f, decision, &plan.skipped_checks, self.home, self.config)
             }));
         }

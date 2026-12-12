@@ -573,7 +573,7 @@ impl Target for Containers<'_> {
             ));
         }
         if self.planned.is_empty() && self.plan_failures.is_empty() {
-            sections.push(Section::new(Heading::Plain, |f, decision| {
+            sections.push(Section::new(Heading::Skipped, |f, decision| {
                 plan::write_skipped_check(f, decision, NOT_RUNNING)?;
                 plan::write_hint(
                     f,

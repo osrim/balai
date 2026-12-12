@@ -210,11 +210,12 @@ impl Target for Paths<'_> {
         }
         if !self.skipped.is_empty() {
             sections.push(Section::new(Heading::Plain, move |f, decision| {
-                self.write_skipped(f, decision, view, lists_items)
+                let verb = super::planned(view.dry_run, "leave");
+                self.write_skipped(f, decision, (view.width, &verb), lists_items)
             }));
         }
         if let Some(Err(error)) = &self.working_folders {
-            sections.push(Section::new(Heading::Plain, move |f, decision| {
+            sections.push(Section::new(Heading::Skipped, move |f, decision| {
                 self.write_unlisted_working_folders(f, decision, error)
             }));
         }
@@ -251,10 +252,7 @@ impl Target for Paths<'_> {
     }
 
     fn result(&self, view: View) -> Box<dyn Render + '_> {
-        Box::new(
-            self.removal
-                .outcome(self.home, (view.width, view.detail == Detail::Verbose)),
-        )
+        Box::new(Outcome { paths: self, view })
     }
 
     fn failed(&self) -> Failed<'_> {
@@ -436,20 +434,19 @@ impl Paths<'_> {
         Ok(())
     }
 
-    /// The row of the paths the target leaves alone, and each with its reason when
-    /// `lists_items`.
+    /// The row of the paths the target leaves alone, as `verb` words it, and each with its reason
+    /// when `lists_items`.
     fn write_skipped(
         &self,
         f: &mut fmt::Formatter<'_>,
         decision: Decision,
-        view: View,
+        (width, verb): (usize, &str),
         lists_items: bool,
     ) -> fmt::Result {
-        let verb = super::planned(view.dry_run, "leave");
         plan::write_row(
             f,
             decision,
-            view.width,
+            width,
             (style::SKIP_MARK, style::MUTED),
             &format!("{verb} {} alone", self.skipped.len()),
             "",
@@ -488,6 +485,27 @@ impl Paths<'_> {
                 self.name
             ),
         )
+    }
+}
+
+/// What the target removed and kept, then the paths it left alone.
+struct Outcome<'a> {
+    paths: &'a Paths<'a>,
+    view: View,
+}
+
+impl Render for Outcome<'_> {
+    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+        let (paths, view) = (self.paths, self.view);
+        let lists_items = view.detail == Detail::Verbose;
+        paths
+            .removal
+            .outcome(paths.home, (view.width, lists_items))
+            .render(f, decision)?;
+        if paths.skipped.is_empty() {
+            return Ok(());
+        }
+        paths.write_skipped(f, decision, (view.width, "Left"), lists_items)
     }
 }
 
@@ -1067,6 +1085,10 @@ mod tests {
         );
         assert!(paths.planned_size().is_none());
         assert!(!paths.has_failed_steps());
+        assert_eq!(
+            render(&*paths.outcome(VIEW)),
+            "\nCodex temporary checkouts\n  - Left 1 alone\n"
+        );
     }
 
     #[test]
