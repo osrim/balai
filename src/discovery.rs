@@ -148,6 +148,8 @@ const ORCA_PROFILE_STATE: &str =
 
 /// How long balai waits for a known tool's CLI before it reads the tool's config.
 const CLI_TIME: Duration = Duration::from_secs(2);
+/// How long balai waits for `git` or `sqlite3` to read a known tool's config.
+const CONFIG_READ_TIME: Duration = Duration::from_secs(10);
 
 /// The `PATH` the tools' CLIs run with, and the environment variables that move a known tool's
 /// folders, passed as a value so tests never change the process environment.
@@ -562,7 +564,7 @@ impl Reader<'_> {
         );
         let query = "SELECT payload FROM profile_state_documents WHERE domain = 'settings'";
         let settings = self
-            .run("sqlite3", &["-readonly", &uri, query])
+            .run("sqlite3", &["-readonly", &uri, query], CONFIG_READ_TIME)
             .filter(|output| output.status.success())
             .ok_or("isn't valid SQLite")?;
         if settings.stdout.is_empty() {
@@ -640,7 +642,8 @@ impl Reader<'_> {
         }
         let git_config = self.home.join(".gitconfig");
         let default = self.home.join("ghq");
-        let roots = match self.run("git", &["config", "--path", "--get-all", "ghq.root"]) {
+        let args = ["config", "--path", "--get-all", "ghq.root"];
+        let roots = match self.run("git", &args, CONFIG_READ_TIME) {
             Some(output) if output.status.success() => {
                 String::from_utf8_lossy(&output.stdout).into_owned()
             }
@@ -673,14 +676,14 @@ impl Reader<'_> {
     /// What the tool's CLI `program` prints with `args`, or none when it's missing, fails, or
     /// runs past [`CLI_TIME`].
     fn cli(&self, program: &str, args: &[&str]) -> Option<String> {
-        self.run(program, args)
+        self.run(program, args, CLI_TIME)
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// `program` run with `args` from the home folder, or none when it's missing or it and the
-    /// processes holding its output run past [`CLI_TIME`].
-    fn run(&self, program: &str, args: &[&str]) -> Option<std::process::Output> {
+    /// processes holding its output run past `time`.
+    fn run(&self, program: &str, args: &[&str], time: Duration) -> Option<std::process::Output> {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -693,7 +696,7 @@ impl Reader<'_> {
             Some(roots) => command.env("GHQ_ROOT", roots),
             None => command.env_remove("GHQ_ROOT"),
         };
-        detached::run(&mut command, CLI_TIME, || false).ok()?
+        detached::run(&mut command, time, || false).ok()?
     }
 
     /// Names each folder in `values`, the setting `key` in `file`, with `depth`, and reports
@@ -1926,6 +1929,28 @@ mod tests {
         assert_eq!(home.written(&home.environment()), ["~/.configured"]);
     }
 
+    /// Puts a `program` on the `PATH` that answers only after a tool's CLI time.
+    fn slower_than_a_cli(home: &Home, program: &str) {
+        let wait = CLI_TIME.as_secs() + 1;
+        home.stub(
+            program,
+            &format!("sleep {wait}\nexec /usr/bin/{program} \"$@\""),
+        );
+    }
+
+    #[test]
+    fn a_git_config_read_slower_than_a_tool_cli_still_gives_ghqs_roots() {
+        let home = Home::new();
+        home.repo(".a/github.com/acme/app");
+        home.file(".gitconfig", "[ghq]\n\troot = ~/.a\n");
+        slower_than_a_cli(&home, "git");
+
+        let (suggested, failed) = home.read(&home.environment());
+
+        assert_eq!(written(&suggested), ["~/.a"]);
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
     #[test]
     fn ghq_roots_in_git_config_that_are_all_relative_give_the_default_and_a_failed_read() {
         let home = Home::new();
@@ -2207,6 +2232,22 @@ mod tests {
             );
             assert!(failed.is_empty(), "{failed:?}");
         }
+    }
+
+    #[test]
+    fn a_profile_state_read_slower_than_a_tool_cli_still_gives_orcas_worktrees_folder() {
+        let home = Home::new();
+        home.repo(".chosen/app");
+        orca(
+            &home,
+            Some(&format!("{{\"workspaceDir\": {:?}}}", home.path(".chosen"))),
+        );
+        slower_than_a_cli(&home, "sqlite3");
+
+        let (suggested, failed) = home.read(&home.environment());
+
+        assert_eq!(written(&suggested), ["~/.chosen"]);
+        assert!(failed.is_empty(), "{failed:?}");
     }
 
     #[test]
