@@ -41,7 +41,7 @@ fn removes_the_merged_worktrees_and_keeps_every_review_without_a_terminal() {
     );
     assert!(!merged.exists(), "{stdout}");
     assert!(review.exists(), "{stdout}");
-    assert!(stdout.contains("Kept 1 undecided worktree"), "{stdout}");
+    assert!(stdout.contains("\n  - Kept 1 undecided\n"), "{stdout}");
 }
 
 #[test]
@@ -530,13 +530,9 @@ fn a_dry_run_prints_the_unattended_plan_and_removes_nothing() {
         "{stdout}"
     );
     assert!(!stdout.contains("old.log"), "{stdout}");
+    assert!(stdout.contains("\n  + Would remove 1 merged  "), "{stdout}");
     let stderr = text(&output.stderr);
-    assert!(
-        stderr.starts_with(
-            "\nDry run complete, nothing removed. Run balai clean --unattended to remove 1\nworktree.\n"
-        ),
-        "{stderr}"
-    );
+    assert!(!stderr.contains("Dry run complete"), "{stderr}");
 }
 
 fn run_log(fixture: &Fixture) -> PathBuf {
@@ -799,7 +795,7 @@ fn keeps_a_merged_worktree_outside_every_scan_folder() {
     );
     assert!(!code.join("under").exists(), "{stdout}");
     assert!(outside.exists(), "{stdout}");
-    assert!(stdout.contains("Kept 1 undecided worktree"), "{stdout}");
+    assert!(stdout.contains("\n  - Kept 1 undecided\n"), "{stdout}");
 }
 
 #[test]
@@ -817,10 +813,10 @@ fn lists_every_worktree_path_and_deleted_branch_for_the_log() {
 
     let stdout = text(&output.stdout);
     for item in [
-        "\n  app  merged  ",
+        "\n    app  merged  ",
         "not merged  app  work  ",
-        "\n  ~/swept/old.log  ",
-        "\nDeleted 1 branch: app merged\n",
+        "\n    ~/swept/old.log  ",
+        "\n  + Deleted 1 branch\n    app merged\n",
     ] {
         assert!(stdout.contains(item), "{item:?} not in:\n{stdout}");
     }

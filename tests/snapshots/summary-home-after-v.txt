@@ -2,17 +2,20 @@
 
 Cleanup complete
 
-Removed 1 merged worktree. Freed <size>.
-Deleted 1 branch.
+Worktrees  1 in 1 repository
+  ✓ Removed 1 merged  <size>
+  ✓ Deleted 1 branch
 
-Freed <size> in total.
+Freed  <size>
 
 Cleanup complete
 
-Removed 1 merged worktree. Freed <size>.
-  ~/worktrees/merged
-Deleted 1 branch: app merged
+Worktrees  1 in 1 repository
+  ✓ Removed 1 merged  <size>
+    ~/worktrees/merged
+  ✓ Deleted 1 branch
+    app merged
 
-Freed <size> in total.
+Freed  <size>
 
 Enter Home  |  V Details  |  Q Quit

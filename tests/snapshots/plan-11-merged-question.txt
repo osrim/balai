@@ -1,18 +1,16 @@
-Clean
 
-+ Remove 4 merged worktrees  44.9 MB · and their 4 branches
-  balai   feat/deliver-mvp-milestone-issues    2.2 MB
-  infra   feat/alerts-v2                     401.4 kB
-  infra   chore/bump-terraform-1.9           319.5 kB
-  webapp  fix/login-redirect                  42.0 MB
-
-? Decide on 5 worktrees  83.8 MB
-  * uncommitted  balai   feat/start-balai-cli    1.9 MB  merged
-  * uncommitted  webapp  oscar/checkout-v2      39.4 MB  PR #64 open
-  o not merged   webapp  (detached HEAD)        40.0 MB
-  > PR open      balai   fix/size-lower-bound    2.0 MB  #67
-  x PR closed    infra   spike/eks-karpenter   475.1 kB  #74
-
-Not shown: 1 left alone
+Worktrees
+  + Remove 4 merged  44.9 MB · and their 4 branches
+    balai   feat/deliver-mvp-milestone-issues    2.2 MB
+    infra   feat/alerts-v2                     401.4 kB
+    infra   chore/bump-terraform-1.9           319.5 kB
+    webapp  fix/login-redirect                  42.0 MB
+  ? Decide on 5  83.8 MB
+    * uncommitted  balai   feat/start-balai-cli    1.9 MB  merged
+    * uncommitted  webapp  oscar/checkout-v2      39.4 MB  PR #64 open
+    o not merged   webapp  (detached HEAD)        40.0 MB
+    > PR open      balai   fix/size-lower-bound    2.0 MB  #67
+    x PR closed    infra   spike/eks-karpenter   475.1 kB  #74
+  - Leave 1 alone
 
 ? Remove 4 merged worktrees (44.9 MB) and delete their branches? (y/N) 

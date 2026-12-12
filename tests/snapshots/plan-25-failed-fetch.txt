@@ -1,17 +1,10 @@
-Clean  dry run, nothing will be removed
 
-✓ Would remove 1 merged worktree  42.0 MB · and its branch
-
-? 2 worktrees need your decision  876.5 kB
-
-Failed
+Worktrees
+  ✓ Would remove 1 merged  42.0 MB · and its branch
+  ? 2 need your decision  876.5 kB
   ✗ infra: can't fetch main from origin
     fatal: '/Users/dev/remotes/infra.git' does not appear to be a git repository
     fatal: Could not read from remote repository.
     Please make sure you have the correct access rights
     and the repository exists.
     hint: check the URL of origin and your network, then run balai again
-
-Dry run complete, nothing removed. Run balai clean to remove 1 worktree and
-decide on 2.
-Add --verbose to see every item.

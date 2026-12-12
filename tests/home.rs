@@ -285,7 +285,7 @@ fn summary_on_screen(screen: &str) -> String {
         .collect();
     let size = lines
         .iter()
-        .find_map(|line| line.strip_prefix("Freed ")?.strip_suffix(" in total."))
+        .find_map(|line| line.strip_prefix("Freed  "))
         .unwrap_or_else(|| panic!("{screen}"));
     (lines.join("\n") + "\n").replace(size, "<size>")
 }

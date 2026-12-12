@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -126,13 +125,13 @@ impl fmt::Display for Unanswered {
         match self.call {
             Call::Fetch => writeln!(
                 f,
-                "{}: git fetch got no answer within {deadline}\n    {repositories} not fetched: {}",
+                "{}: git fetch got no answer within {deadline}\n  {repositories} not fetched: {}",
                 self.host,
                 self.names()
             ),
             Call::PullRequestLookup => writeln!(
                 f,
-                "pull request lookup: gh got no answer from {} within {deadline}\n    \
+                "pull request lookup: gh got no answer from {} within {deadline}\n  \
 {repositories} not looked up: {}",
                 self.host,
                 self.names()
@@ -529,7 +528,7 @@ impl Plan {
         }
         Some(Action {
             verb: Verb::Remove,
-            object: count(self.to_remove.len(), "merged worktree"),
+            object: format!("{} merged", self.to_remove.len()),
             size: Some(total.to_string()),
             more,
         })
@@ -564,28 +563,6 @@ impl Plan {
             )),
         }
     }
-
-    /// What `balai clean` would do with this plan, as clauses; empty when it would do nothing.
-    /// Without `asks_reviews`, as for an unattended run, the reviews add no clause.
-    pub fn dry_run_work(&self, asks_reviews: bool) -> Vec<String> {
-        let mut parts = Vec::new();
-        if !self.to_remove.is_empty() {
-            parts.push(format!(
-                "remove {}",
-                count(self.to_remove.len(), "worktree")
-            ));
-        }
-        parts.extend(self.prune_clause());
-        match self.reviews.len() {
-            0 => {}
-            _ if !asks_reviews => {}
-            n if self.to_remove.is_empty() => {
-                parts.push(format!("decide on {}", count(n, "worktree")))
-            }
-            n => parts.push(format!("decide on {n}")),
-        }
-        parts
-    }
 }
 
 /// Test messages show the plan's data; balai prints it as a `Listing`.
@@ -608,20 +585,6 @@ pub struct Listing<'a> {
     pub width: usize,
     pub dry_run: bool,
     pub detail: Detail,
-    /// The plan view's body: no title, as its header has one.
-    pub plan_view: bool,
-}
-
-/// The note after a dry run's plan, for stderr; empty when `balai clean` would do nothing.
-pub struct DryRunFooter<'a> {
-    /// What each target would do, as clauses.
-    pub work: &'a [String],
-    /// The `--repo` values, which the command it suggests repeats.
-    pub repos: &'a [OsString],
-    /// Suggests `--unattended` too.
-    pub unattended: bool,
-    pub verbose: bool,
-    pub width: usize,
 }
 
 const BRANCH_WIDTH_LIMIT: usize = 40;
@@ -647,20 +610,12 @@ struct Tag {
 }
 
 impl<'a> Listing<'a> {
-    /// The plan in sections: its title, the merged worktrees, the reviews, the worktrees it
-    /// leaves alone or doesn't show, and the checks and steps that failed.
+    /// The plan in sections: the merged worktrees, the reviews, the worktrees it keeps or leaves
+    /// alone, and the checks and steps that failed.
     pub fn sections(self) -> Vec<Section<'a>> {
         let plan = self.plan;
-        let removal = plan.removal();
-        let has_rows = removal.is_some() || !plan.reviews.is_empty() || !plan.skipped.is_empty();
-        let scope = plan.scope.as_ref().filter(|_| has_rows);
         let mut sections = Vec::new();
-        if !self.plan_view || scope.is_some() {
-            sections.push(Section::new(Heading::Title, move |f, decision| {
-                self.write_title(f, decision, scope)
-            }));
-        }
-        if let Some(removal) = removal {
+        if let Some(removal) = plan.removal() {
             sections.push(Section::new(
                 Heading::Action(removal),
                 move |f, decision| self.write_removals(f, decision),
@@ -675,22 +630,45 @@ impl<'a> Listing<'a> {
                 self.write_reviews(f, decision)
             }));
         }
-        if self.detail == Detail::Verbose && !plan.skipped.is_empty() {
+        if plan.seen.active > 0 {
+            sections.push(Section::new(Heading::Plain, move |f, decision| {
+                let recent = format!(
+                    "{} {} used in the last {}",
+                    self.verb("keep"),
+                    plan.seen.active,
+                    idle_period(self.idle_days)
+                );
+                write_row(
+                    f,
+                    decision,
+                    self.width,
+                    (style::KEPT_MARK, style::MUTED),
+                    &recent,
+                    "",
+                )
+            }));
+        }
+        if !plan.skipped.is_empty() {
             sections.push(Section::new(Heading::Plain, move |f, decision| {
                 self.write_left_alone(f, decision)
             }));
         }
-        if !has_rows {
-            sections.push(Section::new(Heading::Plain, move |f, _| {
-                self.write_nothing_to_clean(f)
-            }));
-        } else if let Some(not_listed) = self.not_listed() {
+        let empty = if self.found_no_repository() {
+            "No repositories found: run balai setup to choose where to look"
+        } else {
+            "No worktrees to clean"
+        };
+        let says_why = !plan.skipped_checks.is_empty() || plan.has_failed_steps();
+        if sections.is_empty() && (self.found_no_repository() || !says_why) {
             sections.push(Section::new(Heading::Plain, move |f, decision| {
-                let muted = decision.style(style::MUTED);
-                for line in display::wrap(&not_listed, self.width) {
-                    writeln!(f, "{muted}{line}{muted:#}")?;
-                }
-                Ok(())
+                write_row(
+                    f,
+                    decision,
+                    self.width,
+                    (style::EMPTY_MARK, style::MUTED),
+                    empty,
+                    "",
+                )
             }));
         }
         if !plan.skipped_checks.is_empty() {
@@ -723,24 +701,23 @@ pub fn write_skipped_checks(
     home: &Path,
     config: &Path,
 ) -> fmt::Result {
-    write_couldnt_check(f, decision)?;
     let (pull_requests, others): (Vec<_>, Vec<_>) = checks
         .iter()
         .partition(|check| matches!(check, SkippedCheck::PullRequests { .. }));
     for check in pull_requests.into_iter().chain(others) {
-        writeln!(f, "  {}", check.cause(home))?;
+        write_skipped_check(f, decision, &check.cause(home))?;
         match check {
             SkippedCheck::PullRequests { worktrees, .. } => {
                 let wait = if *worktrees == 1 { "waits" } else { "wait" };
                 writeln!(
                     f,
-                    "    {} {wait} for your decision",
+                    "  {} {wait} for your decision",
                     count(*worktrees, "worktree")
                 )?;
             }
             SkippedCheck::ToolConfigUnreadable(failed_read) => {
                 for line in failed_read.lines().iter().skip(1) {
-                    writeln!(f, "  {line}")?;
+                    writeln!(f, "{line}")?;
                 }
             }
             _ => {}
@@ -752,34 +729,41 @@ pub fn write_skipped_checks(
     Ok(())
 }
 
-/// The heading of a section that lists what a target couldn't check.
-pub fn write_couldnt_check(f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-    let heading = decision.style(style::HEADING);
-    writeln!(f, "{heading}Couldn't check{heading:#}")
+/// The row of a check balai couldn't run: its mark, then what it couldn't check and why.
+pub fn write_skipped_check(
+    f: &mut fmt::Formatter<'_>,
+    decision: Decision,
+    cause: &str,
+) -> fmt::Result {
+    writeln!(f, "{} {cause}", decision.glyph(style::SKIPPED_CHECK_MARK))
 }
 
-/// A section's first line: its mark, its bold heading, and faint details after it.
-/// Details that don't fit after the heading go on the lines under it.
-pub fn write_heading(
+/// A row: its mark, its text, and faint details after it. Details that don't fit after the
+/// text go on the lines under it. A faint mark makes the whole row faint.
+pub fn write_row(
     f: &mut fmt::Formatter<'_>,
     decision: Decision,
     width: usize,
     (mark, role): (Glyph, Style),
-    heading: &str,
+    text: &str,
     details: &str,
 ) -> fmt::Result {
+    let text_role = decision.style(if role == style::MUTED {
+        style::MUTED
+    } else {
+        Style::new()
+    });
     let role = decision.style(role);
-    let bold = decision.style(style::HEADING);
     let muted = decision.style(style::MUTED);
     write!(
         f,
-        "{role}{}{role:#} {bold}{heading}{bold:#}",
+        "{role}{}{role:#} {text_role}{text}{text_role:#}",
         decision.glyph(mark)
     )?;
     if details.is_empty() {
         return writeln!(f);
     }
-    let length = 2 + heading.chars().count() + GAP.len() + details.chars().count();
+    let length = 2 + text.chars().count() + GAP.len() + details.chars().count();
     if length <= width {
         return writeln!(f, "{GAP}{muted}{details}{muted:#}");
     }
@@ -790,7 +774,7 @@ pub fn write_heading(
     Ok(())
 }
 
-/// The Failed section of the plan and of the summary.
+/// The rows of the steps that failed, in the plan and in the summary.
 pub struct Failed<'a> {
     pub unanswered: &'a [Unanswered],
     /// The plan's default branches, which the hint of an unanswered fetch names.
@@ -805,13 +789,11 @@ pub struct Failed<'a> {
 
 impl Render for Failed<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let heading = decision.style(style::FAIL_HEADING);
         let fail = decision.style(style::FAIL);
         let mark = decision.glyph(style::FAIL_MARK);
-        writeln!(f, "{heading}Failed{heading:#}")?;
         for unanswered in self.unanswered {
             let shown = display::escaped_lines(&unanswered.to_string());
-            write!(f, "  {fail}{mark}{fail:#} {shown}")?;
+            write!(f, "{fail}{mark}{fail:#} {shown}")?;
             write_hint(
                 f,
                 decision,
@@ -824,7 +806,7 @@ impl Render for Failed<'_> {
             let first = message.next().unwrap_or_default();
             writeln!(
                 f,
-                "  {fail}{mark}{fail:#} {}: {first}",
+                "{fail}{mark}{fail:#} {}: {first}",
                 self.subject(&failure.step)
             )?;
             let folder = match &failure.step {
@@ -841,7 +823,7 @@ impl Render for Failed<'_> {
                     .flat_map(display::lines)
                     .map(display::escaped),
             ) {
-                writeln!(f, "    {line}")?;
+                writeln!(f, "  {line}")?;
             }
             if let Some(hint) = failure.hint() {
                 write_hint(f, decision, hint)?;
@@ -866,22 +848,18 @@ impl Failed<'_> {
     }
 }
 
-/// The Failed section after a blank line; nothing without a failed step.
-pub struct FailedSection<'a>(pub Failed<'a>);
-
-impl Render for FailedSection<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        if self.0.is_empty() {
-            return Ok(());
-        }
-        writeln!(f)?;
-        self.0.render(f, decision)
+/// An idle period as a row says it: `day`, or `3 days`.
+pub fn idle_period(days: u32) -> String {
+    match days {
+        1 => "day".to_owned(),
+        days => count(usize::try_from(days).unwrap_or(usize::MAX), "day"),
     }
 }
 
+/// The hint under a row, two columns in.
 pub fn write_hint(f: &mut fmt::Formatter<'_>, decision: Decision, hint: &str) -> fmt::Result {
     let muted = decision.style(style::MUTED);
-    writeln!(f, "    {muted}hint:{muted:#} {hint}")
+    writeln!(f, "  {muted}hint:{muted:#} {hint}")
 }
 
 // What skipped checks and failed steps say, in one place.
@@ -1034,53 +1012,47 @@ impl Failed<'_> {
     }
 }
 
-impl Listing<'_> {
+impl Plan {
+    /// The context after the Worktrees heading: the worktrees balai saw and where; `None` when
+    /// it found no repository.
+    pub fn detail(&self, home: &Path) -> Option<String> {
+        let seen = self.seen;
+        if let Some(scope) = &self.scope {
+            return Some(format!(
+                "{} in {} of {}: {}",
+                seen.worktrees,
+                scope.selected.len(),
+                plural(scope.found, "repository", "repositories"),
+                join_and(&self.scope_names(scope, home))
+            ));
+        }
+        (seen.repositories > 0).then(|| {
+            format!(
+                "{} in {}",
+                seen.worktrees,
+                plural(seen.repositories, "repository", "repositories")
+            )
+        })
+    }
+
     /// The selected repositories as their repository lines name them, told apart from each other too.
-    fn scope_names(&self, scope: &Scope) -> Vec<String> {
-        let mut shown = self.plan.repositories();
+    fn scope_names(&self, scope: &Scope, home: &Path) -> Vec<String> {
+        let mut shown = self.repositories();
         shown.extend(scope.selected.iter().map(PathBuf::as_path));
         scope
             .selected
             .iter()
-            .map(|repo| display::repository(repo, &shown, self.home))
+            .map(|repo| display::repository(repo, &shown, home))
             .collect()
     }
+}
 
+impl Listing<'_> {
     fn repository(&self, repo: &Path) -> String {
         display::repository(repo, &self.plan.repositories(), self.home)
     }
 
     /// The plan's title outside the plan view, then the repositories `scope` limits it to.
-    fn write_title(
-        &self,
-        f: &mut fmt::Formatter<'_>,
-        decision: Decision,
-        scope: Option<&Scope>,
-    ) -> fmt::Result {
-        let title = decision.style(style::TITLE);
-        let muted = decision.style(style::MUTED);
-        if !self.plan_view {
-            write!(f, "{title}Clean{title:#}")?;
-            if self.dry_run {
-                write!(f, "{GAP}{muted}dry run, nothing will be removed{muted:#}")?;
-            }
-            writeln!(f)?;
-        }
-        if let Some(scope) = scope {
-            let lead = format!(
-                "Only {} of {}:",
-                scope.selected.len(),
-                plural(scope.found, "repository", "repositories")
-            );
-            let names = display::comma_separated(&self.scope_names(scope));
-            let units = lead.split(' ').chain(names.iter().map(String::as_str));
-            for line in display::wrap_units(units, self.width, 0) {
-                writeln!(f, "{muted}{line}{muted:#}")?;
-            }
-        }
-        Ok(())
-    }
-
     /// The merged worktrees and stale records under their heading, which is all the short plan
     /// shows of them.
     fn write_removals(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
@@ -1142,14 +1114,18 @@ impl Listing<'_> {
 
     fn write_left_alone(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let skipped = &self.plan.skipped;
-        write_heading(
+        let left_alone = format!("{} {} alone", self.verb("leave"), skipped.len());
+        write_row(
             f,
             decision,
             self.width,
             (style::SKIP_MARK, style::MUTED),
-            &format!("Leave {} alone", count(skipped.len(), "worktree")),
+            &left_alone,
             "",
         )?;
+        if self.detail != Detail::Verbose {
+            return Ok(());
+        }
         let rows: Vec<Row> = skipped
             .iter()
             .map(|skipped| self.row(&skipped.identity, None, None, skipped.reason.clone()))
@@ -1261,61 +1237,8 @@ impl Listing<'_> {
         Ok(())
     }
 
-    fn idle_period(&self) -> String {
-        count(usize::try_from(self.idle_days).unwrap_or(usize::MAX), "day")
-    }
-
-    /// What the listing leaves out: skipped worktrees unless `--verbose`, and recent ones.
-    fn not_listed(&self) -> Option<String> {
-        let mut parts = Vec::new();
-        let skipped = self.plan.skipped.len();
-        if self.detail != Detail::Verbose && skipped > 0 {
-            parts.push(format!("{skipped} left alone"));
-        }
-        let active = self.plan.seen.active;
-        if active > 0 {
-            let period = match self.idle_days {
-                1 => "day".to_owned(),
-                _ => self.idle_period(),
-            };
-            parts.push(format!("{active} used in the last {period}"));
-        }
-        (!parts.is_empty()).then(|| format!("Not shown: {}", parts.join(", ")))
-    }
-
-    fn write_nothing_to_clean(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let seen = self.plan.seen;
-        if self.found_no_repository() {
-            return writeln!(
-                f,
-                "No repositories found. Run balai setup to choose where to look."
-            );
-        }
-        let idle = self.idle_period();
-        let scan_folders: Vec<String> = self
-            .scan_folders
-            .iter()
-            .map(|scan_folder| display::folder(&scan_folder.path, self.home))
-            .collect();
-        if let Some(scope) = &self.plan.scope {
-            let headline = format!(
-                "Nothing to clean in {}. {}, all used in the last {idle}.",
-                join_and(&self.scope_names(scope)),
-                count(seen.worktrees, "worktree")
-            );
-            for line in display::wrap(&headline, self.width) {
-                writeln!(f, "{line}")?;
-            }
-            return Ok(());
-        }
-        writeln!(
-            f,
-            "Nothing to clean. {} in {} under {},",
-            count(seen.worktrees, "worktree"),
-            plural(seen.repositories, "repository", "repositories"),
-            join_and(&scan_folders)
-        )?;
-        writeln!(f, "all used in the last {idle}.")
+    fn verb(&self, word: &str) -> String {
+        crate::target::planned(self.dry_run, word)
     }
 
     /// Unlike a zero repository count, false when a broken checkout or a missing git hid one.
@@ -1327,38 +1250,6 @@ impl Listing<'_> {
                 _ => false,
             })
         })
-    }
-}
-
-impl Render for DryRunFooter<'_> {
-    fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        if self.work.is_empty() {
-            return Ok(());
-        }
-        let command_style = decision.style(style::COMMAND);
-        let muted = decision.style(style::MUTED);
-        let mut command = String::from("balai clean");
-        if self.unattended {
-            command.push_str(" --unattended");
-        }
-        for repo in self.repos {
-            let value = display::shell_word(&repo.to_string_lossy());
-            command.push_str(&format!(" --repo {}", display::escaped(&value)));
-        }
-        let command = format!("{command_style}{command}{command_style:#}");
-        let work = format!("to {}.", join_and(self.work));
-        let units = "Dry run complete, nothing removed. Run"
-            .split(' ')
-            .chain([command.as_str()])
-            .chain(work.split(' '));
-        writeln!(f)?;
-        for line in display::wrap_units(units, self.width, 0) {
-            writeln!(f, "{line}")?;
-        }
-        if !self.verbose {
-            writeln!(f, "{muted}Add --verbose to see every item.{muted:#}")?;
-        }
-        Ok(())
     }
 }
 
@@ -1390,7 +1281,7 @@ mod tests {
     use super::*;
     use crate::gh::State;
     use crate::screen::Styled;
-    use crate::target::{Printed, View};
+    use crate::target::{Group, INDENT, Printed, Title, View};
     use crate::test_support::{
         Fixture, STYLED, UNICODE_PLAIN, assert_snapshot, scan_folder, sgr_codes, strip,
     };
@@ -1399,15 +1290,24 @@ mod tests {
     const HOME: &str = "/Users/dev";
     const CONFIG: &str = "/Users/dev/.config/balai/config.toml";
 
+    /// The listing as the worktrees target prints it: its heading over its rows.
     impl Render for Listing<'_> {
         fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+            let inner = Listing {
+                width: self.width - INDENT.len(),
+                ..*self
+            };
             let view = View {
-                width: self.width,
+                width: inner.width,
                 dry_run: self.dry_run,
                 detail: self.detail,
-                plan_view: self.plan_view,
+                plan_view: false,
             };
-            Printed(self.sections(), view).render(f, decision)
+            let title = Title {
+                name: "Worktrees".to_owned(),
+                detail: self.plan.detail(self.home),
+            };
+            Group::new(title, self.width, Printed(inner.sections(), view)).render(f, decision)
         }
     }
 
@@ -1600,7 +1500,6 @@ correct access rights\nand the repository exists."
             width: 80,
             dry_run,
             detail,
-            plan_view: false,
         };
         Styled::new(&listing, decision).to_string()
     }
@@ -1635,19 +1534,6 @@ correct access rights\nand the repository exists."
         Styled::new(&failed, decision).to_string()
     }
 
-    const VERBOSE_HINT: &str = "Add --verbose to see every item.\n";
-
-    fn footer(plan: &Plan) -> String {
-        let footer = DryRunFooter {
-            work: &plan.dry_run_work(true),
-            repos: &[],
-            unattended: false,
-            verbose: false,
-            width: 80,
-        };
-        Styled::new(&footer, Decision::PLAIN).to_string()
-    }
-
     /// Asserts the ASCII rendering matches its snapshot, keeps every word when styled, and fits
     /// 80 columns except for folder lines and the Failed section, where tool output keeps its
     /// own lines.
@@ -1679,20 +1565,16 @@ correct access rights\nand the repository exists."
         let listing = verbose(&plan);
 
         assert!(
-            listing.contains("\n  ap\\np  fix\\tsize  1.0 kB\n  ~/worktrees/app/one\n"),
+            listing.contains("\n    ap\\np  fix\\tsize  1.0 kB\n    ~/worktrees/app/one\n"),
             "{listing}"
         );
     }
 
     #[test]
-    fn renders_screen_10_the_dry_run_with_its_footer() {
+    fn renders_screen_10_the_dry_run() {
         let plan = rich();
 
-        assert_screen(
-            "plan-10-dry-run.txt",
-            &plan,
-            &(plain(&plan) + &footer(&plan)),
-        );
+        assert_screen("plan-10-dry-run.txt", &plan, &plain(&plan));
     }
 
     #[test]
@@ -1730,65 +1612,65 @@ correct access rights\nand the repository exists."
         };
 
         assert_screen("plan-23-empty.txt", &plan, &plain(&plan));
-        assert_eq!(footer(&plan), "");
     }
 
     #[test]
-    fn counts_the_worktrees_not_idle_after_the_worktree_sections_and_before_the_checks() {
+    fn rows_the_worktrees_kept_and_left_alone_after_the_worktree_sections_and_before_the_checks() {
         let mut plan = failed_fetch();
         plan.skipped = rich().skipped;
         plan.skipped_checks = vec![SkippedCheck::ScanFolderNotFound(PathBuf::from(
             "/Users/dev/code",
         ))];
         plan.seen.active = 1;
-        let not_listed = "\n\nNot shown: 1 left alone, 1 used in the last 3 days\n\n";
+        let kept = "\n  - Would keep 1 used in the last 3 days\n  - Would leave 1 alone\n";
 
         let shown = plain(&plan);
         assert!(
-            shown.contains(&format!("{not_listed}Couldn't check\n")),
+            shown.contains(&format!("{kept}  - folder not found: ~/code\n")),
             "{shown}"
         );
 
         plan.skipped_checks.clear();
         let shown = plain(&plan);
-        assert!(shown.contains(&format!("{not_listed}Failed\n")), "{shown}");
+        assert!(
+            shown.contains(&format!("{kept}  x infra: can't fetch main")),
+            "{shown}"
+        );
         let shown = verbose(&plan);
         assert!(
-            shown.contains("\n\nNot shown: 1 used in the last 3 days\n\nFailed\n"),
+            shown.contains(&format!("{kept}    balai  chore/inquire-switch")),
             "{shown}"
         );
     }
 
     #[test]
-    fn the_not_listed_line_takes_the_plural_and_the_configured_days_and_wraps() {
+    fn the_kept_row_takes_the_configured_days() {
         let mut plan = rich();
         plan.seen.active = 83;
         let scan_folders = [scan_folder("/Users/dev/projects")];
-        let listing = |width| {
+        let listing = |idle_days| {
             let listing = Listing {
                 plan: &plan,
                 home: Path::new(HOME),
                 scan_folders: &scan_folders,
                 config: Path::new(CONFIG),
-                idle_days: 1,
-                width,
+                idle_days,
+                width: 80,
                 dry_run: true,
                 detail: Detail::Short,
-                plan_view: false,
             };
-            Styled::new(&listing, STYLED).to_string()
+            strip(&Styled::new(&listing, STYLED).to_string())
         };
 
         assert!(
-            strip(&listing(80)).ends_with("\n\nNot shown: 1 left alone, 83 used in the last day\n"),
+            listing(1).contains("\n  · Would keep 83 used in the last day\n"),
             "{}",
-            listing(80)
+            listing(1)
         );
         assert!(
-            strip(&listing(40))
-                .ends_with("\n\nNot shown: 1 left alone, 83 used in the\nlast day\n"),
+            listing(7).contains("\n  · Would keep 83 used in the last 7 days\n"),
             "{}",
-            listing(40)
+            listing(7)
         );
     }
 
@@ -1796,31 +1678,15 @@ correct access rights\nand the repository exists."
         SkippedCheck::PullRequests { cause, worktrees }
     }
 
-    /// The lines under the Couldn't check heading of a plan that holds only `checks`.
+    /// The rows of `checks`, as a group lists them.
     fn skipped_checks(checks: Vec<SkippedCheck>, config: &str, decision: Decision) -> String {
-        let plan = Plan {
-            skipped_checks: checks,
-            ..Plan::default()
-        };
-        let listing = Listing {
-            plan: &plan,
-            home: Path::new(HOME),
-            scan_folders: &[],
-            config: Path::new(config),
-            idle_days: 3,
-            width: 80,
-            dry_run: true,
-            detail: Detail::Short,
-            plan_view: false,
-        };
-        let shown = Styled::new(&listing, decision).to_string();
-        let (_, checks) = shown
-            .split_once("Couldn't check")
-            .unwrap_or_else(|| panic!("no Couldn't check in {shown:?}"));
-        checks
-            .split_once('\n')
-            .map_or("", |(_, lines)| lines)
-            .to_owned()
+        struct Rows<'a>(&'a [SkippedCheck], &'a Path);
+        impl Render for Rows<'_> {
+            fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
+                write_skipped_checks(f, decision, self.0, Path::new(HOME), self.1)
+            }
+        }
+        Styled::new(&Rows(&checks, Path::new(config)), decision).to_string()
     }
 
     #[test]
@@ -1871,14 +1737,12 @@ correct access rights\nand the repository exists."
         ];
         for (cause, worded, hint) in cases {
             let hint = hint
-                .map(|hint| format!("    hint: {hint}\n"))
+                .map(|hint| format!("  hint: {hint}\n"))
                 .unwrap_or_default();
 
             assert_eq!(
                 skipped_checks(vec![pull_requests(cause, 3)], CONFIG, Decision::PLAIN),
-                format!(
-                    "  pull requests: {worded}\n    3 worktrees wait for your decision\n{hint}"
-                ),
+                format!("- pull requests: {worded}\n  3 worktrees wait for your decision\n{hint}"),
                 "{cause:?}"
             );
         }
@@ -1894,7 +1758,7 @@ correct access rights\nand the repository exists."
 
         assert_eq!(
             shown,
-            "  pull requests: branch name isn't valid UTF-8\n    1 worktree waits for your decision\n    \
+            "- pull requests: branch name isn't valid UTF-8\n  1 worktree waits for your decision\n  \
 hint: rename the branch with git branch -m, then run balai again\n"
         );
     }
@@ -2055,12 +1919,12 @@ hint: rename the branch with git branch -m, then run balai again\n"
                 "/Volumes/dotfiles/balai/config.toml",
                 Decision::PLAIN
             ),
-            "  folder not found: /Volumes/code\n    \
+            "- folder not found: /Volumes/code\n  \
 hint: fix scan_folders in /Volumes/dotfiles/balai/config.toml\n"
         );
         assert!(
             skipped_checks(missing(), CONFIG, Decision::PLAIN)
-                .ends_with("    hint: fix scan_folders in ~/.config/balai/config.toml\n")
+                .ends_with("  hint: fix scan_folders in ~/.config/balai/config.toml\n")
         );
     }
 
@@ -2068,7 +1932,7 @@ hint: fix scan_folders in /Volumes/dotfiles/balai/config.toml\n"
     fn a_missing_git_has_a_hint() {
         assert_eq!(
             skipped_checks(vec![SkippedCheck::GitNotFound], CONFIG, Decision::PLAIN),
-            "  worktrees: can't find git\n    hint: add /usr/bin to PATH, then run balai again\n"
+            "- worktrees: can't find git\n  hint: add /usr/bin to PATH, then run balai again\n"
         );
     }
 
@@ -2084,7 +1948,7 @@ hint: fix scan_folders in /Volumes/dotfiles/balai/config.toml\n"
         );
 
         assert!(
-            shown.ends_with("    \x1b[2mhint:\x1b[0m run gh auth login, then run balai again\n"),
+            shown.ends_with("  \x1b[2mhint:\x1b[0m run gh auth login, then run balai again\n"),
             "{shown:?}"
         );
         assert_eq!(sgr_codes(&shown), ["2", "0"]);
@@ -2121,7 +1985,7 @@ hint: fix scan_folders in /Volumes/dotfiles/balai/config.toml\n"
 
         assert_eq!(
             listing(&plan, Decision::PLAIN)
-                .split_once("Failed\n")
+                .split_once("Worktrees\n")
                 .map(|(_, failed)| failed),
             Some(
                 "  x github.com: git fetch got no answer within 30 s\n    \
@@ -2153,7 +2017,7 @@ hint: run gh pr list in one of them, then run balai again\n"
 
         assert_eq!(
             shown,
-            "Failed\n  x app: broken\n  x app: broken\n    \
+            "x app: broken\nx app: broken\n  \
 hint: check the URL of origin and your network, then run balai again\n"
         );
     }
@@ -2162,15 +2026,8 @@ hint: check the URL of origin and your network, then run balai again\n"
     fn renders_screen_25_with_a_wrapped_reason_and_git_s_lines_under_the_failed_fetch() {
         let plan = failed_fetch();
 
-        assert_screen(
-            "plan-25-failed-fetch.ascii.txt",
-            &plan,
-            &(plain(&plan) + &footer(&plan)),
-        );
-        assert_snapshot(
-            "plan-25-failed-fetch.txt",
-            &(listing(&plan, UNICODE_PLAIN) + &footer(&plan)),
-        );
+        assert_screen("plan-25-failed-fetch.ascii.txt", &plan, &plain(&plan));
+        assert_snapshot("plan-25-failed-fetch.txt", &listing(&plan, UNICODE_PLAIN));
     }
 
     fn worktree_failure(error: anyhow::Error) -> Failure {
@@ -2196,9 +2053,9 @@ hint: check the URL of origin and your network, then run balai again\n"
 
         assert_eq!(
             shown,
-            "Failed\n  x infra chore/bump-terraform-1.9: can't remove /Users/dev/b\\u{1b}[2J\n    \
-~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n    \
-fatal: '/Users/dev/remotes/a\\u{1b}[2J.git' does not exist\n    \\u{1b}[2Jsecond\n"
+            "x infra chore/bump-terraform-1.9: can't remove /Users/dev/b\\u{1b}[2J\n  \
+~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n  \
+fatal: '/Users/dev/remotes/a\\u{1b}[2J.git' does not exist\n  \\u{1b}[2Jsecond\n"
         );
     }
 
@@ -2254,8 +2111,8 @@ fatal: '/Users/dev/remotes/a\\u{1b}[2J.git' does not exist\n    \\u{1b}[2Jsecond
 
         assert_eq!(
             shown,
-            "Failed\n  ✗ infra chore/bump-terraform-1.9: can't remove it\n    \
-~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n    fatal: first line\n    second line\n"
+            "✗ infra chore/bump-terraform-1.9: can't remove it\n  \
+~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n  fatal: first line\n  second line\n"
         );
     }
 
@@ -2275,8 +2132,8 @@ fatal: '/Users/dev/remotes/a\\u{1b}[2J.git' does not exist\n    \\u{1b}[2Jsecond
 
         assert_eq!(
             shown,
-            "Failed\n  x infra (detached HEAD): git failed\n    \
-~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n    fatal: refused\n"
+            "x infra (detached HEAD): git failed\n  \
+~/worktrees/infra/t3-77ab02c4-9e1d3f6a2b8c4e01\n  fatal: refused\n"
         );
     }
 
@@ -2291,7 +2148,7 @@ fatal: '/Users/dev/remotes/a\\u{1b}[2J.git' does not exist\n    \\u{1b}[2Jsecond
 
         assert_eq!(
             shown,
-            "Failed\n  x app: can't list worktrees: first\n    second\n    third\n"
+            "x app: can't list worktrees: first\n  second\n  third\n"
         );
     }
 
@@ -2310,7 +2167,7 @@ fatal: '/Users/dev/remotes/a\\u{1b}[2J.git' does not exist\n    \\u{1b}[2Jsecond
 
         assert_eq!(
             shown,
-            "Failed\n  x ~/projects: Permission denied (os error 13)\n  \
+            "x ~/projects: Permission denied (os error 13)\n\
 x /Volumes/work: Permission denied (os error 13)\n"
         );
     }
@@ -2330,15 +2187,12 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let shown = failed(&[failure], &[], Decision::PLAIN);
 
         let lines: Vec<&str> = shown.lines().collect();
-        assert_eq!(
-            lines[..2],
-            ["Failed", "  x app: can't fetch main from origin"]
-        );
-        assert!(lines.len() > 3, "{shown}");
-        assert!(lines[2].starts_with("    fatal: "), "{shown}");
-        for line in &lines[2..] {
+        assert_eq!(lines[..1], ["x app: can't fetch main from origin"]);
+        assert!(lines.len() > 2, "{shown}");
+        assert!(lines[1].starts_with("  fatal: "), "{shown}");
+        for line in &lines[1..] {
             assert!(
-                line.starts_with("    ") && line.trim() == line.trim_start(),
+                line.starts_with("  ") && line.trim() == line.trim_start(),
                 "{shown}"
             );
             assert!(!line.trim().is_empty(), "{shown}");
@@ -2358,7 +2212,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
 
         let shown = verbose(&plan);
 
-        assert!(shown.contains("\n  ~/projects/app  one"), "{shown}");
+        assert!(shown.contains("\n    ~/projects/app  one"), "{shown}");
         assert!(shown.contains("\n  x ~/work/app: broken\n"), "{shown}");
     }
 
@@ -2370,22 +2224,23 @@ x /Volumes/work: Permission denied (os error 13)\n"
     }
 
     #[test]
-    fn the_title_is_bold_magenta_headings_bold_and_the_failed_heading_bold_red() {
+    fn the_title_is_bold_and_each_row_mark_takes_its_colour() {
         let mut plan = rich();
         plan.failures = failed_fetch().failures;
         let styled = show(&plan, STYLED, true, Detail::Verbose);
 
         for span in [
-            "\x1b[1m\x1b[35mClean\x1b[0m  \x1b[2mdry run, nothing will be removed\x1b[0m\n",
-            "\x1b[32m✓\x1b[0m \x1b[1mWould remove 4 merged worktrees\x1b[0m",
-            "\x1b[33m?\x1b[0m \x1b[1mDecide on 5 worktrees\x1b[0m",
+            "\n\x1b[1mWorktrees\x1b[0m\n",
+            "  \x1b[32m✓\x1b[0m Would remove 4 merged  \x1b[2m44.9 MB",
+            "  \x1b[33m?\x1b[0m Decide on 5  \x1b[2m83.8 MB\x1b[0m",
+            "  \x1b[2m–\x1b[0m \x1b[2mWould leave 1 alone\x1b[0m",
             "\x1b[33m✎ uncommitted\x1b[0m  \x1b[36mbalai \x1b[0m",
             "\x1b[34m↗ PR open    \x1b[0m",
         ] {
             assert!(styled.contains(span), "{span:?} not in {styled:?}");
         }
         assert!(
-            styled.contains("\n\x1b[1m\x1b[31mFailed\x1b[0m\n  \x1b[31m✗\x1b[0m infra: "),
+            styled.contains("\n  \x1b[31m✗\x1b[0m infra: can't fetch main from origin\n"),
             "{styled:?}"
         );
     }
@@ -2426,11 +2281,11 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let shown = verbose(&plan);
 
         assert!(
-            shown.contains(&format!("\n  app  {long}    2.2 MB\n")),
+            shown.contains(&format!("\n    app  {long}    2.2 MB\n")),
             "{shown}"
         );
         assert!(
-            shown.contains(&format!("\n  app  {:<40}  401.4 kB\n", "short")),
+            shown.contains(&format!("\n    app  {:<40}  401.4 kB\n", "short")),
             "{shown}"
         );
     }
@@ -2476,16 +2331,15 @@ x /Volumes/work: Permission denied (os error 13)\n"
             width: 48,
             dry_run: true,
             detail: Detail::Items,
-            plan_view: false,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();
 
         assert!(
             shown.contains(
-                "\n  o not merged  payments  feat/refunds  1.0 kB\n\
-                 \x20               no PR check on\n\
-                 \x20               git.internal.example.com\n"
+                "\n    o not merged  payments  feat/refunds  1.0 kB\n\
+                 \x20                 no PR check on\n\
+                 \x20                 git.internal.example.com\n"
             ),
             "{shown}"
         );
@@ -2503,7 +2357,6 @@ x /Volumes/work: Permission denied (os error 13)\n"
             width: 48,
             dry_run: true,
             detail: Detail::Items,
-            plan_view: false,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();
@@ -2516,9 +2369,9 @@ x /Volumes/work: Permission denied (os error 13)\n"
         }
         assert!(
             shown.contains(
-                "\n  o not merged  alpha   feat/search\n\
-                 \x20               1.2 MB\n\
-                 \x20               no PR check on gitlab.com\n"
+                "\n    o not merged  alpha   feat/search\n\
+                 \x20                 1.2 MB\n\
+                 \x20                 no PR check on gitlab.com\n"
             ),
             "{shown}"
         );
@@ -2531,7 +2384,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let shown = items(&plan, Decision::PLAIN);
 
         let row = shown.lines().find(|line| line.contains("spike")).unwrap();
-        assert!(row.starts_with("  x fetch failed  infra"), "{shown}");
+        assert!(row.starts_with("    x fetch failed  infra"), "{shown}");
         assert!(row.ends_with("475.1 kB  PR #74 closed"), "{shown}");
     }
 
@@ -2557,16 +2410,14 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let shown = verbose(&plan);
 
         assert!(
-            shown.contains(
-                "\n+ Would remove 2 merged worktrees  2.6 MB · and 1 of their branches\n"
-            ),
+            shown.contains("\n  + Would remove 2 merged  2.6 MB · and 1 of their branches\n"),
             "{shown}"
         );
         assert!(
-            shown.contains("\n  app  trunk      2.2 MB  keeps the branch (default branch)\n"),
+            shown.contains("\n    app  trunk      2.2 MB  keeps the branch (default branch)\n"),
             "{shown}"
         );
-        assert!(shown.contains("\n  app  feature  401.4 kB\n"), "{shown}");
+        assert!(shown.contains("\n    app  feature  401.4 kB\n"), "{shown}");
     }
 
     #[test]
@@ -2587,11 +2438,11 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let shown = verbose(&plan);
 
         assert!(
-            shown.contains("\n+ Would remove 1 merged worktree  840 B\n"),
+            shown.contains("\n  + Would remove 1 merged  840 B\n"),
             "{shown}"
         );
         assert!(
-            shown.contains("\n  app  shared  840 B  keeps the branch (checked out elsewhere)\n"),
+            shown.contains("\n    app  shared  840 B  keeps the branch (checked out elsewhere)\n"),
             "{shown}"
         );
     }
@@ -2635,7 +2486,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
 
         assert!(
             shown.contains(
-                "\n+ Would remove 4 merged worktrees\n  \
+                "\n  + Would remove 4 merged\n    \
 44.9 MB · and their 4 branches · tidies git's records in 2 repositories\n"
             ),
             "{shown}"
@@ -2643,15 +2494,15 @@ x /Volumes/work: Permission denied (os error 13)\n"
         let compact = plain(&plan);
         assert!(
             compact.ends_with(
-                "\n+ Would remove 4 merged worktrees\n  \
+                "\n  + Would remove 4 merged\n    \
 44.9 MB · and their 4 branches · tidies git's records in 2 repositories\n"
             ),
             "{compact}"
         );
         assert!(
             shown.ends_with(
-                "  Records of deleted worktrees\n    balai\n      ~/worktrees/balai/t3-0a1b2c3d-gone\n      \
-~/worktrees/balai/t3-99999999-gone\n    infra\n      ~/worktrees/infra/t3-4d5e6f70-gone\n"
+                "    Records of deleted worktrees\n      balai\n        ~/worktrees/balai/t3-0a1b2c3d-gone\n        \
+~/worktrees/balai/t3-99999999-gone\n      infra\n        ~/worktrees/infra/t3-4d5e6f70-gone\n"
             ),
             "{shown}"
         );
@@ -2670,13 +2521,11 @@ x /Volumes/work: Permission denied (os error 13)\n"
             plan.remove_heading().unwrap(),
             "Clean up git's records of deleted worktrees in 1 repository"
         );
+        assert!(plain(&plan).ends_with(
+            "\n  + Would clean up git's records of deleted worktrees in 1 repository\n"
+        ));
         assert!(
-            plain(&plan).ends_with(
-                "\n+ Would clean up git's records of deleted worktrees in 1 repository\n"
-            )
-        );
-        assert!(
-            verbose(&plan).contains("\n+ Would clean up git's records of deleted worktrees in 1 repository\n  Records of deleted worktrees\n")
+            verbose(&plan).contains("\n  + Would clean up git's records of deleted worktrees in 1 repository\n    Records of deleted worktrees\n")
         );
     }
 
@@ -2768,43 +2617,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
     }
 
     #[test]
-    fn the_footer_names_each_part_that_applies() {
-        let mut plan = rich();
-        plan.records_to_prune = vec![stale("balai", "gone")];
-
-        assert_eq!(
-            footer(&plan),
-            format!(
-                "\nDry run complete, nothing removed. Run balai clean to remove 4 worktrees, clean\n\
-up git's records of deleted worktrees in 1 repository and decide on 5.\n{VERBOSE_HINT}"
-            )
-        );
-
-        plan.records_to_prune.clear();
-        plan.reviews.truncate(1);
-        assert_eq!(
-            footer(&plan),
-            format!(
-                "\nDry run complete, nothing removed. Run balai clean to remove 4 worktrees and\n\
-decide on 1.\n{VERBOSE_HINT}"
-            )
-        );
-
-        plan.to_remove.truncate(1);
-        plan.reviews.clear();
-        assert_eq!(
-            footer(&plan),
-            format!(
-                "\nDry run complete, nothing removed. Run balai clean to remove 1 worktree.\n{VERBOSE_HINT}"
-            )
-        );
-
-        plan.to_remove.clear();
-        assert_eq!(footer(&plan), "");
-    }
-
-    #[test]
-    fn the_empty_state_names_each_scan_folder_and_singular_counts() {
+    fn worktrees_all_in_use_show_one_kept_row_with_singular_counts() {
         let plan = Plan {
             seen: Seen {
                 repositories: 1,
@@ -2813,10 +2626,7 @@ decide on 1.\n{VERBOSE_HINT}"
             },
             ..Plan::default()
         };
-        let scan_folders = [
-            scan_folder("/Users/dev/projects"),
-            scan_folder("/Volumes/work"),
-        ];
+        let scan_folders = [scan_folder("/Users/dev/projects")];
         let listing = Listing {
             plan: &plan,
             home: Path::new(HOME),
@@ -2826,15 +2636,11 @@ decide on 1.\n{VERBOSE_HINT}"
             width: 80,
             dry_run: true,
             detail: Detail::Short,
-            plan_view: false,
         };
 
         assert_eq!(
             Styled::new(&listing, Decision::PLAIN).to_string(),
-            "Clean  dry run, nothing will be removed\n\
-\n\
-Nothing to clean. 1 worktree in 1 repository under ~/projects and /Volumes/work,\n\
-all used in the last 1 day.\n"
+            "\nWorktrees  1 in 1 repository\n  - Would keep 1 used in the last day\n"
         );
     }
 
@@ -2848,7 +2654,6 @@ all used in the last 1 day.\n"
             width: 80,
             dry_run: true,
             detail: Detail::Short,
-            plan_view: false,
         };
         Styled::new(&listing, Decision::PLAIN).to_string()
     }
@@ -2870,15 +2675,41 @@ all used in the last 1 day.\n"
         let shown = empty_state(&plan, &scan_folders);
 
         assert_eq!(
-            shown.lines().nth(2),
-            Some("No repositories found. Run balai setup to choose where to look."),
-            "{shown}"
+            shown,
+            "\nWorktrees\n\
+             \x20 o No repositories found: run balai setup to choose where to look\n\
+             \x20 - folder not found: ~/code\n\
+             \x20   hint: fix scan_folders in ~/.config/balai/config.toml\n\
+             \x20 - no repositories 1 level down: ~/empty\n\
+             \x20   hint: if repositories sit deeper, set a depth for it in the config\n"
         );
-        assert!(shown.contains("\n\nCouldn't check\n"), "{shown}");
     }
 
     #[test]
-    fn zero_repositories_after_a_failure_keep_nothing_to_clean() {
+    fn repositories_without_worktrees_say_so_under_the_heading_with_the_scope() {
+        let plan = Plan {
+            seen: Seen {
+                repositories: 1,
+                worktrees: 0,
+                active: 0,
+            },
+            scope: Some(Scope {
+                selected: vec![PathBuf::from("/Users/dev/projects/app")],
+                found: 2,
+            }),
+            ..Plan::default()
+        };
+
+        let shown = empty_state(&plan, &[scan_folder("/Users/dev/projects")]);
+
+        assert_eq!(
+            shown,
+            "\nWorktrees  0 in 1 of 2 repositories: app\n  o No worktrees to clean\n"
+        );
+    }
+
+    #[test]
+    fn zero_repositories_after_a_failure_show_only_the_failure() {
         let scan_folders = [scan_folder("/Users/dev/projects")];
         let broken = Plan {
             failures: vec![Failure {
@@ -2895,12 +2726,7 @@ all used in the last 1 day.\n"
         for plan in [broken, without_git] {
             let shown = empty_state(&plan, &scan_folders);
 
-            assert!(
-                shown.contains(
-                    "\n\nNothing to clean. 0 worktrees in 0 repositories under ~/projects,\n"
-                ),
-                "{shown}"
-            );
+            assert!(!shown.contains("No repositories found"), "{shown}");
         }
     }
 
@@ -2915,8 +2741,8 @@ all used in the last 1 day.\n"
 
         let shown = verbose(&plan);
 
-        assert!(shown.contains("\n  ~/projects/app  one"), "{shown}");
-        assert!(shown.contains("\n  ~/work/app      two"), "{shown}");
+        assert!(shown.contains("\n    ~/projects/app  one"), "{shown}");
+        assert!(shown.contains("\n    ~/work/app      two"), "{shown}");
     }
 
     #[test]
@@ -2944,65 +2770,19 @@ all used in the last 1 day.\n"
             width: 48,
             dry_run: true,
             detail: Detail::Short,
-            plan_view: false,
         };
 
         let shown = Styled::new(&listing, Decision::PLAIN).to_string();
 
         assert!(
             shown.starts_with(
-                "Clean  dry run, nothing will be removed\n\
-                 Only 3 of 38 repositories: ~/projects/app,\n\
-                 ~/work/app, infrastructure\n\
-                 \n\
-                 + Would remove 1 merged worktree\n  \
-                 1.0 kB · and its branch\n"
+                "\nWorktrees\n\
+                 \x20 0 in 3 of 38 repositories: ~/projects/app,\n\
+                 \x20 ~/work/app and infrastructure\n\
+                 \x20 + Would remove 1 merged\n\
+                 \x20   1.0 kB · and its branch\n"
             ),
             "{shown}"
-        );
-    }
-
-    #[test]
-    fn the_dry_run_footer_keeps_the_command_and_its_repo_flags_on_one_line() {
-        let plan = Plan {
-            reviews: vec![review(
-                "app",
-                Some("work"),
-                "/Users/dev/worktrees/app/one",
-                1,
-                &[],
-                None,
-            )],
-            ..Plan::default()
-        };
-        let repos = [OsString::from("my app"), OsString::from("infra")];
-        let footer = |width| {
-            let footer = DryRunFooter {
-                work: &plan.dry_run_work(true),
-                repos: &repos,
-                unattended: false,
-                verbose: false,
-                width,
-            };
-            Styled::new(&footer, Decision::PLAIN).to_string()
-        };
-
-        assert_eq!(
-            footer(48),
-            format!(
-                "\nDry run complete, nothing removed. Run\n\
-                 balai clean --repo 'my app' --repo infra to\n\
-                 decide on 1 worktree.\n{VERBOSE_HINT}"
-            )
-        );
-        assert_eq!(
-            footer(30),
-            format!(
-                "\nDry run complete, nothing\n\
-                 removed. Run\n\
-                 balai clean --repo 'my app' --repo infra\n\
-                 to decide on 1 worktree.\n{VERBOSE_HINT}"
-            )
         );
     }
 }

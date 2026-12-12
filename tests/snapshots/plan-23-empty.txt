@@ -1,4 +1,3 @@
-Clean  dry run, nothing will be removed
 
-Nothing to clean. 14 worktrees in 3 repositories under ~/projects,
-all used in the last 3 days.
+Worktrees  14 in 3 repositories
+  - Would keep 14 used in the last 3 days

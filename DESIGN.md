@@ -62,7 +62,7 @@ not by how it looks.
 | `done` | green | It worked, or it will happen | `✓` rows, answered plan sections, `[x]`, `Saved to` |
 | `warning` | yellow | Look before going on | Worktrees that need a decision, uncommitted changes, `[~]`, warnings, input balai refused |
 | `failure` | red | It went wrong | `✗` rows, failed fetches, error messages |
-| `failure-heading` | red, bold | A run ended badly | `Cleanup incomplete`, the heading over failures |
+| `failure-heading` | red, bold | A run ended badly | `Cleanup incomplete` |
 | `open` | blue | Still open elsewhere | An open pull request (`↗`) |
 | `closed` | magenta | Closed without merging | A closed pull request (`✕`) |
 | `title` | magenta, bold | The run's name | `Clean` at the top of the plan |
@@ -75,8 +75,8 @@ green, as a mark of the product rather than a status.
 
 A terminal has one typeface, so emphasis comes from weight and brightness.
 
-- **Bold (`strong`):** the words of a question, a section or summary heading,
-  and the name in a header such as `Clean`. Bold marks what to read first, so
+- **Bold (`strong`):** the words of a question, a target's heading, a
+  summary heading, and the name in a header such as `Clean`. Bold marks what to read first, so
   keep it to one phrase per line.
 - **Dim (`muted`):** anything the reader may skip: explanations, context under
   a question, counts beside a name, sections that won't run, notes, `[ ]`, and
@@ -91,6 +91,11 @@ colours: many terminals draw them badly or not at all.
 - **Width:** screens lay out between 40 and 80 columns. A wider terminal gets
   the 80-column layout. Below 80, text wraps, and below 40 or the rows a
   screen needs, the screen shows one line asking for a bigger window.
+- **Hierarchy:** every screen that reports work has the same three levels: the
+  screen's heading, one bold heading per target, and the target's rows two
+  columns in, each with its glyph. Items sit two columns under their row.
+  Skipped checks and failures are rows of their target, not sections of their
+  own.
 - **Indent:** two spaces. Rows under a heading, choices that aren't in focus,
   and the second line of a wrapped question all start two columns in, so the
   `➤` or a sigil can take the first two.
@@ -119,14 +124,14 @@ colour.
 | `➤` | `>` | `selected` | In focus, or the section being asked about |
 | `?` | `?` | `question` or `warning` | A question; in the plan, a worktree that needs a decision |
 | `✓` | `+` | `done` | Finished, or will happen |
-| `·` | `-` | `muted` | Will be kept, or won't run |
+| `·` | `-` | `muted` | Kept, or won't run |
 | `◎` | `-` | none | A check that was skipped |
 | `✗` | `x` | `failure`, or `warning` in a progress row | Failed |
 | `–` | `-` | `muted` | Left alone |
 | `✎` | `*` | `warning` | Has uncommitted changes |
 | `↗` | `>` | `open` | Pull request still open |
 | `✕` | `x` | `closed` | Pull request closed |
-| `○` | `o` | `muted` | Empty: no commits, or outside the scan folders |
+| `○` | `o` | `muted` | Empty: no commits, outside the scan folders, or no repositories found |
 | `→` | `->` | none | Changes to, as in `1 → 2 levels deep` |
 | `↑` `↓` | `^` `v` | `hint` | More rows above or below |
 | `─` | `-` | `hint` | A rule |
@@ -150,9 +155,19 @@ question or row.
 - **Progress row:** a spinner while the work runs, then one glyph and a short
   result: `✓` in `done`, `◎` plain, `✗` in `warning`. Seconds follow as `· 12s`
   when the step took 2 seconds or more.
-- **Plan section:** a sigil, a heading, two spaces and a size. In the plan view,
-  an answered section is `done` for yes and dim for no, and the section asked
-  about has `➤`.
+- **Target group:** a blank line, the target's name in bold, and its context
+  dim after two spaces, such as `Worktrees  194 in 40 repositories`. Context
+  too wide for the line wraps under the name. A target with no rows prints
+  nothing.
+- **Row:** two columns into its group, a glyph, the text, two spaces and dim
+  details such as a size. Details too wide for the line go under the text. The
+  plan words a row as what will happen (`Remove 4 merged`, `Would remove 4
+  merged` in a dry run), and the summary as what happened (`Removed 4 merged`,
+  `Kept 161 used in the last 3 days`). A muted glyph makes the text muted. In
+  the plan view, an answered row is `done` for yes and dim for no, and the row
+  asked about has `➤`.
+- **Total:** after the groups, a bold `Total` in the plan or `Freed` in the
+  summary, then the size dim after two spaces.
 - **Header:** in the plan view, the screen's name in bold, its state after
   two spaces, and a count on the right, then a rule.
 - **Message:** an explanation is dim, a warning yellow, an error red, and a

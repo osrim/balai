@@ -1,10 +1,12 @@
 
 Cleanup complete
 
-Removed 1 merged worktree. Freed <size>.
-Deleted 1 branch.
-Kept 1 worktree you decided on.
+Worktrees  2 in 1 repository
+  ✓ Removed 1 merged  <size>
+  ✓ Deleted 1 branch
+  · Kept 1 you decided on
 
-Kept 1 Codex temporary checkout.
+Codex temporary checkouts
+  · Kept 1
 
-Freed <size> in total.
+Freed  <size>

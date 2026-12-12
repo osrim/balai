@@ -2,13 +2,13 @@ Clean  <size> to free in 2 cleanups
 question 1 of 3
 ────────────────────────────────────────
 
-➤ Remove 1 merged worktree
-  <size> · and its branch
-? 1 worktree needs your decision
-  <size>
-✓ Remove 1 Codex temporary checkout
-  <size>
+Worktrees  2 in 1 repository
+  ➤ Remove 1 merged
+    <size> · and its branch
+  ? 1 needs your decision  <size>
 
+Codex temporary checkouts
+  ✓ Remove 1  <size>
 
 
 

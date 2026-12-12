@@ -2,9 +2,10 @@
 
 Cleanup complete
 
-Removed 1 merged worktree. Freed <size>.
-Deleted 1 branch.
+Worktrees  1 in 1 repository
+  + Removed 1 merged  <size>
+  + Deleted 1 branch
 
-Freed <size> in total.
+Freed  <size>
 
 Enter Home  |  V Details  |  Q Quit

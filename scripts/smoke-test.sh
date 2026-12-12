@@ -45,7 +45,7 @@ EOF
 
 plan=$(env -u XDG_CONFIG_HOME HOME="$home" "$balai" clean --dry-run --verbose)
 echo "$plan"
-if ! echo "$plan" | grep -qx '  ~/worktrees/merged'; then
+if ! echo "$plan" | grep -qx '    ~/worktrees/merged'; then
   echo "error: $balai didn't list the merged worktree in its dry run." >&2
   exit 1
 fi

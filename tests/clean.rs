@@ -116,6 +116,27 @@ fn scrollback(ended: &Ended) -> Vec<String> {
         .collect()
 }
 
+/// The rows of the summary under the heading of `title`, each with its two-column indent.
+fn rows<'a>(summary: &'a [String], title: &str) -> Vec<&'a str> {
+    let heading = summary
+        .iter()
+        .position(|line| line == title || line.starts_with(&format!("{title}  ")))
+        .unwrap_or_else(|| panic!("no {title} heading in:\n{}", summary.join("\n")));
+    summary[heading + 1..]
+        .iter()
+        .take_while(|line| line.starts_with("  "))
+        .map(String::as_str)
+        .collect()
+}
+
+/// The size the worktrees summary's merged row freed.
+fn freed_by_merged(summary: &[String]) -> &str {
+    rows(summary, "Worktrees")
+        .into_iter()
+        .find_map(|row| row.strip_prefix("  ✓ Removed 1 merged  "))
+        .unwrap_or_else(|| panic!("no merged row in:\n{}", summary.join("\n")))
+}
+
 /// One merged worktree whose `git worktree remove` waits a second, on a UTF-8 terminal.
 fn slow_removal() -> (Worktrees, Pty, Command) {
     let worktrees = Worktrees::new(true, false);
@@ -176,7 +197,8 @@ fn with_stdout_in_a_file_each_removal_names_its_folder_first_and_the_live_line_s
     let record = fs::read_to_string(record).expect("record");
     assert!(
         record.starts_with(
-            "Removing ~/worktrees/merged\n\nCleanup complete\n\nRemoved 1 merged worktree."
+            "Removing ~/worktrees/merged\n\nCleanup complete\n\n\
+             Worktrees  1 in 1 repository\n  + Removed 1 merged  "
         ),
         "{record:?}"
     );
@@ -355,24 +377,21 @@ fn y_confirms_the_merged_question_and_prunes_the_stale_record() {
     let screen = below.join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert_eq!(below[0], "Cleanup complete", "{screen}");
-    let freed = below[1]
-        .strip_prefix("Removed 1 merged worktree. Freed ")
-        .and_then(|rest| rest.strip_suffix('.'))
-        .unwrap_or_else(|| panic!("{screen}"));
+    let freed = freed_by_merged(&below);
     assert_eq!(
         line_starting(&ended, "✓ Removed 1 merged worktree"),
         format!("✓ Removed 1 merged worktree · {freed}"),
         "{screen}"
     );
     assert_eq!(
-        below[2..],
+        rows(&below, "Worktrees")[1..],
         [
-            "Deleted 1 branch.",
-            "Cleaned up git's records of 1 deleted worktree.",
-            &format!("Freed {freed} in total."),
+            "  ✓ Deleted 1 branch",
+            "  ✓ Cleaned up git's records of 1 deleted worktree",
         ],
         "{screen}"
     );
+    assert_eq!(below.last(), Some(&format!("Freed  {freed}")), "{screen}");
     assert!(!worktrees.merged().exists());
     let records = worktrees.fixture.projects().join("app/.git/worktrees/gone");
     assert!(!records.exists(), "{screen}");
@@ -403,7 +422,10 @@ fn repo_prunes_and_removes_only_in_the_repositories_it_names() {
 
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
-    assert!(plan.contains("Only 1 of 2 repositories: app"), "{plan}");
+    assert!(
+        plan.contains("Worktrees  2 in 1 of 2 repositories: app"),
+        "{plan}"
+    );
     assert!(!fixture.worktrees().join("app-merged").exists(), "{screen}");
     assert!(!gone[0].exists(), "{screen}");
     assert!(
@@ -504,8 +526,9 @@ fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
         scrollback(&ended),
         [
             "Cleanup complete",
-            "Nothing removed.",
-            "Kept 1 worktree you decided on and 1 undecided worktree.",
+            "Worktrees  2 in 1 repository",
+            "  · Kept 1 you decided on",
+            "  · Kept 1 undecided",
         ]
     );
     assert!(worktrees.review().exists());
@@ -571,8 +594,8 @@ fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
         scrollback(&ended),
         [
             "Cleanup complete",
-            "Nothing removed.",
-            "Kept 1 worktree you decided on."
+            "Worktrees  1 in 1 repository",
+            "  · Kept 1 you decided on",
         ]
     );
     assert!(draft.exists());
@@ -626,8 +649,8 @@ fn no_keys_without_y_then_enter_at_delete_it_remove_the_review() {
         scrollback(&ended),
         [
             "Cleanup complete",
-            "Nothing removed.",
-            "Kept 1 worktree you decided on."
+            "Worktrees  1 in 1 repository",
+            "  · Kept 1 you decided on",
         ]
     );
     assert!(draft.exists());
@@ -713,7 +736,7 @@ fn removing_a_linked_worktree_that_sorts_before_its_main_checkout_keeps_the_rest
     );
     assert!(!main.join(".git/worktrees/gone").exists(), "{screen}");
     assert!(
-        screen.contains("Cleaned up git's records of 1 deleted worktree."),
+        screen.contains("\n  ✓ Cleaned up git's records of 1 deleted worktree\n"),
         "{screen}"
     );
 }
@@ -750,22 +773,16 @@ fn asks_once_about_the_trash_after_the_merged_question_and_removes_it_on_yes() {
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     let summary = scrollback(&ended);
+    freed_by_merged(&summary);
+    let trash_rows = rows(&summary, "Worktrunk trash");
     assert!(
-        summary
-            .iter()
-            .any(|line| line.starts_with("Removed 1 merged worktree. Freed ")),
+        matches!(&trash_rows[..], [row] if row.starts_with("  ✓ Removed 1  ")),
         "{screen}"
     );
     assert!(
         summary
-            .iter()
-            .any(|line| line.starts_with("Removed 1 worktree in Worktrunk's trash. Freed ")),
-        "{screen}"
-    );
-    assert!(
-        summary.last().is_some_and(|line| line.starts_with("Freed ")
-            && !line.starts_with("Freed at least")
-            && line.ends_with(" in total.")),
+            .last()
+            .is_some_and(|line| line.starts_with("Freed  ") && !line.contains("at least")),
         "{screen}"
     );
     assert!(!worktrees.merged().exists(), "{screen}");
@@ -785,19 +802,13 @@ fn no_at_the_trash_question_keeps_the_trash_and_leaves_the_worktrees_removed() {
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     let summary = scrollback(&ended);
-    let freed = summary
-        .iter()
-        .find_map(|line| line.strip_prefix("Removed 1 merged worktree. Freed "))
-        .and_then(|rest| rest.strip_suffix('.'))
-        .unwrap_or_else(|| panic!("{screen}"));
+    let freed = freed_by_merged(&summary);
     assert_eq!(
-        summary[summary.len() - 2..],
-        [
-            "Kept 1 worktree in Worktrunk's trash.".to_owned(),
-            format!("Freed {freed} in total.")
-        ],
+        rows(&summary, "Worktrunk trash"),
+        ["  · Kept 1"],
         "{screen}"
     );
+    assert_eq!(summary.last(), Some(&format!("Freed  {freed}")), "{screen}");
     assert!(!worktrees.merged().exists(), "{screen}");
     assert!(trash.exists(), "{screen}");
 }
@@ -984,20 +995,16 @@ fn asks_about_each_path_target_after_the_trash_and_removes_what_the_answers_allo
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     let summary = scrollback(&ended);
+    let checkout_rows = rows(&summary, "Codex temporary checkouts");
     assert!(
-        summary
-            .iter()
-            .any(|line| line.starts_with("Removed 1 Codex temporary checkout. Freed ")),
+        matches!(&checkout_rows[..], [row] if row.starts_with("  ✓ Removed 1  ")),
         "{screen}"
     );
-    assert!(
-        summary.iter().any(|line| line == "Kept 1 T3 Code log."),
-        "{screen}"
-    );
+    assert_eq!(rows(&summary, "T3 Code logs"), ["  · Kept 1"], "{screen}");
     assert!(
         summary
             .last()
-            .is_some_and(|line| line.starts_with("Freed ") && line.ends_with(" in total.")),
+            .is_some_and(|line| line.starts_with("Freed  ")),
         "{screen}"
     );
     assert!(!trash.exists(), "{screen}");
@@ -1055,14 +1062,19 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
         "{screen}"
     );
     let summary = scrollback(&ended);
-    let ran = summary
-        .iter()
-        .position(|line| line == "Ran brew autoremove")
-        .unwrap_or_else(|| panic!("{screen}"));
-    assert_eq!(summary[ran + 1], "Skipped mise prune --yes", "{screen}");
     assert_eq!(
-        summary[summary.len() - 2..],
-        ["Skipped mise prune --yes", "Freed at least 0 B in total."],
+        rows(&summary, "Homebrew"),
+        ["  ✓ Ran brew autoremove"],
+        "{screen}"
+    );
+    assert_eq!(
+        rows(&summary, "mise"),
+        ["  · Didn't run mise prune --yes"],
+        "{screen}"
+    );
+    assert_eq!(
+        summary.last().map(String::as_str),
+        Some("Freed  at least 0 B"),
         "{screen}"
     );
 }
@@ -1089,12 +1101,8 @@ fn a_command_that_fails_is_a_failed_step_with_its_output_and_exits_1() {
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(1), "{screen}");
     let summary = scrollback(&ended);
-    let failed = summary
-        .iter()
-        .position(|line| line == "Failed")
-        .unwrap_or_else(|| panic!("{screen}"));
     assert_eq!(
-        summary[failed + 1..failed + 3],
+        rows(&summary, "Homebrew"),
         [
             "  ✗ brew-autoremove: brew autoremove exited with code 1",
             "    Error: permission denied"
@@ -1149,18 +1157,25 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
         "✓ Pruned Docker · 1.2 GB"
     );
     assert_eq!(summary[0], "Cleanup complete", "{screen}");
-    assert!(
-        summary[1].starts_with("Removed 1 merged worktree. Freed "),
+    freed_by_merged(&summary);
+    assert_eq!(
+        rows(&summary, "Worktrees")[1..],
+        ["  ✓ Deleted 1 branch"],
         "{screen}"
     );
     assert_eq!(
-        summary[2..],
-        [
-            "Deleted 1 branch.",
-            "Kept 1 worktree in Worktrunk's trash.",
-            "Pruned Docker. Freed 1.2 GB.",
-            "Freed 1.2 GB in total.",
-        ],
+        rows(&summary, "Worktrunk trash"),
+        ["  · Kept 1"],
+        "{screen}"
+    );
+    assert_eq!(
+        rows(&summary, "Containers"),
+        ["  ✓ Pruned Docker  1.2 GB"],
+        "{screen}"
+    );
+    assert_eq!(
+        summary.last().map(String::as_str),
+        Some("Freed  1.2 GB"),
         "{screen}"
     );
 }
@@ -1184,14 +1199,10 @@ fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
     let screen = ended.screen.lines().join("\n");
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     let summary = scrollback(&ended);
-    let freed = summary
-        .iter()
-        .find_map(|line| line.strip_prefix("Removed 1 merged worktree. Freed "))
-        .and_then(|rest| rest.strip_suffix('.'))
-        .unwrap_or_else(|| panic!("{screen}"));
+    let freed = freed_by_merged(&summary);
     assert_eq!(
         summary.last(),
-        Some(&format!("Freed at least {freed} in total.")),
+        Some(&format!("Freed  at least {freed}")),
         "{screen}"
     );
 }
@@ -1212,9 +1223,10 @@ fn no_to_every_question_shows_no_freed_total() {
         scrollback(&ended)[..],
         [
             "Cleanup complete",
-            "Nothing removed.",
-            "Kept 1 merged worktree.",
-            "Kept 1 worktree in Worktrunk's trash."
+            "Worktrees  1 in 1 repository",
+            "  · Kept 1 merged",
+            "Worktrunk trash",
+            "  · Kept 1",
         ],
         "{screen}"
     );
