@@ -66,29 +66,6 @@ fn line_for(fixture: &Fixture, text: &str, path: &Path) -> String {
         .to_string()
 }
 
-fn events(log: &Path) -> Vec<String> {
-    fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The most calls running at once in a log of `start` and `end` lines.
-fn peak(events: &[String]) -> usize {
-    let mut running = 0;
-    let mut peak = 0;
-    for event in events {
-        if event.starts_with("start") {
-            running += 1;
-            peak = peak.max(running);
-        } else {
-            running -= 1;
-        }
-    }
-    peak
-}
-
 /// The plan with each size replaced by `<size>`, two spaces before a size in a row.
 fn without_sizes(plan: &str) -> String {
     let is_number =

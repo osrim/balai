@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Output;
 
-use fixture::{Fixture, TEN_DAYS, age_worktree, commit, git, run, text, trash_entry};
+use fixture::{Fixture, TEN_DAYS, age_worktree, commit, events, git, peak, run, text, trash_entry};
 
 /// A clone with one merged idle worktree and one idle worktree a commit ahead of main.
 fn merged_and_review(fixture: &Fixture) -> (PathBuf, PathBuf) {
@@ -67,6 +67,51 @@ fn compares_with_the_last_fetched_default_branch_and_never_fetches() {
     assert!(!merged.exists(), "{stdout}");
     let calls = fs::read_to_string(log).expect("git call log");
     assert!(!calls.lines().any(|call| call.contains("fetch")), "{calls}");
+}
+
+#[test]
+fn proves_merged_without_merge_base_a_worktree_at_the_last_fetched_default_branch() {
+    let fixture = Fixture::new();
+    let (merged, review) = merged_and_review(&fixture);
+    let log = fixture.log_git_calls();
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(!merged.exists(), "{stdout}");
+    assert!(review.exists(), "{stdout}");
+    let calls = fs::read_to_string(log).expect("git call log");
+    let merge_base_in = |worktree: &PathBuf| {
+        calls
+            .lines()
+            .any(|call| call.starts_with(&format!("-C {} merge-base ", worktree.display())))
+    };
+    assert!(!merge_base_in(&merged), "{calls}");
+    assert!(merge_base_in(&review), "{calls}");
+}
+
+#[test]
+fn reads_the_last_fetched_default_branches_of_several_repositories_at_once() {
+    let fixture = Fixture::new();
+    let worktrees: Vec<PathBuf> = ["alpha", "beta", "gamma"]
+        .iter()
+        .map(|name| {
+            let (_, repo) = fixture.cloned_repo(name, "main");
+            fixture.idle_worktree(&repo, &format!("{name}-merged"))
+        })
+        .collect();
+    let reads = fixture.trace_git("for-each-ref", "0.3");
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    for worktree in &worktrees {
+        assert!(!worktree.exists(), "{stdout}");
+    }
+    let reads = events(&reads);
+    assert_eq!(peak(&reads), 3, "{reads:?}");
 }
 
 fn fetching_unattended(fixture: &Fixture) {
