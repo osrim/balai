@@ -119,13 +119,21 @@ pub fn any_inside(path: &Path, found: &dyn Fn(&Path, FileType) -> bool) -> io::R
         return Ok(true);
     }
     if file_type.is_dir() {
-        for entry in fs::read_dir(path)? {
-            if any_inside(&entry?.path(), found)? {
+        for child in children(path)? {
+            if any_inside(&child?, found)? {
                 return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+/// The paths in the folder at `path`, read before any is opened, so a walk that descends holds
+/// one folder handle at a time.
+pub fn children(path: &Path) -> io::Result<Vec<io::Result<PathBuf>>> {
+    Ok(fs::read_dir(path)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect())
 }
 
 pub fn removable(path: &Path, home: &Path) -> Result<PathBuf> {

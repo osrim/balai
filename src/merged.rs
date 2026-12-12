@@ -697,8 +697,14 @@ impl std::fmt::Display for LastFetchedGone {
 impl std::error::Error for LastFetchedGone {}
 
 fn commit_is_in(worktree: &Path, commit: &str, reference: &str) -> Result<bool> {
-    let answer =
-        git::query(git::at(worktree).args(["merge-base", "--is-ancestor", commit, reference]))?;
+    // A worktree can turn replace refs off alone; original history answers alike in every one.
+    let answer = git::query(git::at(worktree).args([
+        "--no-replace-objects",
+        "merge-base",
+        "--is-ancestor",
+        commit,
+        reference,
+    ]))?;
     Ok(answer.is_some())
 }
 
