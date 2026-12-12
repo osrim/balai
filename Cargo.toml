@@ -1,6 +1,6 @@
 [package]
 name = "balai"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Cleans up what software development leaves on a developer's Mac"
