@@ -8,13 +8,14 @@ pub mod worktrunk_trash;
 
 use std::fmt;
 use std::ops::Add;
+use std::thread;
 
 use anstyle::Style;
 use anyhow::Result;
 
 use crate::display::{self, join_and};
 use crate::plan::{self, Failed, FailedSection};
-use crate::progress::Progress;
+use crate::progress::{Ordered, Progress};
 use crate::prompt::{Applying, Launch, Prompt, Question};
 use crate::run_record::LeftBehind;
 use crate::screen::Render;
@@ -58,12 +59,16 @@ pub enum Detail {
 
 /// A kind of thing balai cleans. A run plans it and lists the plan, then applies the plan and
 /// sums up the outcome; a dry run stops after the listing.
-pub trait Target {
+pub trait Target: Send {
     /// The target's key in the config and in `label`.
     fn name(&self) -> &str;
     /// Whether the target cleans inside repositories, which `--repo` limits; `--repo` leaves out
     /// every other target.
     fn in_repositories(&self) -> bool;
+    /// Whether planning mostly waits on external programs rather than reading the filesystem.
+    fn waits_on_external(&self) -> bool {
+        false
+    }
     /// Finds the candidates and measures their sizes.
     fn plan(&mut self, progress: &dyn Progress);
     /// The plan in sections, in the order balai prints them. A section a question asks about
@@ -117,6 +122,34 @@ impl Render for Outcome<'_> {
         self.0.render(f, decision)?;
         self.1.render(f, decision)
     }
+}
+
+/// Plans the first target here, each external one on its own thread, and the rest in turn on one more.
+pub fn plan_all(targets: Vec<&mut Box<dyn Target + '_>>, progress: &dyn Progress) {
+    let ordered = Ordered::new(progress, targets.len());
+    let plan = |index: usize, target: &mut Box<dyn Target + '_>| {
+        target.plan(&ordered.slot(index));
+        ordered.complete(index);
+    };
+    let mut targets = targets.into_iter().enumerate();
+    let first = targets.next();
+    let (external, local): (Vec<_>, Vec<_>) =
+        targets.partition(|(_, target)| target.waits_on_external());
+    thread::scope(|scope| {
+        for (index, target) in external {
+            scope.spawn(move || plan(index, target));
+        }
+        if !local.is_empty() {
+            scope.spawn(move || {
+                for (index, target) in local {
+                    plan(index, target);
+                }
+            });
+        }
+        if let Some((index, target)) = first {
+            plan(index, target);
+        }
+    });
 }
 
 /// How many questions a target with these sections asks at most: one for each action, and one
@@ -435,6 +468,8 @@ pub fn left_out(names: &[String], width: usize) -> Option<Section<'_>> {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, ThreadId};
 
     use super::*;
     use crate::plan::{Failure, Step};
@@ -444,8 +479,11 @@ mod tests {
     struct Fake {
         name: &'static str,
         in_repositories: bool,
+        waits_on_external: bool,
         plan_failures: Vec<Failure>,
         removal_failures: Vec<Failure>,
+        /// Each planned target's name and the thread it planned on.
+        planned_on: Arc<Mutex<Vec<(&'static str, ThreadId)>>>,
     }
 
     fn failure(path: &str, error: &'static str) -> Failure {
@@ -484,7 +522,15 @@ mod tests {
             self.in_repositories
         }
 
-        fn plan(&mut self, _: &dyn Progress) {}
+        fn waits_on_external(&self) -> bool {
+            self.waits_on_external
+        }
+
+        fn plan(&mut self, _: &dyn Progress) {
+            assert_ne!(self.name, "panics", "planning panicked");
+            let planned_on = (self.name, thread::current().id());
+            self.planned_on.lock().unwrap().push(planned_on);
+        }
 
         fn sections(&self, _: View) -> Vec<Section<'_>> {
             Vec::new()
@@ -816,5 +862,74 @@ mod tests {
             Styled::new(&FreedTotal(total), colour).to_string(),
             "\n\x1b[1mFreed 2.0 kB in total.\x1b[0m\n"
         );
+    }
+
+    fn planning(targets: &[(&'static str, bool)]) -> Vec<(&'static str, ThreadId)> {
+        let planned_on = Arc::default();
+        let mut targets: Vec<Box<dyn Target>> = targets
+            .iter()
+            .map(|&(name, waits_on_external)| {
+                Box::new(Fake {
+                    name,
+                    waits_on_external,
+                    planned_on: Arc::clone(&planned_on),
+                    ..Fake::default()
+                }) as Box<dyn Target>
+            })
+            .collect();
+        plan_all(targets.iter_mut().collect(), &crate::progress::Silent);
+        planned_on.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn the_first_target_plans_here_each_external_one_on_its_own_thread_and_the_rest_in_turn_on_one()
+    {
+        let planned_on = planning(&[
+            ("worktrees", false),
+            ("worktrunk-trash", false),
+            ("containers", true),
+            ("git-tmp", false),
+            ("brew-autoremove", true),
+            ("codex-tmp", false),
+        ]);
+        let thread_of = |name| {
+            planned_on
+                .iter()
+                .find(|&&(planned, _)| planned == name)
+                .map(|&(_, thread)| thread)
+                .unwrap()
+        };
+        let here = thread::current().id();
+        let local = thread_of("worktrunk-trash");
+        let containers = thread_of("containers");
+        let brew = thread_of("brew-autoremove");
+
+        assert_eq!(thread_of("worktrees"), here);
+        assert_eq!(thread_of("git-tmp"), local);
+        assert_eq!(thread_of("codex-tmp"), local);
+        let threads = [here, local, containers, brew];
+        for (index, thread) in threads.iter().enumerate() {
+            assert!(!threads[index + 1..].contains(thread), "{planned_on:?}");
+        }
+        let on_the_local_thread: Vec<_> = planned_on
+            .iter()
+            .filter(|&&(_, thread)| thread == local)
+            .map(|&(name, _)| name)
+            .collect();
+        assert_eq!(
+            on_the_local_thread,
+            ["worktrunk-trash", "git-tmp", "codex-tmp"]
+        );
+    }
+
+    #[test]
+    fn a_panic_while_planning_on_another_thread_reaches_the_caller() {
+        for waits_on_external in [true, false] {
+            let planned = std::panic::catch_unwind(|| {
+                planning(&[("worktrees", false), ("panics", waits_on_external)])
+            });
+
+            assert!(planned.is_err());
+        }
     }
 }

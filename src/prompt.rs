@@ -440,9 +440,8 @@ impl std::error::Error for Back {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
     use std::path::Path;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
 
     use crate::plan::Failed;
     use crate::progress::Progress;
@@ -460,7 +459,7 @@ mod tests {
     #[derive(Default)]
     struct Asking {
         answers: Vec<String>,
-        applied: Rc<RefCell<Vec<String>>>,
+        applied: Arc<Mutex<Vec<String>>>,
         /// What deleting discards differs on each pass, as when a file appears.
         losses_change: bool,
         /// The worktree turns unreadable after the first pass, so its review is skipped.
@@ -519,7 +518,7 @@ mod tests {
         }
 
         fn apply(&mut self, _: &mut dyn Applying) {
-            *self.applied.borrow_mut() = self.answers.clone();
+            *self.applied.lock().unwrap() = self.answers.clone();
         }
 
         fn result(&self, _: View) -> Box<dyn Render + '_> {
@@ -544,15 +543,19 @@ mod tests {
 
     /// The answers applied after `replies`, the questions asked, and how asking ended.
     fn after(replies: Vec<Replied>) -> (Vec<String>, Vec<Shown>, Asked) {
-        let applied = Rc::default();
+        let applied = Arc::default();
         let mut targets: Vec<Box<dyn Target>> = vec![Box::new(Asking {
-            applied: Rc::clone(&applied),
+            applied: Arc::clone(&applied),
             ..Asking::default()
         })];
         let (script, asked) = answer_then_apply_all(&mut targets, replies);
         assert!(script.is_done(), "replies left");
         let asked_with = script.questions.into_iter().zip(script.selected).collect();
-        (applied.take(), asked_with, asked.unwrap())
+        (
+            std::mem::take(&mut applied.lock().unwrap()),
+            asked_with,
+            asked.unwrap(),
+        )
     }
 
     fn question(text: &str, selected: Option<Answer>) -> Shown {
