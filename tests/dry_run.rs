@@ -454,20 +454,10 @@ fn measures_a_deep_folder_exactly_under_a_low_open_file_limit() {
         .chain(["d"; 300])
         .fold(worktree.clone(), |path, name| path.join(name));
     fs::create_dir_all(&deepest).expect("deep folders");
-    let dry_run = fixture.dry_run_command();
-    let mut command = Command::new("/bin/sh");
-    command
-        .args(["-c", "ulimit -n 256 && exec \"$@\"", "sh"])
-        .arg(dry_run.get_program())
-        .args(dry_run.get_args());
-    for (name, value) in dry_run.get_envs() {
-        match value {
-            Some(value) => command.env(name, value),
-            None => command.env_remove(name),
-        };
-    }
 
-    let output = command.output().expect("balai runs");
+    let output = under_a_low_open_file_limit(fixture.dry_run_command())
+        .output()
+        .expect("balai runs");
 
     assert!(output.status.success(), "{}", text(&output.stderr));
     let listing = text(&output.stdout);
@@ -475,6 +465,22 @@ fn measures_a_deep_folder_exactly_under_a_low_open_file_limit() {
         !line_for(&fixture, &listing, &worktree).contains("at least"),
         "{listing}"
     );
+}
+
+/// `command` run with at most 256 open files, the macOS default.
+fn under_a_low_open_file_limit(command: Command) -> Command {
+    let mut limited = Command::new("/bin/sh");
+    limited
+        .args(["-c", "ulimit -n 256 && exec \"$@\"", "sh"])
+        .arg(command.get_program())
+        .args(command.get_args());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => limited.env(name, value),
+            None => limited.env_remove(name),
+        };
+    }
+    limited
 }
 
 #[test]
@@ -2744,6 +2750,34 @@ fn lists_each_built_in_path_target_in_its_own_section() {
             "Run balai clean to remove 1 Codex temporary checkout and remove 4 T3 Code logs."
         ),
         "{stderr}"
+    );
+}
+
+#[test]
+fn plans_every_deep_path_match_under_a_low_open_file_limit() {
+    let fixture = Fixture::new();
+    let deep = ["d"; 60].join("/");
+    for index in 0..8 {
+        fixture.home_file(
+            &format!(".codex/.tmp/git-{index}/{deep}/HEAD"),
+            FIFTEEN_DAYS,
+        );
+        fixture.tmp_file(&format!("pytest-{index}/{deep}/out.txt"), FIFTEEN_DAYS);
+    }
+
+    let output = under_a_low_open_file_limit(fixture.dry_run_command())
+        .output()
+        .expect("balai runs");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = without_sizes(&text(&output.stdout));
+    assert!(
+        stdout.contains("+ Would remove 8 Codex temporary checkouts  <size>\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("+ Would remove 8 old temporary files  <size>\n"),
+        "{stdout}"
     );
 }
 

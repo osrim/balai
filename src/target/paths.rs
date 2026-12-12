@@ -408,12 +408,10 @@ fn quiet(path: &Path, metadata: &fs::Metadata, cutoff: SystemTime) -> bool {
     if !metadata.is_dir() {
         return true;
     }
-    fs::read_dir(path).is_ok_and(|mut entries| {
-        entries.all(|entry| {
-            entry.is_ok_and(|entry| {
-                entry
-                    .metadata()
-                    .is_ok_and(|metadata| quiet(&entry.path(), &metadata, cutoff))
+    safety::children(path).is_ok_and(|children| {
+        children.into_iter().all(|child| {
+            child.is_ok_and(|child| {
+                fs::symlink_metadata(&child).is_ok_and(|metadata| quiet(&child, &metadata, cutoff))
             })
         })
     })
@@ -430,8 +428,8 @@ pub(super) fn unchanged_since(path: &Path, cutoff: SystemTime) -> bool {
         if !metadata.is_dir() {
             return Ok(true);
         }
-        for entry in fs::read_dir(path)? {
-            if !unchanged_since(&entry?.path(), cutoff) {
+        for child in safety::children(path)? {
+            if !unchanged_since(&child?, cutoff) {
                 return Ok(false);
             }
         }
