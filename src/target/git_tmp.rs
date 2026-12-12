@@ -1,6 +1,7 @@
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,6 +13,7 @@ use super::{Detail, Heading, Section, Target, View};
 use crate::config;
 use crate::display::{self, plural};
 use crate::plan::{self, Failed, Failure, Plan, SkippedCheck, Step};
+use crate::pool;
 use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
@@ -122,13 +124,15 @@ impl Target for GitTmp<'_> {
     }
 
     fn plan(&mut self, progress: &dyn Progress) {
-        for repo in &self.repositories {
+        let cutoff = self.cutoff;
+        let home = safety::Home::resolve(self.home);
+        let scanned = pool::each(self.repositories.iter().collect(), |repo: &Found| {
             let objects = repo.common_dir.join("objects");
-            let mut paths = Vec::new();
+            let (mut paths, mut files, mut failures) = (Vec::new(), Vec::new(), Vec::new());
             for (folder, prefix) in temporary_folders(&objects) {
                 match temporary_files(&folder, prefix) {
                     Ok(found) => paths.extend(found),
-                    Err(error) => self.failures.push(Failure {
+                    Err(error) => failures.push(Failure {
                         step: Step::Path(folder),
                         error,
                     }),
@@ -136,21 +140,26 @@ impl Target for GitTmp<'_> {
             }
             paths.sort();
             for path in paths {
-                if !unchanged_since(&path, self.cutoff) {
+                if !unchanged_since(&path, cutoff) {
                     continue;
                 }
-                match safety::removable_entry(&path, self.home, None) {
-                    Ok(_) => self.files.push(TmpFile {
+                match safety::removable_entry(&path, &home, None) {
+                    Ok(_) => files.push(TmpFile {
                         repo: repo.main.clone(),
                         path,
                         size: Size::ZERO,
                     }),
-                    Err(error) => self.failures.push(Failure {
+                    Err(error) => failures.push(Failure {
                         step: Step::Path(path),
                         error,
                     }),
                 }
             }
+            (files, failures)
+        });
+        for (files, failures) in scanned {
+            self.files.extend(files);
+            self.failures.extend(failures);
         }
         if self.files.is_empty() {
             return;
@@ -262,26 +271,29 @@ impl Target for GitTmp<'_> {
 
 /// The folders where `git prune` looks for temporary files, with the prefix of their names:
 /// `objects/tmp_*`, `objects/pack/tmp_*` and `objects/<xx>/tmp_obj_*`.
-fn temporary_folders(objects: &Path) -> Vec<(PathBuf, &'static str)> {
-    let mut folders = vec![(objects.to_owned(), "tmp_"), (objects.join("pack"), "tmp_")];
+fn temporary_folders(objects: &Path) -> Vec<(PathBuf, &'static [u8])> {
+    let mut folders = vec![
+        (objects.to_owned(), &b"tmp_"[..]),
+        (objects.join("pack"), &b"tmp_"[..]),
+    ];
     if let Ok(listed) = fs::read_dir(objects) {
         let mut loose: Vec<PathBuf> = listed
             .filter_map(|entry| entry.ok())
-            .filter(|entry| is_loose_object_folder(&entry.file_name().to_string_lossy()))
+            .filter(|entry| is_loose_object_folder(entry.file_name().as_bytes()))
             .map(|entry| entry.path())
             .collect();
         loose.sort();
-        folders.extend(loose.into_iter().map(|folder| (folder, "tmp_obj_")));
+        folders.extend(loose.into_iter().map(|folder| (folder, &b"tmp_obj_"[..])));
     }
     folders
 }
 
-fn is_loose_object_folder(name: &str) -> bool {
-    name.len() == 2 && name.chars().all(|c| c.is_ascii_hexdigit())
+fn is_loose_object_folder(name: &[u8]) -> bool {
+    name.len() == 2 && name.iter().all(u8::is_ascii_hexdigit)
 }
 
 /// The entries of `folder` whose names start with `prefix`; none when there is no folder.
-fn temporary_files(folder: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
+fn temporary_files(folder: &Path, prefix: &[u8]) -> Result<Vec<PathBuf>> {
     let read = || -> std::io::Result<Vec<PathBuf>> {
         let listed = match fs::read_dir(folder) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -290,7 +302,7 @@ fn temporary_files(folder: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
         let mut found = Vec::new();
         for entry in listed {
             let entry = entry?;
-            if entry.file_name().to_string_lossy().starts_with(prefix) {
+            if entry.file_name().as_bytes().starts_with(prefix) {
                 found.push(entry.path());
             }
         }

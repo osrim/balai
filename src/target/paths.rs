@@ -17,6 +17,7 @@ use crate::detached;
 use crate::display;
 use crate::glob;
 use crate::plan::{self, Failed, Failure, Step};
+use crate::pool;
 use crate::progress::{self, End, Phase, Progress};
 use crate::prompt::{Applying, Launch, Prompt};
 use crate::run_record::LeftBehind;
@@ -132,9 +133,20 @@ impl Target for Paths<'_> {
     }
 
     fn plan(&mut self, progress: &dyn Progress) {
-        let (cutoff, target) = (self.cutoff, self.target);
-        for path in self.matches() {
-            let allowed = match safety::removable_match(&path, self.home, &self.tmp) {
+        let matches = self.matches();
+        let (cutoff, files_only, tmp) = (self.cutoff, self.target.files_only, &self.tmp);
+        let home = safety::Home::resolve(self.home);
+        let inspected = pool::each(matches, |path| {
+            let allowed = safety::removable_match(&path, &home, tmp);
+            let eligible = match allowed {
+                Ok(_) => eligible(&path, files_only, cutoff),
+                Err(_) => None,
+            };
+            (path, allowed, eligible)
+        });
+        let mut folders = Vec::new();
+        for (path, allowed, eligible) in inspected {
+            let allowed = match allowed {
                 Ok(allowed) => allowed,
                 Err(refusal) => {
                     self.skipped.push(Skipped {
@@ -144,12 +156,13 @@ impl Target for Paths<'_> {
                     continue;
                 }
             };
-            if !of_type(target, &path)
-                || !unchanged_since(&path, cutoff)
-                || self
-                    .candidates
-                    .last()
-                    .is_some_and(|outer| path.starts_with(&outer.path))
+            let Some(eligible) = eligible else {
+                continue;
+            };
+            if self
+                .candidates
+                .last()
+                .is_some_and(|outer| path.starts_with(&outer.path))
             {
                 continue;
             }
@@ -170,10 +183,14 @@ impl Target for Paths<'_> {
                     }
                 }
             }
-            self.candidates.push(Candidate {
-                path,
-                size: Size::ZERO,
-            });
+            let size = match eligible {
+                Eligible::Folder => {
+                    folders.push(self.candidates.len());
+                    Size::ZERO
+                }
+                Eligible::Entry(size) => size,
+            };
+            self.candidates.push(Candidate { path, size });
         }
         if self.candidates.is_empty() {
             return;
@@ -182,14 +199,16 @@ impl Target for Paths<'_> {
             activity: progress::MEASURING,
             items: self.items(),
         });
-        let paths: Vec<&Path> = self
-            .candidates
+        (0..self.candidates.len())
+            .filter(|index| folders.binary_search(index).is_err())
+            .for_each(|index| progress.finished(index));
+        let paths: Vec<&Path> = folders
             .iter()
-            .map(|candidate| &*candidate.path)
+            .map(|&index| &*self.candidates[index].path)
             .collect();
-        let sizes = size::measure_each(&paths, |item| progress.finished(item));
-        for (candidate, size) in self.candidates.iter_mut().zip(sizes) {
-            candidate.size = size;
+        let sizes = size::measure_each(&paths, |item| progress.finished(folders[item]));
+        for (&index, size) in folders.iter().zip(sizes) {
+            self.candidates[index].size = size;
         }
         let measured = self.noun.count(self.candidates.len());
         progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
@@ -234,10 +253,11 @@ impl Target for Paths<'_> {
     }
 
     fn apply(&mut self, applying: &mut dyn Applying) {
-        let (cutoff, home, target, tmp) = (self.cutoff, self.home, self.target, &self.tmp);
+        let (cutoff, home, files_only, tmp) =
+            (self.cutoff, self.home, self.target.files_only, &self.tmp);
         let recheck = |path: &Path| -> Result<bool> {
-            safety::removable_match(path, home, tmp)?;
-            Ok(of_type(target, path) && unchanged_since(path, cutoff))
+            safety::removable_match(path, &safety::Home::resolve(home), tmp)?;
+            Ok(eligible(path, files_only, cutoff).is_some())
         };
         let batch = Batch {
             entries: self
@@ -355,12 +375,48 @@ fn hex(digits: &[u8]) -> Option<u8> {
     u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
-/// Whether `path` is of the type the target removes, read without following a symlink; a socket,
-/// or a folder that holds one, never is.
-fn of_type(target: &PathTarget, path: &Path) -> bool {
-    let typed = !target.files_only
-        || fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file());
-    typed && !safety::any_inside(path, &|_, file_type| file_type.is_socket()).unwrap_or(true)
+/// What the one read of an eligible match learned.
+enum Eligible {
+    /// Measured after the plan, with the other folders.
+    Folder,
+    /// Anything else, with the space it takes on disk.
+    Entry(Size),
+}
+
+/// Whether the target may remove `path`, read once without following a symlink: of the type the
+/// target removes, with no socket at or inside it, and nothing in it changed since `cutoff`.
+fn eligible(path: &Path, files_only: bool, cutoff: SystemTime) -> Option<Eligible> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if (files_only && !metadata.is_file()) || !quiet(path, &metadata, cutoff) {
+        return None;
+    }
+    Some(match metadata.is_dir() {
+        true => Eligible::Folder,
+        false => Eligible::Entry(Size {
+            bytes: size::allocated(&metadata),
+            is_lower_bound: false,
+        }),
+    })
+}
+
+/// Whether neither `path` nor anything inside it is a socket or changed since `cutoff`; what balai
+/// can't read counts as changed.
+fn quiet(path: &Path, metadata: &fs::Metadata, cutoff: SystemTime) -> bool {
+    if metadata.file_type().is_socket() || !metadata.modified().is_ok_and(|time| time < cutoff) {
+        return false;
+    }
+    if !metadata.is_dir() {
+        return true;
+    }
+    fs::read_dir(path).is_ok_and(|mut entries| {
+        entries.all(|entry| {
+            entry.is_ok_and(|entry| {
+                entry
+                    .metadata()
+                    .is_ok_and(|metadata| quiet(&entry.path(), &metadata, cutoff))
+            })
+        })
+    })
 }
 
 /// Whether nothing at `path`, or anywhere inside it when it is a folder, changed since `cutoff`;
@@ -775,6 +831,61 @@ mod tests {
         let paths = planned(&target, &home);
 
         assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+    }
+
+    #[test]
+    fn a_folder_with_an_unreadable_subfolder_stays() {
+        let home = Home::new();
+        home.file("logs/provider/old.log", 10, OLD);
+        let locked = home.home.join("logs/provider/locked");
+        fs::create_dir_all(&locked).unwrap();
+        age_path(&locked, OLD);
+        age_path(&home.home.join("logs/provider"), OLD);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let target = home.target(&["logs/*"]);
+
+        let paths = planned(&target, &home);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(paths.candidates.is_empty(), "{:?}", paths.candidates);
+    }
+
+    #[test]
+    fn a_file_is_planned_at_the_space_it_takes_on_disk() {
+        let home = Home::new();
+        home.file("logs/provider.log", 10, OLD);
+        let target = home.target(&["logs/*"]);
+
+        let paths = planned(&target, &home);
+
+        assert_eq!(candidates(&paths, &home), ["logs/provider.log"]);
+        assert_eq!(paths.candidates[0].size.to_string(), "4.1 kB");
+    }
+
+    #[test]
+    fn a_match_outside_a_home_balai_cannot_resolve_is_skipped_with_the_cause() {
+        let home = Home::new();
+        fs::create_dir_all(home.outside.join("git-a")).unwrap();
+        let missing = home.outside.join("missing-home");
+        let target = PathTarget {
+            patterns: vec![home.outside.join("git-*")],
+            ..home.target(&[])
+        };
+        let mut paths = Paths::new(&target, &missing);
+
+        paths.plan(&Silent);
+
+        assert_eq!(
+            paths
+                .skipped
+                .iter()
+                .map(|skipped| skipped.reason.as_str())
+                .collect::<Vec<_>>(),
+            [format!(
+                "can't resolve your home folder {}: No such file or directory (os error 2)",
+                missing.display()
+            )]
+        );
     }
 
     #[test]

@@ -193,7 +193,7 @@ impl Removal {
 
 /// Removes the entry itself, never what a symlink entry points at.
 fn remove(path: &Path, home: &Path, tmp: Option<&Tmp>) -> Result<()> {
-    let path = safety::removable_entry(path, home, tmp)?;
+    let path = safety::removable_entry(path, &safety::Home::resolve(home), tmp)?;
     let metadata = fs::symlink_metadata(&path).context("can't read the entry")?;
     if metadata.is_dir() {
         fs::remove_dir_all(&path)
