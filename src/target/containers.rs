@@ -502,6 +502,10 @@ impl Target for Containers<'_> {
         false
     }
 
+    fn waits_on_external(&self) -> bool {
+        true
+    }
+
     fn plan(&mut self, progress: &dyn Progress) {
         progress.phase(Phase::Counted {
             activity: CHECKING,

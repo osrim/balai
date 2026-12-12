@@ -134,6 +134,10 @@ impl Target for Cleanup<'_> {
         false
     }
 
+    fn waits_on_external(&self) -> bool {
+        true
+    }
+
     fn plan(&mut self, progress: &dyn Progress) {
         if !is_installed(&self.target.requires) {
             self.plan = Planned::NotInstalled;
