@@ -62,9 +62,24 @@ pub enum Allowed {
     },
 }
 
+/// The home folder, resolved once for the checks of one plan.
+pub struct Home<'a> {
+    path: &'a Path,
+    resolved: Option<PathBuf>,
+}
+
+impl<'a> Home<'a> {
+    pub fn resolve(path: &'a Path) -> Self {
+        Self {
+            path,
+            resolved: path.canonicalize().ok(),
+        }
+    }
+}
+
 /// The rule for a path target's match: what it resolves to and the folder that holds it both
 /// stay inside home, or inside `tmp` as entries the current user owns.
-pub fn removable_match(path: &Path, home: &Path, tmp: &Tmp) -> Result<Allowed> {
+pub fn removable_match(path: &Path, home: &Home, tmp: &Tmp) -> Result<Allowed> {
     let resolved = path
         .canonicalize()
         .with_context(|| format!("can't resolve {}", path.display()))?;
@@ -117,12 +132,12 @@ pub fn removable(path: &Path, home: &Path) -> Result<PathBuf> {
     let resolved = path
         .canonicalize()
         .with_context(|| format!("can't resolve {}", path.display()))?;
-    inside_home(resolved, home)
+    inside_home(resolved, &Home::resolve(home))
 }
 
 /// Resolves only the folder that holds `path`, so removing a symlink removes the link itself.
 /// With `tmp`, an entry the current user owns inside it may go too.
-pub fn removable_entry(path: &Path, home: &Path, tmp: Option<&Tmp>) -> Result<PathBuf> {
+pub fn removable_entry(path: &Path, home: &Home, tmp: Option<&Tmp>) -> Result<PathBuf> {
     let entry = resolved_entry(path)?;
     match tmp {
         Some(tmp) if tmp.holds(&entry)? => Ok(entry),
@@ -140,10 +155,15 @@ fn resolved_entry(path: &Path) -> Result<PathBuf> {
     Ok(folder.join(name))
 }
 
-fn inside_home(resolved: PathBuf, home: &Path) -> Result<PathBuf> {
-    let home = home
-        .canonicalize()
-        .with_context(|| format!("can't resolve your home folder {}", home.display()))?;
+fn inside_home(resolved: PathBuf, home: &Home) -> Result<PathBuf> {
+    let home = match &home.resolved {
+        Some(resolved) => resolved.clone(),
+        // Resolving again gives the refusal the cause the first attempt dropped.
+        None => home
+            .path
+            .canonicalize()
+            .with_context(|| format!("can't resolve your home folder {}", home.path.display()))?,
+    };
     if resolved == home {
         bail!("won't remove your home folder itself");
     }
@@ -226,7 +246,10 @@ mod tests {
         let link = dirs.home.join("work/link");
         symlink(dirs.home.join("work/feature"), &link).unwrap();
 
-        assert_eq!(removable_entry(&link, &dirs.home, None).unwrap(), link);
+        assert_eq!(
+            removable_entry(&link, &Home::resolve(&dirs.home), None).unwrap(),
+            link
+        );
     }
 
     #[test]
@@ -237,7 +260,12 @@ mod tests {
 
         let error = format!(
             "{:#}",
-            removable_entry(&dirs.home.join("elsewhere/entry"), &dirs.home, None).unwrap_err()
+            removable_entry(
+                &dirs.home.join("elsewhere/entry"),
+                &Home::resolve(&dirs.home),
+                None
+            )
+            .unwrap_err()
         );
 
         assert!(error.contains("outside your home folder"), "{error}");
@@ -249,7 +277,8 @@ mod tests {
 
         let error = format!(
             "{:#}",
-            removable_entry(&dirs.home.join("work/.."), &dirs.home, None).unwrap_err()
+            removable_entry(&dirs.home.join("work/.."), &Home::resolve(&dirs.home), None)
+                .unwrap_err()
         );
 
         assert!(error.contains("can't resolve"), "{error}");
@@ -266,7 +295,10 @@ mod tests {
     }
 
     fn match_refusal(path: &Path, dirs: &Dirs, tmp: &Tmp) -> String {
-        format!("{:#}", removable_match(path, &dirs.home, tmp).unwrap_err())
+        format!(
+            "{:#}",
+            removable_match(path, &Home::resolve(&dirs.home), tmp).unwrap_err()
+        )
     }
 
     #[test]
@@ -274,7 +306,11 @@ mod tests {
         let dirs = dirs();
         let tmp = tmp(&dirs);
 
-        let allowed = removable_match(&dirs.home.join("work/feature"), &dirs.home, &tmp);
+        let allowed = removable_match(
+            &dirs.home.join("work/feature"),
+            &Home::resolve(&dirs.home),
+            &tmp,
+        );
 
         assert_eq!(allowed.unwrap(), Allowed::InsideHome);
     }
@@ -286,7 +322,7 @@ mod tests {
         let entry = tmp.root.join("claude-501/project/session");
         fs::create_dir_all(&entry).unwrap();
 
-        let allowed = removable_match(&entry, &dirs.home, &tmp);
+        let allowed = removable_match(&entry, &Home::resolve(&dirs.home), &tmp);
 
         assert_eq!(allowed.unwrap(), Allowed::InsideTmp { entry });
     }

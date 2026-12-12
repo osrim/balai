@@ -237,7 +237,7 @@ fn read_folder(folder: &Path, seen: &Seen) -> Listing {
     listing
 }
 
-fn allocated(metadata: &Metadata) -> u64 {
+pub fn allocated(metadata: &Metadata) -> u64 {
     metadata.blocks() * 512
 }
 
