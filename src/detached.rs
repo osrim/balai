@@ -368,19 +368,28 @@ mod tests {
     }
 
     #[test]
-    fn answers_a_command_that_exits_at_once_within_milliseconds() {
-        let fastest = (0..5)
-            .map(|_| {
-                let started = Instant::now();
+    fn answers_a_command_that_exits_at_once_about_as_fast_as_a_plain_spawn() {
+        let timed = |call: &dyn Fn()| {
+            let started = Instant::now();
+            call();
+            started.elapsed()
+        };
+        let (mut detached, mut plain) = (Duration::MAX, Duration::MAX);
+        for _ in 0..10 {
+            detached = detached.min(timed(&|| {
                 run(&mut Command::new("/usr/bin/true"), LONG, || false)
                     .unwrap()
                     .expect("an answer");
-                started.elapsed()
-            })
-            .min()
-            .unwrap();
+            }));
+            plain = plain.min(timed(&|| {
+                Command::new("/usr/bin/true").output().unwrap();
+            }));
+        }
 
-        assert!(fastest < Duration::from_millis(10), "{fastest:?}");
+        assert!(
+            detached < plain + Duration::from_millis(5),
+            "detached {detached:?}, plain {plain:?}"
+        );
     }
 
     #[test]
