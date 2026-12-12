@@ -638,7 +638,7 @@ fn judge(
                 reason: format!("{refusal:#}"),
             });
         }
-        match worktree_removal::has_submodules(&identity.path, &git_dir, &files.staged) {
+        match worktree_removal::has_submodules(&identity.path, &git_dir, &files.gitlinks) {
             Ok(false) if outside => verdict.reasons.push(ReviewReason::OutsideScanFolders),
             Ok(false) => return Judged::Remove(identity),
             Ok(true) => verdict.reasons.push(ReviewReason::Submodules),
@@ -1083,8 +1083,8 @@ fn has_recent_git_state(git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
 struct Files {
     /// Any untracked file that isn't ignored.
     untracked: bool,
-    /// The index entries as `git ls-files --stage -z` gives them.
-    staged: Vec<u8>,
+    /// The gitlink entries of the index, as `git ls-files --stage -z` gives them.
+    gitlinks: Vec<u8>,
 }
 
 /// The worktree's files, or `None` when one changed after `cutoff`.
@@ -1100,7 +1100,7 @@ fn idle_files(worktree: &Path, cutoff: SystemTime) -> Result<Option<Files>> {
     ]))?;
     let mut files = Files {
         untracked: false,
-        staged: Vec::new(),
+        gitlinks: Vec::new(),
     };
     let mut names = Vec::new();
     for entry in listed.split(|byte| *byte == 0) {
@@ -1112,8 +1112,10 @@ fn idle_files(worktree: &Path, cutoff: SystemTime) -> Result<Option<Files>> {
             names.push(rest);
         } else if let Some(tab) = rest.iter().position(|byte| *byte == b'\t') {
             names.push(&rest[tab + 1..]);
-            files.staged.extend_from_slice(rest);
-            files.staged.push(0);
+            if rest.starts_with(b"160000 ") {
+                files.gitlinks.extend_from_slice(rest);
+                files.gitlinks.push(0);
+            }
         }
     }
     // shortcut: the idle check uses surviving file mtimes, so it cannot date deletions.

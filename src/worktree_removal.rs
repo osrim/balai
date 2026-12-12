@@ -46,7 +46,8 @@ pub fn has_changes(worktree: &Path) -> Result<bool> {
 }
 
 /// Mirrors the check behind git refusing `worktree remove` without `--force` for submodules;
-/// `staged` is the worktree's index as `git ls-files --stage -z` gives it.
+/// `staged` holds every gitlink entry of the worktree's index, as `git ls-files --stage -z`
+/// gives it.
 pub fn has_submodules(worktree: &Path, git_dir: &Path, staged: &[u8]) -> Result<bool> {
     Ok(has_module_store(git_dir)? || !initialized_submodules(worktree, staged)?.is_empty())
 }
