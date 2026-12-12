@@ -2,7 +2,7 @@
 Worktrees
   ? 2 need your decision  2.5 MB
   - pull requests: gh isn't logged in to github.com
-    2 worktrees wait for your decision
+    2 worktrees without a pull request check
     hint: run gh auth login, then run balai again
   - folder not found: ~/code
     hint: fix scan_folders in ~/.config/balai/config.toml

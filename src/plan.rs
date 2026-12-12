@@ -708,12 +708,8 @@ pub fn write_skipped_checks(
         write_skipped_check(f, decision, &check.cause(home))?;
         match check {
             SkippedCheck::PullRequests { worktrees, .. } => {
-                let wait = if *worktrees == 1 { "waits" } else { "wait" };
-                writeln!(
-                    f,
-                    "  {} {wait} for your decision",
-                    count(*worktrees, "worktree")
-                )?;
+                let worktrees = count(*worktrees, "worktree");
+                writeln!(f, "  {worktrees} without a pull request check")?;
             }
             SkippedCheck::ToolConfigUnreadable(failed_read) => {
                 for line in failed_read.lines().iter().skip(1) {
@@ -1742,14 +1738,16 @@ correct access rights\nand the repository exists."
 
             assert_eq!(
                 skipped_checks(vec![pull_requests(cause, 3)], CONFIG, Decision::PLAIN),
-                format!("- pull requests: {worded}\n  3 worktrees wait for your decision\n{hint}"),
+                format!(
+                    "- pull requests: {worded}\n  3 worktrees without a pull request check\n{hint}"
+                ),
                 "{cause:?}"
             );
         }
     }
 
     #[test]
-    fn one_worktree_stays_under_review_in_the_singular() {
+    fn one_worktree_without_a_pull_request_check_is_counted_in_the_singular() {
         let shown = skipped_checks(
             vec![pull_requests(PullRequestSkip::BranchNotUtf8, 1)],
             CONFIG,
@@ -1758,7 +1756,7 @@ correct access rights\nand the repository exists."
 
         assert_eq!(
             shown,
-            "- pull requests: branch name isn't valid UTF-8\n  1 worktree waits for your decision\n  \
+            "- pull requests: branch name isn't valid UTF-8\n  1 worktree without a pull request check\n  \
 hint: rename the branch with git branch -m, then run balai again\n"
         );
     }

@@ -1481,7 +1481,7 @@ fn reports_once_that_gh_is_not_installed_with_the_worktrees_affected() {
         skipped_checks(&listing),
         [
             "  - pull requests: gh isn't installed",
-            "    2 worktrees wait for your decision",
+            "    2 worktrees without a pull request check",
             "    hint: install gh from https://cli.github.com or add it to PATH, then run balai again",
         ],
         "{listing}"
@@ -1503,7 +1503,7 @@ fn checks_the_gh_login_once_per_run_and_reports_it() {
         skipped_checks(&listing),
         [
             "  - pull requests: gh isn't logged in to github.com",
-            "    2 worktrees wait for your decision",
+            "    2 worktrees without a pull request check",
             "    hint: run gh auth login, then run balai again",
         ],
         "{listing}"
@@ -2129,7 +2129,7 @@ hint: check your network, or run git -C {} fetch origin main",
     assert_eq!(
         skipped(&listing),
         "  - pull requests: gh auth status got no answer within 1 s\n    \
-1 worktree waits for your decision\n    hint: run gh auth status, then run balai again\n"
+1 worktree without a pull request check\n    hint: run gh auth status, then run balai again\n"
     );
     assert!(
         line_for(&fixture, &listing, &second_worktree).ends_with("  no PR check on gitlab.example"),
