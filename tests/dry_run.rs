@@ -654,6 +654,28 @@ fn plans_a_repository_under_its_main_checkout_when_a_linked_worktree_sorts_first
 }
 
 #[test]
+fn lists_no_worktrees_of_a_repository_without_linked_worktrees() {
+    let fixture = Fixture::new();
+    let alone = fixture.repo("alone");
+    let repo = fixture.repo("app");
+    fixture.idle_worktree(&repo, "feature");
+    let log = fixture.log_git_calls();
+
+    fixture.listing();
+
+    let calls = fs::read_to_string(log).expect("git call log");
+    assert_eq!(
+        calls_in(&calls, &alone),
+        ["rev-parse --path-format=absolute --git-common-dir"],
+        "{calls}"
+    );
+    assert!(
+        calls_in(&calls, &repo).contains(&"worktree list --porcelain -z"),
+        "{calls}"
+    );
+}
+
+#[test]
 fn resolves_the_folders_under_a_scan_folder_at_once_and_keeps_their_sorted_order() {
     let fixture = Fixture::new();
     let code = fixture.code_scan_folder();

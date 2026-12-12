@@ -87,7 +87,7 @@ pub fn plan(
         .filter_map(|scan_folder| scan_folder.path.canonicalize().ok())
         .collect();
     let listings = pool::each(repositories, |repo| {
-        let entries = list(&repo.main);
+        let entries = list_found(&repo);
         Listing::new(repo.main, entries, &resolved_scan_folders)
     });
     plan_listings(
@@ -836,6 +836,34 @@ struct Entry {
     identity: Identity,
     locked: Option<String>,
     prunable: bool,
+}
+
+/// Lists the main worktree alone, without git, when the repository holds no worktree record.
+fn list_found(repo: &Found) -> Result<Vec<Entry>> {
+    if may_have_linked_worktrees(repo) {
+        return list(&repo.main);
+    }
+    Ok(vec![Entry {
+        identity: Identity {
+            path: repo.main.clone(),
+            repo: repo.main.clone(),
+            head: None,
+            reference: None,
+        },
+        locked: None,
+        prunable: false,
+    }])
+}
+
+/// A bare repository, or a `worktrees` folder that holds anything, leaves the answer to git.
+fn may_have_linked_worktrees(repo: &Found) -> bool {
+    if repo.common_dir != repo.main.join(".git") {
+        return true;
+    }
+    match fs::read_dir(repo.common_dir.join("worktrees")) {
+        Ok(mut records) => records.next().is_some(),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
 }
 
 fn list(repo: &Path) -> Result<Vec<Entry>> {
