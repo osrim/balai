@@ -154,7 +154,7 @@ impl Target for WorktrunkTrash<'_> {
             ));
         }
         if !self.skipped_checks.is_empty() {
-            sections.push(Section::new(Heading::Plain, |f, decision| {
+            sections.push(Section::new(Heading::Skipped, |f, decision| {
                 plan::write_skipped_checks(
                     f,
                     decision,

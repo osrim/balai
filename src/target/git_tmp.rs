@@ -190,7 +190,7 @@ impl Target for GitTmp<'_> {
             ));
         }
         if !self.skipped_checks.is_empty() {
-            sections.push(Section::new(Heading::Plain, |f, decision| {
+            sections.push(Section::new(Heading::Skipped, |f, decision| {
                 plan::write_skipped_checks(
                     f,
                     decision,
@@ -689,5 +689,23 @@ mod tests {
                 .starts_with("\nLeftover git fetch files\n  x ~/code/app/.git/objects/pack: can't read the folder"),
             "{listing}"
         );
+    }
+
+    #[test]
+    fn the_outcome_after_the_plan_view_repeats_the_skipped_discovery_checks() {
+        let home = Home::new();
+        let skipped = Plan {
+            skipped_checks: vec![SkippedCheck::ScanFolderNotFound(home.home.join("code"))],
+            ..Plan::default()
+        };
+        let tmp = GitTmp::new(Vec::new(), skipped, &home.home, Path::new("config.toml"));
+        let after_the_plan_view = View {
+            plan_view: true,
+            ..VIEW
+        };
+
+        let outcome = render(&*tmp.outcome(after_the_plan_view));
+
+        assert!(outcome.contains("folder not found: ~/code"), "{outcome}");
     }
 }
