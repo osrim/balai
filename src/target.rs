@@ -57,6 +57,18 @@ pub enum Detail {
     Verbose,
 }
 
+/// The thread `plan_all` plans a target on.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PlansOn {
+    /// The caller's thread, with live progress.
+    Caller,
+    /// A thread of its own, for a target that mostly waits on external programs.
+    OwnThread,
+    /// One thread for every local filesystem target, which plan in turn.
+    #[default]
+    SharedThread,
+}
+
 /// A kind of thing balai cleans. A run plans it and lists the plan, then applies the plan and
 /// sums up the outcome; a dry run stops after the listing.
 pub trait Target: Send {
@@ -65,9 +77,8 @@ pub trait Target: Send {
     /// Whether the target cleans inside repositories, which `--repo` limits; `--repo` leaves out
     /// every other target.
     fn in_repositories(&self) -> bool;
-    /// Whether planning mostly waits on external programs rather than reading the filesystem.
-    fn waits_on_external(&self) -> bool {
-        false
+    fn plans_on(&self) -> PlansOn {
+        PlansOn::SharedThread
     }
     /// Finds the candidates and measures their sizes.
     fn plan(&mut self, progress: &dyn Progress);
@@ -124,29 +135,33 @@ impl Render for Outcome<'_> {
     }
 }
 
-/// Plans the first target here, each external one on its own thread, and the rest in turn on one more.
+/// Plans each target on the thread its `plans_on` names, in its own progress slot.
 pub fn plan_all(targets: Vec<&mut Box<dyn Target + '_>>, progress: &dyn Progress) {
     let ordered = Ordered::new(progress, targets.len());
     let plan = |index: usize, target: &mut Box<dyn Target + '_>| {
         target.plan(&ordered.slot(index));
         ordered.complete(index);
     };
-    let mut targets = targets.into_iter().enumerate();
-    let first = targets.next();
-    let (external, local): (Vec<_>, Vec<_>) =
-        targets.partition(|(_, target)| target.waits_on_external());
+    let mut on_caller = Vec::new();
+    let mut on_shared_thread = Vec::new();
     thread::scope(|scope| {
-        for (index, target) in external {
-            scope.spawn(move || plan(index, target));
+        for (index, target) in targets.into_iter().enumerate() {
+            match target.plans_on() {
+                PlansOn::Caller => on_caller.push((index, target)),
+                PlansOn::OwnThread => {
+                    scope.spawn(move || plan(index, target));
+                }
+                PlansOn::SharedThread => on_shared_thread.push((index, target)),
+            }
         }
-        if !local.is_empty() {
+        if !on_shared_thread.is_empty() {
             scope.spawn(move || {
-                for (index, target) in local {
+                for (index, target) in on_shared_thread {
                     plan(index, target);
                 }
             });
         }
-        if let Some((index, target)) = first {
+        for (index, target) in on_caller {
             plan(index, target);
         }
     });
@@ -479,7 +494,7 @@ mod tests {
     struct Fake {
         name: &'static str,
         in_repositories: bool,
-        waits_on_external: bool,
+        plans_on: PlansOn,
         plan_failures: Vec<Failure>,
         removal_failures: Vec<Failure>,
         /// Each planned target's name and the thread it planned on.
@@ -522,8 +537,8 @@ mod tests {
             self.in_repositories
         }
 
-        fn waits_on_external(&self) -> bool {
-            self.waits_on_external
+        fn plans_on(&self) -> PlansOn {
+            self.plans_on
         }
 
         fn plan(&mut self, _: &dyn Progress) {
@@ -864,14 +879,14 @@ mod tests {
         );
     }
 
-    fn planning(targets: &[(&'static str, bool)]) -> Vec<(&'static str, ThreadId)> {
+    fn planning(targets: &[(&'static str, PlansOn)]) -> Vec<(&'static str, ThreadId)> {
         let planned_on = Arc::default();
         let mut targets: Vec<Box<dyn Target>> = targets
             .iter()
-            .map(|&(name, waits_on_external)| {
+            .map(|&(name, plans_on)| {
                 Box::new(Fake {
                     name,
-                    waits_on_external,
+                    plans_on,
                     planned_on: Arc::clone(&planned_on),
                     ..Fake::default()
                 }) as Box<dyn Target>
@@ -882,51 +897,61 @@ mod tests {
     }
 
     #[test]
-    fn the_first_target_plans_here_each_external_one_on_its_own_thread_and_the_rest_in_turn_on_one()
-    {
-        let planned_on = planning(&[
-            ("worktrees", false),
-            ("worktrunk-trash", false),
-            ("containers", true),
-            ("git-tmp", false),
-            ("brew-autoremove", true),
-            ("codex-tmp", false),
-        ]);
-        let thread_of = |name| {
-            planned_on
-                .iter()
-                .find(|&&(planned, _)| planned == name)
-                .map(|&(_, thread)| thread)
-                .unwrap()
-        };
-        let here = thread::current().id();
-        let local = thread_of("worktrunk-trash");
-        let containers = thread_of("containers");
-        let brew = thread_of("brew-autoremove");
+    fn worktrees_plan_here_each_external_target_on_its_own_thread_and_the_rest_in_turn_on_one() {
+        let worktrees = ("worktrees", PlansOn::Caller);
+        let others = [
+            ("worktrunk-trash", PlansOn::SharedThread),
+            ("containers", PlansOn::OwnThread),
+            ("git-tmp", PlansOn::SharedThread),
+            ("brew-autoremove", PlansOn::OwnThread),
+            ("codex-tmp", PlansOn::SharedThread),
+        ];
+        let first = [&[worktrees][..], &others].concat();
+        let held_last = [&others[..], &[worktrees]].concat();
+        let omitted = others.to_vec();
+        for targets in [first, held_last, omitted] {
+            let planned_on = planning(&targets);
+            let thread_of = |name| {
+                planned_on
+                    .iter()
+                    .find(|&&(planned, _)| planned == name)
+                    .map(|&(_, thread)| thread)
+                    .unwrap()
+            };
+            let names_on = |thread| -> Vec<_> {
+                planned_on
+                    .iter()
+                    .filter(|&&(_, planned)| planned == thread)
+                    .map(|&(name, _)| name)
+                    .collect()
+            };
+            let here = thread::current().id();
+            let local = thread_of("worktrunk-trash");
+            let threads = [
+                here,
+                local,
+                thread_of("containers"),
+                thread_of("brew-autoremove"),
+            ];
 
-        assert_eq!(thread_of("worktrees"), here);
-        assert_eq!(thread_of("git-tmp"), local);
-        assert_eq!(thread_of("codex-tmp"), local);
-        let threads = [here, local, containers, brew];
-        for (index, thread) in threads.iter().enumerate() {
-            assert!(!threads[index + 1..].contains(thread), "{planned_on:?}");
+            for (index, thread) in threads.iter().enumerate() {
+                assert!(!threads[index + 1..].contains(thread), "{planned_on:?}");
+            }
+            let expected_here: &[&str] = if targets.contains(&worktrees) {
+                &["worktrees"]
+            } else {
+                &[]
+            };
+            assert_eq!(names_on(here), expected_here, "{targets:?}");
+            assert_eq!(names_on(local), ["worktrunk-trash", "git-tmp", "codex-tmp"]);
         }
-        let on_the_local_thread: Vec<_> = planned_on
-            .iter()
-            .filter(|&&(_, thread)| thread == local)
-            .map(|&(name, _)| name)
-            .collect();
-        assert_eq!(
-            on_the_local_thread,
-            ["worktrunk-trash", "git-tmp", "codex-tmp"]
-        );
     }
 
     #[test]
     fn a_panic_while_planning_on_another_thread_reaches_the_caller() {
-        for waits_on_external in [true, false] {
+        for plans_on in [PlansOn::OwnThread, PlansOn::SharedThread] {
             let planned = std::panic::catch_unwind(|| {
-                planning(&[("worktrees", false), ("panics", waits_on_external)])
+                planning(&[("worktrees", PlansOn::Caller), ("panics", plans_on)])
             });
 
             assert!(planned.is_err());

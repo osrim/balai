@@ -260,10 +260,10 @@ pub fn allocated(metadata: &Metadata) -> u64 {
 
 /// A folder can repeat through an alias such as a firmlink.
 #[derive(Default)]
-struct Seen(Mutex<HashSet<(u64, u64)>>);
+pub struct Seen(Mutex<HashSet<(u64, u64)>>);
 
 impl Seen {
-    fn first_sight(&self, metadata: &Metadata) -> bool {
+    pub fn first_sight(&self, metadata: &Metadata) -> bool {
         let may_repeat = metadata.is_dir() || metadata.nlink() > 1;
         !may_repeat || self.insert((metadata.dev(), metadata.ino()))
     }
@@ -484,16 +484,7 @@ mod tests {
             fs::write(root.join("cafe\u{301}"), "decomposed").unwrap();
             fs::create_dir_all(root.join("名前/empty")).unwrap();
             fs::write(root.join("名前/ünïcödé"), vec![1u8; 9_000]).unwrap();
-            fs::write(root.join("plain.txt"), "compress me ".repeat(10_000)).unwrap();
-            let compressed = root.join("compressed.txt");
-            run(
-                "ditto",
-                &[
-                    "--hfsCompression".as_ref(),
-                    root.join("plain.txt").as_os_str(),
-                    compressed.as_os_str(),
-                ],
-            );
+            compressed_file(&root.join("compressed.txt"));
             run(
                 "cp",
                 &[
@@ -512,6 +503,35 @@ mod tests {
                     data.as_os_str(),
                 ],
             );
+        }
+
+        /// Writes the decmpfs attribute by hand, because `ditto --hfsCompression` no longer compresses.
+        fn compressed_file(path: &Path) {
+            let content = "compress me ".repeat(300);
+            let mut decmpfs = b"fpmc".to_vec();
+            decmpfs.extend(3u32.to_le_bytes()); // the content sits in the attribute
+            decmpfs.extend((content.len() as u64).to_le_bytes());
+            decmpfs.push(0xff); // the content that follows is stored as is
+            decmpfs.extend(content.as_bytes());
+            let hex: String = decmpfs.iter().map(|byte| format!("{byte:02x}")).collect();
+            fs::File::create(path).unwrap();
+            run(
+                "xattr",
+                &[
+                    "-wx".as_ref(),
+                    "com.apple.decmpfs".as_ref(),
+                    hex.as_ref(),
+                    path.as_os_str(),
+                ],
+            );
+            run("chflags", &["compressed".as_ref(), path.as_os_str()]);
+
+            let metadata = fs::symlink_metadata(path).unwrap();
+            assert_ne!(
+                std::os::macos::fs::MetadataExt::st_flags(&metadata) & libc::UF_COMPRESSED,
+                0
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), content);
         }
 
         fn walk(root: &Path, read: impl Fn(&Path, &Seen) -> Listing) -> Size {

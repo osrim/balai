@@ -138,14 +138,13 @@ impl Target for Paths<'_> {
         let home = safety::Home::resolve(self.home);
         let inspected = pool::each(matches, |path| {
             let allowed = safety::removable_match(&path, &home, tmp);
-            let eligible = match allowed {
+            let size = match allowed {
                 Ok(_) => eligible(&path, files_only, cutoff),
                 Err(_) => None,
             };
-            (path, allowed, eligible)
+            (path, allowed, size)
         });
-        let mut folders = Vec::new();
-        for (path, allowed, eligible) in inspected {
+        for (path, allowed, size) in inspected {
             let allowed = match allowed {
                 Ok(allowed) => allowed,
                 Err(refusal) => {
@@ -156,7 +155,7 @@ impl Target for Paths<'_> {
                     continue;
                 }
             };
-            let Some(eligible) = eligible else {
+            let Some(size) = size else {
                 continue;
             };
             if self
@@ -183,13 +182,6 @@ impl Target for Paths<'_> {
                     }
                 }
             }
-            let size = match eligible {
-                Eligible::Folder => {
-                    folders.push(self.candidates.len());
-                    Size::ZERO
-                }
-                Eligible::Entry(size) => size,
-            };
             self.candidates.push(Candidate { path, size });
         }
         if self.candidates.is_empty() {
@@ -199,17 +191,7 @@ impl Target for Paths<'_> {
             activity: progress::MEASURING,
             items: self.items(),
         });
-        (0..self.candidates.len())
-            .filter(|index| folders.binary_search(index).is_err())
-            .for_each(|index| progress.finished(index));
-        let paths: Vec<&Path> = folders
-            .iter()
-            .map(|&index| &*self.candidates[index].path)
-            .collect();
-        let sizes = size::measure_each(&paths, |item| progress.finished(folders[item]));
-        for (&index, size) in folders.iter().zip(sizes) {
-            self.candidates[index].size = size;
-        }
+        (0..self.candidates.len()).for_each(|index| progress.finished(index));
         let measured = self.noun.count(self.candidates.len());
         progress.end(End::Done(format!("Measured {measured} · {}", self.total())));
     }
@@ -375,45 +357,46 @@ fn hex(digits: &[u8]) -> Option<u8> {
     u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
-/// What the one read of an eligible match learned.
-enum Eligible {
-    /// Measured after the plan, with the other folders.
-    Folder,
-    /// Anything else, with the space it takes on disk.
-    Entry(Size),
-}
-
-/// Whether the target may remove `path`, read once without following a symlink: of the type the
-/// target removes, with no socket at or inside it, and nothing in it changed since `cutoff`.
-fn eligible(path: &Path, files_only: bool, cutoff: SystemTime) -> Option<Eligible> {
+/// The space `path` takes on disk when the target may remove it, read once without following a
+/// symlink: of the type the target removes, with no socket at or inside it, and nothing in it
+/// changed since `cutoff`.
+fn eligible(path: &Path, files_only: bool, cutoff: SystemTime) -> Option<Size> {
     let metadata = fs::symlink_metadata(path).ok()?;
-    if (files_only && !metadata.is_file()) || !quiet(path, &metadata, cutoff) {
+    if files_only && !metadata.is_file() {
         return None;
     }
-    Some(match metadata.is_dir() {
-        true => Eligible::Folder,
-        false => Eligible::Entry(Size {
-            bytes: size::allocated(&metadata),
-            is_lower_bound: false,
-        }),
+    let mut bytes = 0;
+    quiet(path, &metadata, cutoff, &size::Seen::default(), &mut bytes).then_some(Size {
+        bytes,
+        is_lower_bound: false,
     })
 }
 
-/// Whether neither `path` nor anything inside it is a socket or changed since `cutoff`; what balai
-/// can't read counts as changed.
-fn quiet(path: &Path, metadata: &fs::Metadata, cutoff: SystemTime) -> bool {
+/// Whether neither `path` nor anything inside it is a socket or changed since `cutoff`, adding to
+/// `bytes` what it takes on disk as `size::measure_each` counts it; what balai can't read counts
+/// as changed.
+fn quiet(
+    path: &Path,
+    metadata: &fs::Metadata,
+    cutoff: SystemTime,
+    seen: &size::Seen,
+    bytes: &mut u64,
+) -> bool {
     if metadata.file_type().is_socket() || !metadata.modified().is_ok_and(|time| time < cutoff) {
         return false;
     }
+    if !seen.first_sight(metadata) {
+        return true;
+    }
+    *bytes += size::allocated(metadata);
     if !metadata.is_dir() {
         return true;
     }
-    fs::read_dir(path).is_ok_and(|mut entries| {
-        entries.all(|entry| {
-            entry.is_ok_and(|entry| {
-                entry
-                    .metadata()
-                    .is_ok_and(|metadata| quiet(&entry.path(), &metadata, cutoff))
+    safety::children(path).is_ok_and(|children| {
+        children.into_iter().all(|child| {
+            child.is_ok_and(|child| {
+                fs::symlink_metadata(&child)
+                    .is_ok_and(|metadata| quiet(&child, &metadata, cutoff, seen, bytes))
             })
         })
     })
@@ -430,8 +413,8 @@ pub(super) fn unchanged_since(path: &Path, cutoff: SystemTime) -> bool {
         if !metadata.is_dir() {
             return Ok(true);
         }
-        for entry in fs::read_dir(path)? {
-            if !unchanged_since(&entry?.path(), cutoff) {
+        for child in safety::children(path)? {
+            if !unchanged_since(&child?, cutoff) {
                 return Ok(false);
             }
         }
@@ -860,6 +843,27 @@ mod tests {
 
         assert_eq!(candidates(&paths, &home), ["logs/provider.log"]);
         assert_eq!(paths.candidates[0].size.to_string(), "4.1 kB");
+    }
+
+    #[test]
+    fn a_folder_is_planned_at_the_size_a_measure_gives_counting_a_hard_link_once() {
+        let home = Home::new();
+        let file = home.file("logs/provider/deep/events.log", 10_000, OLD);
+        fs::hard_link(&file, home.home.join("logs/provider/events.log")).unwrap();
+        home.file("logs/provider/old.log", 10, OLD);
+        for folder in ["logs/provider/deep", "logs/provider"] {
+            age_path(&home.home.join(folder), OLD);
+        }
+        let target = home.target(&["logs/*"]);
+
+        let paths = planned(&target, &home);
+
+        let folder = home.home.join("logs/provider");
+        assert_eq!(candidates(&paths, &home), ["logs/provider"]);
+        assert_eq!(
+            paths.candidates[0].size,
+            size::measure_each(&[&*folder], drop)[0]
+        );
     }
 
     #[test]
