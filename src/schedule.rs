@@ -102,7 +102,7 @@ pub fn read(home: &Path) -> Result<Option<Schedule>> {
         None => bail!(Hinted::new(
             format!("can't read the automatic run's settings in {shown}"),
             format!(
-                "run launchctl bootout {}/{LABEL}, remove the file, then run balai setup again",
+                "run launchctl bootout {}/{LABEL}, remove the file, then run balai settings again",
                 domain()
             ),
         )),

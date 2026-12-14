@@ -177,7 +177,7 @@ fn a_dry_run_reports_a_closed_stdout_pipe() {
 }
 
 #[test]
-fn a_missing_config_names_its_path_and_hints_at_setup() {
+fn a_missing_config_names_its_path_and_hints_at_settings() {
     let output = Env::new().balai(&["clean", "--dry-run"]);
 
     let lines = error_lines(&output);
@@ -188,7 +188,7 @@ fn a_missing_config_names_its_path_and_hints_at_setup() {
     );
     assert_eq!(
         hint(&lines),
-        Some("run balai setup to choose where your repositories are")
+        Some("run balai settings to choose where your repositories are")
     );
 }
 
@@ -509,7 +509,7 @@ fn a_mistyped_flag_exits_2_with_clap_styled_tip() {
 }
 
 #[test]
-fn completion_prints_a_script_that_completes_clean_and_its_flags() {
+fn completion_prints_a_script_that_completes_the_commands_and_clean_s_flags() {
     for (shell, registers) in [
         ("zsh", "#compdef balai"),
         ("bash", "complete -F _balai"),
@@ -520,9 +520,10 @@ fn completion_prints_a_script_that_completes_clean_and_its_flags() {
         let script = stdout(&output);
         assert!(output.status.success(), "{shell}: {}", stderr(&output));
         assert!(script.contains(registers), "{shell}: {script}");
-        for word in ["clean", "dry-run", "verbose", "repo"] {
+        for word in ["clean", "settings", "dry-run", "verbose", "repo"] {
             assert!(script.contains(word), "{shell} lacks {word}: {script}");
         }
+        assert!(!script.contains("setup"), "{shell}: {script}");
     }
 }
 
@@ -541,6 +542,18 @@ fn completion_for_an_unknown_shell_is_a_usage_error() {
 #[test]
 fn unknown_command_fails() {
     assert!(!Env::new().balai(&["sweep"]).status.success());
+}
+
+#[test]
+fn setup_is_an_unknown_command_with_no_alias_for_settings() {
+    let output = Env::new().balai(&["setup"]);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).starts_with("error: unrecognized subcommand 'setup'"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]

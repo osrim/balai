@@ -656,7 +656,7 @@ impl<'a> Listing<'a> {
             }));
         }
         let empty = if self.found_no_repository() {
-            "No repositories found: run balai setup to choose where to look"
+            "No repositories found: run balai settings to choose where to look"
         } else {
             "No worktrees to clean"
         };
@@ -2678,7 +2678,7 @@ x /Volumes/work: Permission denied (os error 13)\n"
         assert_eq!(
             shown,
             "\nWorktrees\n\
-             \x20 o No repositories found: run balai setup to choose where to look\n\
+             \x20 o No repositories found: run balai settings to choose where to look\n\
              \x20 - folder not found: ~/code\n\
              \x20   hint: fix scan_folders in ~/.config/balai/config.toml\n\
              \x20 - no repositories 1 level down: ~/empty\n\

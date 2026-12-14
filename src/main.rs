@@ -30,7 +30,7 @@ mod safety;
 mod schedule;
 mod scope;
 mod screen;
-mod setup;
+mod settings;
 mod size;
 mod style;
 mod target;
@@ -58,7 +58,7 @@ fn main() -> ExitCode {
     let ran = match cli::parse(stdout, stderr).command {
         None => home::run(&env, &mut screen),
         Some(Command::Clean(args)) => run::clean(&args, &env, &mut screen).map(Cleaned::code),
-        Some(Command::Setup) => setup::run(&env, &mut screen),
+        Some(Command::Settings) => settings::run(&env, &mut screen),
         Some(Command::Completion { shell }) => print_completion(shell),
     };
     let exit_code = ran.unwrap_or_else(|error| {

@@ -1,4 +1,4 @@
-//! `balai setup`, driven on a pty with the home folder and config in a temp folder.
+//! `balai settings`, driven on a pty with the home folder and config in a temp folder.
 
 mod fixture;
 mod pty;
@@ -34,7 +34,7 @@ fn launchctl_log(fixture: &Fixture) -> PathBuf {
     fixture.root.join("launchctl.log")
 }
 
-/// The `launchctl` calls setup made, one per line, with `<uid>` for the user's id.
+/// The `launchctl` calls Settings made, one per line, with `<uid>` for the user's id.
 fn launchctl_calls(fixture: &Fixture) -> String {
     let uid = rustix::process::getuid().as_raw().to_string();
     fs::read_to_string(launchctl_log(fixture))
@@ -43,7 +43,7 @@ fn launchctl_calls(fixture: &Fixture) -> String {
         .replace(&fixture.root.display().to_string(), "<root>")
 }
 
-/// A fixture with no config and no weekly check, so setup makes its first run.
+/// A fixture with no config and no weekly check, so Settings makes its first run.
 fn first_run() -> Fixture {
     let fixture = Fixture::new();
     fs::remove_file(config_path(&fixture)).expect("remove the config");
@@ -62,9 +62,9 @@ fn stub_launchctl(fixture: &Fixture) {
     );
 }
 
-fn setup_on(fixture: &Fixture, pty: &Pty) -> Command {
+fn settings_on(fixture: &Fixture, pty: &Pty) -> Command {
     stub_launchctl(fixture);
-    let mut command = fixture.command(&["setup"]);
+    let mut command = fixture.command(&["settings"]);
     command
         .env("TERM", "xterm-256color")
         .env_remove("SSH_AUTH_SOCK")
@@ -84,11 +84,11 @@ fn plain(ended: &Ended) -> String {
 }
 
 #[test]
-fn setup_colours_its_welcome_explanations_and_what_it_saved() {
+fn settings_colours_its_welcome_explanations_and_what_it_saved() {
     let fixture = first_run();
     init_repo(&fixture.root.join("home/code/app"));
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -119,7 +119,7 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
     init_repo(&home.join("code/app"));
     init_repo(&home.join("code/lib"));
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -170,7 +170,7 @@ const DOWN: &str = "\x1b[B";
 fn turning_the_schedule_on_writes_and_loads_a_launch_agent_that_runs_an_unattended_run() {
     let fixture = Fixture::new();
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -254,7 +254,7 @@ fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_c
          older_than = \"30d\"\n",
     );
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -299,7 +299,7 @@ const SIGINT: i32 = 2;
 /// the fetch question.
 fn leave_at_the_fetch_question(fixture: &Fixture, keys: &str) -> Ended {
     let pty = Pty::open();
-    let command = setup_on(fixture, &pty);
+    let command = settings_on(fixture, &pty);
     let mut session = pty.spawn(command);
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
@@ -349,7 +349,7 @@ fn ctrl_c_leaves_with_nothing_saved_and_exit_130() {
 }
 
 #[test]
-fn ctrl_c_while_a_tool_cli_runs_ends_setup_and_the_cli() {
+fn ctrl_c_while_a_tool_cli_runs_ends_settings_and_the_cli() {
     let fixture = first_run();
     let ghq_log = fixture.root.join("ghq.log");
     fixture.write_script(
@@ -357,7 +357,7 @@ fn ctrl_c_while_a_tool_cli_runs_ends_setup_and_the_cli() {
         &format!("echo $$ >> \"{}\"\nexec /bin/sleep 60\n", ghq_log.display()),
     );
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
     let started = Instant::now();
     while fs::read_to_string(&ghq_log).unwrap_or_default().is_empty() {
@@ -387,7 +387,7 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
     let fixture = first_run();
     init_repo(&fixture.root.join("home/code/app"));
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -421,10 +421,10 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
 }
 
 #[test]
-fn with_no_folder_to_suggest_setup_asks_for_one_and_escape_leaves_with_nothing_saved() {
+fn with_no_folder_to_suggest_settings_asks_for_one_and_escape_leaves_with_nothing_saved() {
     let fixture = first_run();
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDER_FIELD);
@@ -441,7 +441,7 @@ fn with_no_folder_to_suggest_setup_asks_for_one_and_escape_leaves_with_nothing_s
 fn with_no_folder_to_suggest_an_empty_folder_goes_on_with_none() {
     let fixture = first_run();
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDER_FIELD);
@@ -472,7 +472,7 @@ fn the_home_scan_never_suggests_a_folder_never_suggest_leaves_out() {
     }
     fixture.write_config("scan_folders = []\nnever_suggest = [\"~/scratch/*\", \"~/archive\"]\n");
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -498,11 +498,11 @@ fn the_home_scan_never_suggests_a_folder_never_suggest_leaves_out() {
     assert!(!ended.output.contains("~/archive"), "{:?}", ended.output);
 }
 
-/// The screen when setup reaches the fetch question with `ssh_auth_sock` in its environment.
+/// The screen when Settings reaches the fetch question with `ssh_auth_sock` in its environment.
 fn fetch_step_with(ssh_auth_sock: &str) -> String {
     let fixture = Fixture::new();
     let pty = Pty::open();
-    let mut command = setup_on(&fixture, &pty);
+    let mut command = settings_on(&fixture, &pty);
     command.env("SSH_AUTH_SOCK", ssh_auth_sock);
     let mut session = pty.spawn(command);
     session.wait_for_question(FOLDERS_QUESTION);
@@ -546,22 +546,22 @@ fn a_shell_agent_other_than_launchds_gets_a_warning_that_points_to_identity_agen
 }
 
 #[test]
-fn setup_without_a_terminal_stops_with_an_error_and_writes_nothing() {
+fn settings_without_a_terminal_stops_with_an_error_and_writes_nothing() {
     let fixture = first_run();
 
-    let output = fixture.command(&["setup"]).output().expect("balai runs");
+    let output = fixture.command(&["settings"]).output().expect("balai runs");
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert_eq!(
         stderr,
-        "error: balai setup asks about each setting, so run it in a terminal\n\
-         hint: run balai setup in a terminal\n"
+        "error: balai settings asks about each setting, so run it in a terminal\n\
+         hint: run balai settings in a terminal\n"
     );
     assert!(!config_path(&fixture).exists());
 }
 
-/// A LaunchAgent as an earlier setup left it, with `/old/bin` as its `PATH` and `intervals` as
+/// A LaunchAgent as an earlier Settings left it, with `/old/bin` as its `PATH` and `intervals` as
 /// its `StartCalendarInterval` dicts.
 fn write_launch_agent(fixture: &Fixture, intervals: &[(Option<u8>, u8, u8)]) {
     let dicts: String = intervals
@@ -598,11 +598,11 @@ const WEEKDAYS_AT_NOON: [(Option<u8>, u8, u8); 5] = [
 ];
 
 #[test]
-fn setup_starts_on_the_schedule_the_launch_agent_holds_and_refreshes_its_environment() {
+fn settings_starts_on_the_schedule_the_launch_agent_holds_and_refreshes_its_environment() {
     let fixture = Fixture::new();
     write_launch_agent(&fixture, &[(None, 7, 30)]);
     let pty = Pty::open();
-    let mut command = setup_on(&fixture, &pty);
+    let mut command = settings_on(&fixture, &pty);
     command.env("XDG_CONFIG_HOME", fixture.root.join("home/.config"));
     let mut session = pty.spawn(command);
 
@@ -662,7 +662,7 @@ fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_u
     );
     fixture.write_config(&config);
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -701,7 +701,7 @@ const TIME_FIELD: &str = "? Time (24-hour):";
 fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_choices() {
     let fixture = Fixture::new();
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -742,11 +742,11 @@ fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_c
 }
 
 #[test]
-fn a_launch_agent_setup_did_not_write_stops_setup_before_it_asks() {
+fn a_launch_agent_settings_did_not_write_stops_settings_before_it_asks() {
     let fixture = Fixture::new();
     write_launch_agent(&fixture, &[(Some(1), 9, 0)]);
     let pty = Pty::with_size(120, 24);
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
 
     let ended = pty.spawn(command).finish();
 
@@ -757,7 +757,7 @@ fn a_launch_agent_setup_did_not_write_stops_setup_before_it_asks() {
         screen.contains(
             "error: can't read the automatic run's settings in ~/Library/LaunchAgents/io.github.osrim.balai.plist\n\
              hint: run launchctl bootout gui/<uid>/io.github.osrim.balai, remove the file, \
-             then run balai setup again"
+             then run balai settings again"
         ),
         "{screen}"
     );
@@ -765,10 +765,10 @@ fn a_launch_agent_setup_did_not_write_stops_setup_before_it_asks() {
 }
 
 #[test]
-fn a_launch_agent_launchd_refuses_fails_setup_with_launchctls_error() {
+fn a_launch_agent_launchd_refuses_fails_settings_with_launchctls_error() {
     let fixture = Fixture::new();
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     fixture.write_script(
         "launchctl",
         "[ \"$1\" = bootstrap ] || exit 0\necho 'Bootstrap failed: 5: Input/output error' >&2\nexit 5\n",
@@ -804,7 +804,7 @@ fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads
     write_launch_agent(&fixture, &WEEKDAYS_AT_NOON);
     let previous = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     fixture.write_script(
         "launchctl",
         &format!(
@@ -845,11 +845,11 @@ fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads
 }
 
 #[test]
-fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
+fn a_config_edited_while_settings_is_open_is_kept_and_settings_saves_nothing() {
     let fixture = Fixture::new();
     fixture.write_config("scan_folders = []\n\n[targets.worktrees]\nidle_days = 7\n");
     let pty = Pty::open();
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDER_FIELD);
@@ -869,8 +869,8 @@ fn a_config_edited_while_setup_is_open_is_kept_and_setup_saves_nothing() {
     assert_eq!(ended.status.code(), Some(1), "{screen}");
     assert!(
         ended.output.contains(
-            "~/.config/balai/config.toml changed while setup was open, so nothing was saved: \
-             run balai setup again"
+            "~/.config/balai/config.toml changed while Settings was open, so nothing was saved: \
+             run balai settings again"
         ),
         "{:?}",
         ended.output
@@ -889,7 +889,7 @@ fn a_tools_folder_starts_unchecked_and_saving_writes_the_date() {
     let home = fixture.root.join("home");
     init_repo(&home.join("conductor/workspaces/app/feature"));
     let pty = Pty::with_size(120, 24);
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -926,7 +926,7 @@ fn a_checked_tools_folder_is_written_with_its_depth() {
     let fixture = first_run();
     init_repo(&fixture.root.join("home/conductor/workspaces/app/feature"));
     let pty = Pty::with_size(120, 24);
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -943,8 +943,8 @@ fn a_checked_tools_folder_is_written_with_its_depth() {
     );
 }
 
-/// Runs setup on a config whose `~/conductor/workspaces` scan folder is too shallow, presses
-/// Space `spaces` times on its row, and returns the config setup saved.
+/// Opens Settings on a config whose `~/conductor/workspaces` scan folder is too shallow, presses
+/// Space `spaces` times on its row, and returns the config Settings saved.
 fn too_shallow_with(spaces: usize) -> (Ended, String) {
     let fixture = Fixture::new();
     let home = fixture.root.join("home");
@@ -955,7 +955,7 @@ fn too_shallow_with(spaces: usize) -> (Ended, String) {
         "scan_folders = [\n  \"~/conductor/workspaces\", # Conductor\n  \"~/code\", # mine\n]\n",
     );
     let pty = Pty::with_size(120, 24);
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
     session.wait_for_question(FOLDERS_QUESTION);
     for _ in 0..spaces {
@@ -1022,7 +1022,7 @@ fn space_keeps_a_too_shallow_scan_folders_depth_then_removes_it() {
 }
 
 #[test]
-fn a_tool_config_setup_cant_read_shows_dimmed_below_the_scan_folder_rows() {
+fn a_tool_config_settings_cant_read_shows_dimmed_below_the_scan_folder_rows() {
     let fixture = first_run();
     let home = fixture.root.join("home");
     init_repo(&home.join(".t3/worktrees/app/feature"));
@@ -1033,7 +1033,7 @@ fn a_tool_config_setup_cant_read_shows_dimmed_below_the_scan_folder_rows() {
     )
     .expect("T3 Code's settings");
     let pty = Pty::with_size(120, 24);
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -1065,7 +1065,7 @@ fn a_tool_cli_that_runs_past_2_seconds_falls_back_to_the_tools_config() {
     fs::write(home.join(".gitconfig"), "[ghq]\n\troot = ~/src\n").expect("git config");
     fixture.write_script("ghq", "/bin/sleep 3\necho /elsewhere\n");
     let pty = Pty::with_size(120, 24);
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDERS_QUESTION);
@@ -1080,7 +1080,7 @@ fn a_tool_cli_that_runs_past_2_seconds_falls_back_to_the_tools_config() {
 }
 
 #[test]
-fn a_tool_config_setup_cant_read_shows_dimmed_above_the_folder_field_with_no_rows() {
+fn a_tool_config_settings_cant_read_shows_dimmed_above_the_folder_field_with_no_rows() {
     let fixture = first_run();
     let home = fixture.root.join("home");
     fs::create_dir_all(home.join(".t3/userdata")).expect("T3 Code's userdata folder");
@@ -1090,7 +1090,7 @@ fn a_tool_config_setup_cant_read_shows_dimmed_above_the_folder_field_with_no_row
     )
     .expect("T3 Code's settings");
     let pty = Pty::with_size(120, 24);
-    let command = setup_on(&fixture, &pty);
+    let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
     session.wait_for_question(FOLDER_FIELD);

@@ -389,7 +389,7 @@ fn ctrl_c_in_the_plan_view_started_from_home_exits_with_130() {
 }
 
 #[test]
-fn a_first_run_opens_setup_in_place_of_the_home_screen() {
+fn a_first_run_opens_settings_in_place_of_the_home_screen() {
     let fixture = Fixture::new();
     fs::remove_file(fixture.config_path()).expect("remove the config");
     let pty = Pty::open();
@@ -473,17 +473,17 @@ fn clean_typed_directly_starts_at_the_cursor_and_clears_nothing() {
     assert!(!ended.output.contains("\x1b[H"), "{:?}", ended.output);
 }
 
-const TOO_SMALL: &str = "Make the window at least 52x10 (now 52x9).  Q Quit";
+const TOO_SMALL: &str = "Make the window at least 52x9 (now 52x8).  Q Quit";
 
-/// Opens the home screen without colour, shrinks the terminal to 52x9, where the screen wraps
-/// to 10 rows, and waits for the line that asks for a bigger window.
+/// Opens the home screen without colour, shrinks the terminal to 52x8, one row short of
+/// the screen, and waits for the line that asks for a bigger window.
 fn shrunk_home(fixture: &Fixture, vars: &[(&str, &str)]) -> pty::Session {
     let pty = Pty::open();
     let mut command = home_on(fixture, &pty);
     command.env("NO_COLOR", "1").envs(vars.iter().copied());
     let mut session = pty.spawn(command);
     session.wait_for_frame(QUIT_HINT);
-    session.set_size(52, 9);
+    session.set_size(52, 8);
     session.wait_for_frame(TOO_SMALL);
     session
 }
@@ -516,7 +516,7 @@ fn narrower_than_40_columns_the_short_line_names_the_rows_the_screen_needs_at_40
     session.wait_for_frame(QUIT_HINT);
 
     session.set_columns(36);
-    session.wait_for_frame("Need 40x12 (now 36x24).  Q Quit");
+    session.wait_for_frame("Need 40x11 (now 36x24).  Q Quit");
     session.send("q");
     let ended = session.finish();
 
@@ -547,7 +547,7 @@ fn the_too_small_line_is_ascii_without_colour_at_the_top_left() {
         let mut session = pty.spawn(command);
         session.wait_for_frame(QUIT_HINT);
         let before = session.written();
-        session.set_size(52, 9);
+        session.set_size(52, 8);
         session.wait_for_frame(TOO_SMALL);
         let drawn = session.output_since(before);
         session.send("q");
@@ -641,8 +641,8 @@ const FOLDERS_QUESTION: &str = "? Where are your repositories?";
 const SCHEDULE_QUESTION: &str = "? Clean automatically?";
 
 /// Opens the home screen without colour with `SSH_AUTH_SOCK` unset, and types each of `keys`
-/// until setup asks its first question.
-fn setup_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
+/// until Settings asks its first question.
+fn settings_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
     let pty = Pty::open();
     let mut command = home_on(fixture, &pty);
     command.env("NO_COLOR", "1").env_remove("SSH_AUTH_SOCK");
@@ -658,9 +658,9 @@ fn setup_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
 }
 
 #[test]
-fn setup_started_from_home_returns_home_after_saving() {
+fn settings_started_from_home_returns_home_after_saving() {
     let fixture = Fixture::new();
-    let mut session = setup_from_home(&fixture, &["2"]);
+    let mut session = settings_from_home(&fixture, &["2"]);
 
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
@@ -675,7 +675,7 @@ fn setup_started_from_home_returns_home_after_saving() {
 #[test]
 fn up_on_the_first_entry_selects_the_last() {
     let fixture = Fixture::new();
-    let mut session = setup_from_home(&fixture, &[UP, ENTER]);
+    let mut session = settings_from_home(&fixture, &[UP, ENTER]);
 
     session.press_until("q", HOME_HINT);
     session.send("q");
@@ -685,10 +685,10 @@ fn up_on_the_first_entry_selects_the_last() {
 }
 
 #[test]
-fn setup_started_from_home_returns_home_when_left_with_q_or_escape() {
+fn settings_started_from_home_returns_home_when_left_with_q_or_escape() {
     let fixture = Fixture::new();
     for leave in ["q", ESCAPE] {
-        let mut session = setup_from_home(&fixture, &[DOWN, ENTER]);
+        let mut session = settings_from_home(&fixture, &[DOWN, ENTER]);
 
         session.press_until(leave, HOME_HINT);
         session.send("q");
@@ -705,11 +705,11 @@ fn setup_started_from_home_returns_home_when_left_with_q_or_escape() {
 }
 
 #[test]
-fn ctrl_c_in_setup_started_from_home_exits_with_130_as_typed() {
+fn ctrl_c_in_settings_started_from_home_exits_with_130_as_typed() {
     let fixture = Fixture::new();
     let typed = {
         let pty = Pty::open();
-        let mut command = fixture.command(&["setup"]);
+        let mut command = fixture.command(&["settings"]);
         command
             .env("NO_COLOR", "1")
             .env("TERM", "xterm-256color")
@@ -728,7 +728,7 @@ fn ctrl_c_in_setup_started_from_home_exits_with_130_as_typed() {
     };
 
     for keys in [&["2"][..], &[DOWN, ENTER]] {
-        let mut session = setup_from_home(&fixture, keys);
+        let mut session = settings_from_home(&fixture, keys);
         session.send(CTRL_C);
         let ended = session.finish();
 
