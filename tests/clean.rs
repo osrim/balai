@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fixture::{Fixture, age_worktree, commit, git, idle_worktree_at, init_repo, run, trash_entry};
-use pty::{Ended, Pty, QUIT_HINT, Session};
+use pty::{Ended, Pty, QUIT_HINT, Session, assert_snapshot};
 use rustix::termios::LocalModes;
 
 const MERGED_QUESTION: &str = "? Remove 1 merged worktree (";
@@ -1062,11 +1062,6 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
         ["  · Didn't run mise prune --yes"],
         "{screen}"
     );
-    assert_eq!(
-        summary.last().map(String::as_str),
-        Some("Freed  at least 0 B"),
-        "{screen}"
-    );
 }
 
 #[test]
@@ -1170,11 +1165,29 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
     );
 }
 
+/// The summary on screen, with the merged worktree's size, which depends on the fixture's path,
+/// as `<size>`.
+fn summary_on_screen(ended: &Ended) -> String {
+    let lines: Vec<String> = ended
+        .screen
+        .lines()
+        .into_iter()
+        .skip_while(|line| line != "Cleanup complete")
+        .collect();
+    let text = lines.join("\n") + "\n";
+    match rows(&scrollback(ended), "Worktrees")
+        .into_iter()
+        .find_map(|row| row.strip_prefix("  ✓ Removed 1 merged  "))
+    {
+        Some(size) => text.replace(size, "<size>"),
+        None => text,
+    }
+}
+
 #[test]
-fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
+fn a_run_that_freed_an_unknown_amount_too_prints_the_bytes_it_measured() {
     let (worktrees, _) = merged_and_trash();
-    let fixture = &worktrees.fixture;
-    fixture.write_script("brew", "echo \"brew $*\"\n");
+    worktrees.fixture.write_script("brew", "echo \"brew $*\"\n");
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let ended = answer(
@@ -1186,15 +1199,37 @@ fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
         ],
     );
 
-    let screen = ended.screen.lines().join("\n");
-    assert_eq!(ended.status.code(), Some(0), "{screen}");
-    let summary = scrollback(&ended);
-    let freed = freed_by_merged(&summary);
     assert_eq!(
-        summary.last(),
-        Some(&format!("Freed  at least {freed}")),
-        "{screen}"
+        ended.status.code(),
+        Some(0),
+        "{}",
+        summary_on_screen(&ended)
     );
+    assert_snapshot("summary-freed-lower-bound.txt", &summary_on_screen(&ended));
+}
+
+#[test]
+fn a_run_that_measured_nothing_of_what_it_freed_has_no_freed_line() {
+    let (worktrees, _) = merged_and_trash();
+    worktrees.fixture.write_script("brew", "echo \"brew $*\"\n");
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let ended = answer(
+        open(pty, command),
+        &[
+            (MERGED_QUESTION, "n"),
+            (TRASH_QUESTION, "n"),
+            ("? Run brew autoremove?", "y"),
+        ],
+    );
+
+    assert_eq!(
+        ended.status.code(),
+        Some(0),
+        "{}",
+        summary_on_screen(&ended)
+    );
+    assert_snapshot("summary-freed-unknown.txt", &summary_on_screen(&ended));
 }
 
 #[test]

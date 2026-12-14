@@ -394,6 +394,13 @@ pub struct Report<'a> {
     pub detail: Detail,
 }
 
+/// The size cell of a summary row: the bytes measured, or empty when none were.
+fn measured(size: Size) -> String {
+    size.measured()
+        .map(|size| size.to_string())
+        .unwrap_or_default()
+}
+
 impl Render for Report<'_> {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
         let summary = self.summary;
@@ -403,7 +410,7 @@ impl Render for Report<'_> {
         let merged = summary.removed - summary.deleted_reviews.len();
         if merged > 0 {
             let removed = format!("Removed {merged} merged");
-            let freed = summary.freed_merged.to_string();
+            let freed = measured(summary.freed_merged);
             self.row(f, decision, done, &removed, &freed)?;
             let folders = summary
                 .removed_worktrees
@@ -418,7 +425,7 @@ impl Render for Report<'_> {
                 decision,
                 done,
                 &deleted,
-                &summary.freed_reviews.to_string(),
+                &measured(summary.freed_reviews),
             )?;
             self.folders(f, summary.deleted_reviews.iter().filter(|_| verbose))?;
         }
@@ -525,7 +532,10 @@ impl Summary {
         let failed = self.failures.len() - self.failed_while_asking;
         let removed = self
             .removed_clauses()
-            .map(|removed| format!("{removed} · {}", self.freed()));
+            .map(|removed| match self.freed().measured() {
+                Some(freed) => format!("{removed} · {freed}"),
+                None => removed,
+            });
         match (removed, failed) {
             (Some(removed), 0) => End::Done(removed),
             (Some(removed), failed) => End::Failed(format!("{removed} · {failed} failed")),
@@ -727,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lower_bound_size_frees_at_least_that_much() {
+    fn a_lower_bound_size_prints_the_bytes_it_measured() {
         let summary = Summary {
             asked: true,
             removed: 2,
@@ -740,8 +750,20 @@ mod tests {
 
         assert_eq!(
             render(&summary, Decision::PLAIN),
-            "+ Removed 2 merged  at least 24.6 kB\n"
+            "+ Removed 2 merged  24.6 kB\n"
         );
+    }
+
+    #[test]
+    fn a_size_with_nothing_measured_prints_no_size() {
+        let summary = Summary {
+            asked: true,
+            removed: 1,
+            freed_merged: Size::UNKNOWN,
+            ..Summary::default()
+        };
+
+        assert_eq!(render(&summary, Decision::PLAIN), "+ Removed 1 merged\n");
     }
 
     #[test]
@@ -1750,6 +1772,7 @@ mod tests {
                     reasons: Vec::new(),
                     pull_request: None,
                     unchecked_origin: None,
+                    last_change: std::time::UNIX_EPOCH,
                     default_branch: None,
                     github_repository: None,
                 })
@@ -1927,6 +1950,34 @@ mod tests {
             (summary.kept_merged(), summary.unreviewed()),
             (0, 0),
             "{summary:?}"
+        );
+    }
+
+    #[test]
+    fn the_removal_row_prints_the_bytes_it_measured() {
+        let mut plan = one_merged_and_reviews(&[]);
+        plan.to_remove[0].size.is_lower_bound = true;
+        let mut summary = Summary::for_plan(&plan);
+
+        summary.merged_removal_ended(&plan.to_remove[0], removed());
+
+        assert_eq!(
+            summary.row(),
+            End::Done("Removed 1 merged worktree · 1.0 kB".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_removal_row_of_a_worktree_with_nothing_measured_prints_no_size() {
+        let mut plan = one_merged_and_reviews(&[]);
+        plan.to_remove[0].size = Size::UNKNOWN;
+        let mut summary = Summary::for_plan(&plan);
+
+        summary.merged_removal_ended(&plan.to_remove[0], removed());
+
+        assert_eq!(
+            summary.row(),
+            End::Done("Removed 1 merged worktree".to_owned())
         );
     }
 

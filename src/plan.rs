@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::config::ScanFolder;
 use crate::detached;
@@ -62,6 +62,8 @@ pub struct Review {
     pub reasons: Vec<ReviewReason>,
     pub pull_request: Option<PullRequest>,
     pub unchecked_origin: Option<UncheckedOrigin>,
+    /// The newest change to its files or git state the idle check saw.
+    pub last_change: SystemTime,
     pub default_branch: Option<String>,
     pub github_repository: Option<String>,
 }
@@ -1350,6 +1352,7 @@ mod tests {
                 url: format!("https://github.com/acme/{repo}/pull/{number}"),
             }),
             unchecked_origin: None,
+            last_change: SystemTime::UNIX_EPOCH,
             default_branch: Some("refs/remotes/origin/main".to_owned()),
             github_repository: Some(format!("acme/{repo}")),
         }

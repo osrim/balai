@@ -741,3 +741,34 @@ fn ctrl_c_in_setup_started_from_home_exits_with_130_as_typed() {
         assert_eq!(ended.screen.lines(), typed.screen.lines(), "{keys:?}");
     }
 }
+
+/// The home screen after a run whose record says it freed `freed`, a lower bound.
+fn home_after_freeing_at_least(bytes: i64) -> String {
+    let fixture = Fixture::new();
+    let run = fixture
+        .command(&["clean", "--unattended"])
+        .output()
+        .expect("balai runs");
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let mut record = fixture.read_run_record();
+    let mut freed = toml::Table::new();
+    freed.insert("bytes".to_owned(), bytes.into());
+    freed.insert("is_lower_bound".to_owned(), true.into());
+    record.insert("freed".to_owned(), freed.into());
+    fs::write(fixture.run_record(), record.to_string()).expect("the run record");
+
+    screen(&press_on_home(&fixture, &[("NO_COLOR", "1")], &["q"]))
+}
+
+#[test]
+fn last_clean_shows_what_a_run_freed_without_at_least() {
+    assert_snapshot(
+        "home-34-freed-lower-bound.txt",
+        &home_after_freeing_at_least(44_900_000),
+    );
+}
+
+#[test]
+fn last_clean_shows_only_when_a_run_that_measured_nothing_of_what_it_freed_happened() {
+    assert_snapshot("home-34-freed-unknown.txt", &home_after_freeing_at_least(0));
+}

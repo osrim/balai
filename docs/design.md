@@ -485,7 +485,8 @@ inferred and needs a source before it's built.
   and each target's total. The plan ends with `Total` and the sum across
   targets. When a target removed or ran something, the summary ends with the
   space freed across targets, such as `Freed  1.2 GB`. When balai
-  can't measure a candidate, a total is a lower bound.
+  can't measure a candidate, the plan's sizes are a lower bound, and the
+  summary shows the part it measured.
   A command target's size is unknown: the plan says so, and the summary shows
   the command's output. The container target's size is unknown too, and the
   summary shows the space Docker reports as freed. A command that exits with
@@ -661,7 +662,8 @@ home screen, the plan view and the setup screen. See
   the left, and the tagline in green on the right, then a grey rule. The
   status line under it reads the run record and the LaunchAgent. Last clean
   shows when the last run happened and what it did (`freed 84.9 MB`,
-  `no space freed` or `stopped`), or `never`. Automatic shows the schedule,
+  `no space freed` or `stopped`), or `never`. When balai measured none of
+  what the run freed, it shows only when, such as `today`. Automatic shows the schedule,
   or `off`. A file balai can't read shows `can't read`. The selected entry is
   cyan with `➤`, and the others are indented by two spaces. The hint line is
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes
@@ -771,11 +773,17 @@ home screen, the plan view and the setup screen. See
 - The rules hold the count of hidden lines, `↑ 5 more` in the header's and
   `↓ 18 more` in the footer's. There is no scrollbar.
 - For a review, the review card replaces the body and scrolls in it. It shows
-  the worktree's folder, why it's here, the last commit, the pull request,
-  the commits not in the default branch, one per line
+  the worktree's folder, why it's here, the last commit, the last change, the
+  pull request, the commits not in the default branch, one per line
   (`4c1a9e2  Split the payment step`), the uncommitted files, and the warning
   (see [Worktree removal](#worktree-removal)). After the review, the body
   shows the plan again.
+- `Last change` dates the newest change to the worktree's files or git state,
+  the date the idle check uses, as `12 days ago (2026-12-02)` in the Mac's
+  local time. A worktree with fresh edits on an old commit shows the date of
+  the edits. A deleted file leaves no date. The card shows it even when the
+  checkout changed since the plan, with the date the plan saw. The plan and
+  `--verbose` don't show it.
 - The footer holds the question, then one choice per line with its letter. A
   yes/no question offers `y  Yes` and `n  No` and starts on No. A review
   offers Keep it, Keep it and the N after it, Open the pull request (or the
@@ -974,6 +982,11 @@ are documentation and follow the docs' style.
 - **Numbers:** digits, with the singular for 1: `1 repo`, `2 repos`.
   Durations read `24 s`, and sizes `44.9 MB`. A finished progress row is the
   exception: it reads `· 12s`.
+- **Sizes:** a plan's size that misses what balai couldn't measure reads
+  `at least 44.9 MB`, in the dry run, the plan view and its header, and
+  `Total`. An outcome shows the bytes measured alone, such as
+  `Removed 3 merged  44.6 MB` or `Freed  44.6 MB`, and no size when balai
+  measured none of it.
 - **Short forms:** `PR` and `repo` appear only in tags and columns. Headings,
   questions and sentences spell out `pull request` and `repository`.
 - **Paths:** start with `~/` for the home folder, never in quotes.
@@ -1048,8 +1061,8 @@ For each idle linked worktree, balai does one of these:
   (see [Config](#config)). An interactive run asks about each review. An
   automatic run keeps it.
 
-For a review, an interactive run shows the last commit, the commits ahead of
-the default branch, the commits that exist only in this branch, the pull
+For a review, an interactive run shows the last commit, the last change, the
+commits ahead of the default branch, the commits that exist only in this branch, the pull
 request state, and the uncommitted files. It reads the history at the commit
 the plan saw. It offers to keep the worktree, open the pull request or branch
 in the browser, open the folder, or delete the worktree. When the checkout's

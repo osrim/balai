@@ -1,16 +1,18 @@
 mod fixture;
 mod pty;
 
+use std::fs::File;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fixture::{Fixture, age_worktree, commit, git, run, trash_entry};
+use fixture::{Fixture, age_worktree, commit, days_ago, git, run, trash_entry};
 use pty::{Ended, Pty, QUIT_HINT, Session, assert_snapshot};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-const FIFTEEN_DAYS: Duration = Duration::from_secs(15 * 24 * 60 * 60);
+const DAY: u64 = 24 * 60 * 60;
+const FIFTEEN_DAYS: Duration = Duration::from_secs(15 * DAY);
 const UTF8: (&str, &str) = ("LANG", "en_US.UTF-8");
 const ASCII: (&str, &str) = ("LANG", "C");
 const ENTER: &str = "\r";
@@ -245,6 +247,62 @@ fn answering_folds_each_section_and_shows_each_review_on_its_card() {
     assert!(!plan.merged.exists());
     assert!(plan.review.exists());
     assert!(plan.path.exists());
+}
+
+fn seconds_ago(seconds: u64) -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970");
+    now.as_secs() - seconds
+}
+
+#[test]
+fn the_review_card_dates_edits_newer_than_the_last_commit() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let review = fixture.worktree(&repo, "work");
+    std::fs::write(review.join("work.txt"), "work\n").expect("work file");
+    run(&mut git(&review, &["add", "."]));
+    let committed = format!("@{} +0000", seconds_ago(30 * DAY));
+    run(git(&review, &["commit", "-q", "-m", "work.txt"])
+        .env("GIT_AUTHOR_DATE", &committed)
+        .env("GIT_COMMITTER_DATE", &committed));
+    age_worktree(&review);
+    std::fs::write(review.join("work.txt"), "edited\n").expect("edit");
+    File::open(review.join("work.txt"))
+        .expect("open to age")
+        .set_modified(SystemTime::now() - Duration::from_secs(5 * DAY))
+        .expect("set modified");
+    let session = only(fixture).open(&[]);
+
+    let screen = session.screen().lines().join("\n");
+    assert!(
+        screen.contains(&format!(
+            "  Last commit    work.txt ({})\n  Last change    5 days ago (",
+            days_ago(30)
+        )),
+        "{screen}"
+    );
+    assert_snapshot("plan-view-07-last-change.txt", &frame(&session));
+    ending_with(session, "q");
+}
+
+#[test]
+fn a_review_card_whose_checkout_changed_still_dates_the_last_change_the_plan_saw() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    run(&mut git(&plan.review, &["switch", "-q", "-c", "other"]));
+
+    session.press("y");
+    session.press(ENTER);
+
+    let card = frame(&session);
+    assert!(
+        card.contains("  Why it's here  not merged\n  Last change    10 days ago (<date>)\n"),
+        "{card}"
+    );
+    assert!(!card.contains("Last commit"), "{card}");
+    ending_with(session, "q");
 }
 
 #[test]
