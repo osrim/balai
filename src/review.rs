@@ -377,11 +377,15 @@ fn delete(
             Losses::read(identity, asking.departing)
                 .map_err(|error| error.context(format!("{CANT_READ_LOSSES}, so it was kept")))
         };
-        let others: Vec<Covered> = rest
+        let others: Vec<(&Review, Covered)> = rest
             .iter()
-            .map(|&(review, other)| Covered {
-                review,
-                losses: read(&other.candidate.identity),
+            .filter(|(_, other)| {
+                let identity = &other.candidate.identity;
+                !matches!(identity.change_at(&identity.path), Ok(Some(_)))
+            })
+            .map(|&(review, other)| {
+                let losses = read(&other.candidate.identity);
+                (other, Covered { review, losses })
             })
             .collect();
         (read(identity), others)
@@ -401,7 +405,7 @@ fn delete(
     (&identity.path, &losses).hash(&mut deleting);
     if rest.is_empty() && !asking.confirm_delete && card.shows_every_loss(&losses, asking.review) {
         prompt.delete_unasked(deleting.finish())?;
-        return Ok(Some(Answer::Delete(losses, others)));
+        return Ok(Some(Answer::Delete(losses, Vec::new())));
     }
     let width = prompt.width();
     let mut deletings = vec![Deleting::of(
@@ -411,7 +415,7 @@ fn delete(
         &card.uncommitted,
         width,
     )];
-    for ((_, other), covered) in rest.iter().zip(&others) {
+    for (other, covered) in &others {
         let other = &other.candidate.identity;
         other.path.hash(&mut deleting);
         match &covered.losses {
@@ -433,6 +437,7 @@ fn delete(
     if !prompt.confirm_delete(deletings.len(), deleting.finish())? {
         return Ok(None);
     }
+    let others = others.into_iter().map(|(_, covered)| covered).collect();
     Ok(Some(Answer::Delete(losses, others)))
 }
 

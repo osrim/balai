@@ -556,6 +556,29 @@ fn delete_the_rest_leaves_out_a_review_whose_checkout_changed_and_asks_about_it(
 }
 
 #[test]
+fn delete_the_rest_leaves_out_a_review_whose_checkout_changed_after_its_choice_showed() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    session.press("y");
+    let choices = frame(&session);
+    assert!(
+        choices.contains("r  Delete it and the other 2 in app..."),
+        "{choices}"
+    );
+    commit(&repository.third, "late.txt");
+
+    session.press("r");
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete these 2 worktrees?"), "{asked}");
+    assert!(!asked.contains("worktrees/third"), "{asked}");
+    session.press("y");
+    session.press("k");
+    let third = frame(&session);
+    assert!(third.contains("Worktree 4 of 4  app third"), "{third}");
+    ending_with(session, "q");
+}
+
+#[test]
 fn delete_the_rest_keeps_a_worktree_whose_files_changed_after_the_question() {
     let repository = Repository::new();
     let mut session = repository.open();

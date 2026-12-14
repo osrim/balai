@@ -833,8 +833,9 @@ home screen, the plan view and the Settings screen. See
   same repository whose checkout didn't change since the plan. Reviews are
   sorted by risk, not by repository, so they may come anywhere later. The
   choice shows only when N is 1 or more and Delete is offered.
-- Delete it and the other N reads what deleting loses for every worktree it
-  covers, then asks `? Delete these N worktrees?`, N counting this one,
+- Delete it and the other N checks each covered checkout again, leaves out
+  one that changed for its own turn, reads what deleting loses for the rest,
+  then asks `? Delete these N worktrees?`, N counting this one,
   whatever `confirm_delete` says. The footer above the question lists each
   worktree's folder and its losses, as for "Delete this worktree?", with
   every uncommitted file of the worktrees the card didn't show. A worktree
