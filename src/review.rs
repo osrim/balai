@@ -750,14 +750,16 @@ struct Deleting {
 }
 
 impl Deleting {
-    /// What deleting the worktree at `folder` discards, listing the files not `shown` on its card.
+    /// What deleting the worktree at `folder` discards, listing the files its card didn't show of
+    /// the `listed` ones.
     fn of(
         identity: &Identity,
         folder: String,
         losses: &Losses,
-        shown: &[Change],
+        listed: &[Change],
         width: usize,
     ) -> Self {
+        let shown = &listed[..listed.len().min(SHOWN_FILES)];
         let uncommitted = changes(losses.status());
         Self {
             folder,
@@ -827,7 +829,10 @@ impl Render for Deleting {
             return Ok(());
         }
         writeln!(f, "  Also lost:")?;
-        file_rows(f, "    ", self.not_on_card.iter())
+        for change in &self.not_on_card {
+            writeln!(f, "    {:<9}  {}", change.state, change.path)?;
+        }
+        Ok(())
     }
 }
 
@@ -2635,7 +2640,7 @@ uncommitted file, for good. Keeps the branch.\n"
     }
 
     #[test]
-    fn lists_only_the_files_the_card_did_not_hold_before_delete_it() {
+    fn lists_the_files_the_card_did_not_show_before_delete_it() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         for n in 1..=6 {
@@ -2656,11 +2661,11 @@ uncommitted file, for good. Keeps the branch.\n"
         assert!(
             shown.contains(
                 "  and its 7 uncommitted files, for good. Keeps the branch.\n  Also \
-lost:\n    untracked  late.txt\n"
+lost:\n    untracked  draft6.txt\n    untracked  late.txt\n"
             ),
             "{shown}"
         );
-        assert_eq!(shown.matches("draft6.txt").count(), 0, "{shown}");
+        assert_eq!(shown.matches("draft5.txt").count(), 1, "{shown}");
     }
 
     #[test]

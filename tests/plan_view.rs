@@ -402,6 +402,10 @@ fn with_confirm_delete_off_delete_asks_when_the_card_lists_only_some_files() {
 
     let asked = frame(&session);
     assert!(asked.contains("? Delete this worktree?"), "{asked}");
+    assert!(
+        asked.contains("  Also lost:\n    untracked  f.txt\n"),
+        "{asked}"
+    );
     ending_with(session, "q");
 }
 
