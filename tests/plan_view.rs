@@ -408,6 +408,180 @@ fn a_worktree_whose_files_changed_after_an_unasked_delete_is_kept() {
     assert!(plan.review.exists());
 }
 
+/// A merged worktree, then four reviews sorted by risk: `app one` and `lib other` with
+/// uncommitted files, then `app second` and `app third`, not merged. `confirm_delete` is off.
+struct Repository {
+    fixture: Fixture,
+    merged: PathBuf,
+    one: PathBuf,
+    second: PathBuf,
+    third: PathBuf,
+    other: PathBuf,
+}
+
+impl Repository {
+    fn new() -> Self {
+        let fixture = Fixture::new();
+        fixture.write_config(&format!(
+            "scan_folders = [{:?}]\n\n[targets.worktrees]\nidle_days = 3\nconfirm_delete = false\n",
+            fixture.projects()
+        ));
+        let (_, app) = fixture.cloned_repo("app", "main");
+        let (_, lib) = fixture.cloned_repo("lib", "main");
+        let merged = fixture.idle_worktree(&app, "merged");
+        let reviewed = |repo: &Path, name: &str, uncommitted: bool| {
+            let worktree = fixture.worktree(repo, name);
+            commit(&worktree, &format!("{name}.txt"));
+            if uncommitted {
+                std::fs::write(worktree.join("draft.txt"), "unsaved\n").expect("a draft");
+            }
+            age_worktree(&worktree);
+            worktree
+        };
+        let one = reviewed(&app, "one", true);
+        let other = reviewed(&lib, "other", true);
+        let second = reviewed(&app, "second", false);
+        let third = reviewed(&app, "third", false);
+        Self {
+            fixture,
+            merged,
+            one,
+            second,
+            third,
+            other,
+        }
+    }
+
+    /// Starts `balai clean` on an 80x24 pty and waits for the merged question.
+    fn open(&self) -> Session {
+        let pty = Pty::open();
+        let mut command = self.fixture.command(&["clean"]);
+        command
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
+            .env(UTF8.0, UTF8.1)
+            .stdin(pty.stdio())
+            .stdout(pty.stdio())
+            .stderr(pty.stdio());
+        let session = pty.spawn(command);
+        session.wait_for_frame(QUIT_HINT);
+        session
+    }
+}
+
+#[test]
+fn delete_the_rest_deletes_every_review_of_the_repository_after_one_question() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    session.press("y");
+
+    assert_snapshot("plan-view-10-delete-the-rest.txt", &frame(&session));
+    session.press("r");
+    assert_snapshot("plan-view-11-delete-the-rest-asks.txt", &frame(&session));
+    session.press(ESCAPE);
+    let declined = frame(&session);
+    assert!(
+        declined.contains("? What should happen to this worktree?"),
+        "{declined}"
+    );
+    session.press("r");
+    session.press("y");
+    assert_snapshot("plan-view-12-delete-the-rest-skips.txt", &frame(&session));
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    assert!(back.contains("Worktree 1 of 4  app one"), "{back}");
+    assert!(back.contains("question 2 of 5"), "{back}");
+    assert!(
+        back.contains("➤ r  Delete it and the other 2 in app..."),
+        "{back}"
+    );
+    session.press("r");
+    session.press("y");
+    let ended = ending_with(session, "k");
+
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert!(!repository.merged.exists());
+    assert!(!repository.one.exists());
+    assert!(!repository.second.exists());
+    assert!(!repository.third.exists());
+    assert!(repository.other.exists());
+}
+
+#[test]
+fn delete_the_rest_leaves_out_a_review_whose_checkout_changed_and_asks_about_it() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    commit(&repository.third, "late.txt");
+    session.press("y");
+
+    let choices = frame(&session);
+    assert!(
+        choices.contains("r  Delete it and the other 1 in app..."),
+        "{choices}"
+    );
+    session.press("r");
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete these 2 worktrees?"), "{asked}");
+    assert!(!asked.contains("worktrees/third"), "{asked}");
+    session.press("y");
+    session.press("k");
+    let third = frame(&session);
+    assert!(third.contains("Worktree 4 of 4  app third"), "{third}");
+    let ended = ending_with(session, "k");
+
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert!(!repository.second.exists());
+    assert!(repository.third.exists());
+}
+
+#[test]
+fn delete_the_rest_keeps_a_worktree_whose_files_changed_after_the_question() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    session.press("y");
+    session.press("r");
+    session.press("y");
+    std::fs::write(repository.second.join("late.txt"), "late\n").expect("an edit after yes");
+    let ended = ending_with(session, "k");
+
+    assert_eq!(ended.status.code(), Some(1), "{}", scrollback(&ended));
+    assert!(
+        scrollback(&ended).contains("✗ app second: git failed"),
+        "{}",
+        scrollback(&ended)
+    );
+    assert!(repository.second.exists());
+    assert!(!repository.one.exists());
+    assert!(!repository.third.exists());
+}
+
+#[test]
+fn delete_the_rest_shows_only_while_a_later_review_of_the_repository_is_unanswered() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    session.press("y");
+    session.press("k");
+
+    let other = frame(&session);
+    assert!(other.contains("Worktree 2 of 4  lib other"), "{other}");
+    assert!(!other.contains("Delete it and the other"), "{other}");
+    session.press("k");
+    let second = frame(&session);
+    assert!(
+        second.contains("r  Delete it and the other 1 in app..."),
+        "{second}"
+    );
+    session.press("k");
+    let third = frame(&session);
+    assert!(third.contains("Worktree 4 of 4  app third"), "{third}");
+    assert!(!third.contains("Delete it and the other"), "{third}");
+    ending_with(session, "q");
+}
+
 #[test]
 fn q_leaves_the_view_removes_nothing_and_exits_0() {
     let plan = Plan::new();

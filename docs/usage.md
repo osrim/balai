@@ -94,6 +94,9 @@ lose, uncommitted changes first, and asks about each one. You can:
 - Delete only the worktree, after a second question. With
   [`confirm_delete = false`](configuration.md#worktrees), balai asks it only
   when deleting would lose something the review didn't show.
+- Delete it and every later worktree of the same repository still to review,
+  after one question that lists each one and what it loses. balai asks this
+  question whatever `confirm_delete` says.
 
 ### Selected repositories
 

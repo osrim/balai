@@ -183,10 +183,10 @@ impl Script {
         }
         let reply = self.replies.pop_front();
         Ok(match (question, reply) {
-            (Question::Confirm(_) | Question::ConfirmDelete(_), Some(Reply::Yes)) => {
+            (Question::Confirm(_) | Question::ConfirmDelete(..), Some(Reply::Yes)) => {
                 prompt::Reply::Answered(Answer::Confirmed(true))
             }
-            (Question::Confirm(_) | Question::ConfirmDelete(_), Some(Reply::No)) => {
+            (Question::Confirm(_) | Question::ConfirmDelete(..), Some(Reply::No)) => {
                 prompt::Reply::Answered(Answer::Confirmed(false))
             }
             (Question::Choose(_, choices), Some(Reply::Pick(choice))) => {

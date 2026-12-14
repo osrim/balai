@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::progress::{Phase, Progress, Reading};
 use crate::question::Lettered;
-use crate::review::DELETE_QUESTION;
+use crate::review::{self, DELETE_QUESTION};
 use crate::screen::{Reflow, Render};
 use crate::target::Target;
 
@@ -19,11 +19,11 @@ pub trait Prompt {
     /// Shows `value` with the next question, such as what deleting removes.
     fn note(&mut self, value: &dyn Reflow);
     fn confirm(&mut self, question: &str) -> Result<bool>;
-    /// Asks `DELETE_QUESTION` about what `deleting` identifies, so a yes given for other
-    /// losses is never taken again.
-    fn confirm_delete(&mut self, deleting: u64) -> Result<bool> {
+    /// Asks whether to delete `worktrees` worktrees, which `deleting` identifies with their
+    /// losses, so a yes given for other losses is never taken again.
+    fn confirm_delete(&mut self, worktrees: usize, deleting: u64) -> Result<bool> {
         let _ = deleting;
-        self.confirm(DELETE_QUESTION)
+        self.confirm(&review::delete_question(worktrees))
     }
     /// Takes a yes to `DELETE_QUESTION` about what `deleting` identifies, without asking it.
     fn delete_unasked(&mut self, deleting: u64) -> Result<()> {
@@ -73,29 +73,29 @@ pub enum Question<'a> {
     Confirm(&'a str),
     /// What to do with the review under way.
     Choose(&'a str, &'a [Choice]),
-    /// Whether to delete the review under way, after its Delete choice.
-    ConfirmDelete(&'a str),
+    /// Whether to delete the review under way, and the given number of worktrees in all.
+    ConfirmDelete(&'a str, usize),
 }
 
 impl Question<'_> {
     /// What Esc answers: no, or Keep it.
     pub fn safe_answer(&self) -> Answer {
         match self {
-            Question::Confirm(_) | Question::ConfirmDelete(_) => Answer::Confirmed(false),
+            Question::Confirm(_) | Question::ConfirmDelete(..) => Answer::Confirmed(false),
             Question::Choose(..) => Answer::Chosen(Choice::Keep),
         }
     }
 
     pub fn text(&self) -> &str {
         match self {
-            Question::Confirm(text) | Question::Choose(text, _) | Question::ConfirmDelete(text) => {
-                text
-            }
+            Question::Confirm(text)
+            | Question::Choose(text, _)
+            | Question::ConfirmDelete(text, _) => text,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     Confirmed(bool),
     Chosen(Choice),
@@ -237,17 +237,18 @@ impl Conversation<'_> {
         if let Some(given) = self.given.get(self.at) {
             if given.asked == asked {
                 self.at += 1;
-                self.ask.replay(question, given.answer);
-                return Ok(given.answer);
+                let answer = given.answer.clone();
+                self.ask.replay(question, answer.clone());
+                return Ok(answer);
             }
             self.given.truncate(self.at);
             self.selected = None;
         }
         loop {
-            let reply = match unasked {
+            let reply = match &unasked {
                 Some(answer) => {
-                    self.ask.replay(question, answer);
-                    Reply::Answered(answer)
+                    self.ask.replay(question, answer.clone());
+                    Reply::Answered(answer.clone())
                 }
                 None => self
                     .ask
@@ -265,14 +266,14 @@ impl Conversation<'_> {
                             .rposition(|given| given.asked.deleting.is_none())
                             .unwrap_or_default()
                     };
-                    self.selected = Some(self.given[back_to].answer);
+                    self.selected = Some(self.given[back_to].answer.clone());
                     self.given.truncate(back_to);
                     return Err(Back.into());
                 }
                 Reply::Quit => return Err(Quit.into()),
                 Reply::Stop => return Err(Interrupted.into()),
             };
-            match answer {
+            match &answer {
                 Answer::Chosen(
                     Choice::OpenPullRequest | Choice::OpenBranch | Choice::OpenFolder,
                 ) => {}
@@ -280,8 +281,11 @@ impl Conversation<'_> {
                     self.given.pop();
                     self.at -= 1;
                 }
-                answer => {
-                    self.given.push(Given { answer, asked });
+                _ => {
+                    self.given.push(Given {
+                        answer: answer.clone(),
+                        asked,
+                    });
                     self.at += 1;
                 }
             }
@@ -308,12 +312,16 @@ impl Prompt for Conversation<'_> {
         self.confirm_answer(Question::Confirm(question), None)
     }
 
-    fn confirm_delete(&mut self, deleting: u64) -> Result<bool> {
-        self.confirm_answer(Question::ConfirmDelete(DELETE_QUESTION), Some(deleting))
+    fn confirm_delete(&mut self, worktrees: usize, deleting: u64) -> Result<bool> {
+        let question = review::delete_question(worktrees);
+        self.confirm_answer(
+            Question::ConfirmDelete(&question, worktrees),
+            Some(deleting),
+        )
     }
 
     fn delete_unasked(&mut self, deleting: u64) -> Result<()> {
-        let question = Question::ConfirmDelete(DELETE_QUESTION);
+        let question = Question::ConfirmDelete(DELETE_QUESTION, 1);
         self.next(question, Some(deleting), Some(Answer::Confirmed(true)))?;
         Ok(())
     }
@@ -391,7 +399,7 @@ pub enum LaunchError {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Keep,
     /// Keeps this worktree and the given number of reviews after it, which stay unreviewed.
@@ -400,6 +408,11 @@ pub enum Choice {
     OpenBranch,
     OpenFolder,
     Delete,
+    /// Deletes this worktree and the given number of later reviews of its repository, named.
+    DeleteRest {
+        others: usize,
+        repository: String,
+    },
 }
 
 /// The person pressed Ctrl-C at a question.
@@ -439,6 +452,7 @@ impl Lettered for Choice {
             Choice::OpenBranch => 'b',
             Choice::OpenFolder => 'f',
             Choice::Delete => 'd',
+            Choice::DeleteRest { .. } => 'r',
         }
     }
 }
@@ -452,6 +466,9 @@ impl fmt::Display for Choice {
             Choice::OpenBranch => f.write_str("Open the branch on GitHub"),
             Choice::OpenFolder => f.write_str("Open in Finder"),
             Choice::Delete => f.write_str("Delete the worktree..."),
+            Choice::DeleteRest { others, repository } => {
+                write!(f, "Delete it and the other {others} in {repository}...")
+            }
         }
     }
 }
@@ -550,7 +567,7 @@ mod tests {
                 match prompt.choose(REVIEW, &REVIEW_CHOICES)? {
                     Choice::Delete => {
                         let deleting = if self.losses_change { self.passes } else { 0 };
-                        if prompt.confirm_delete(deleting)? {
+                        if prompt.confirm_delete(1, deleting)? {
                             self.answers.push("delete".to_owned());
                             return Ok(());
                         }
@@ -632,7 +649,7 @@ mod tests {
             let (kind, answer) = match question {
                 Question::Confirm(_) => ("confirm", Answer::Confirmed(true)),
                 Question::Choose(..) => ("choose", Answer::Chosen(Choice::Delete)),
-                Question::ConfirmDelete(_) => ("confirm delete", Answer::Confirmed(true)),
+                Question::ConfirmDelete(..) => ("confirm delete", Answer::Confirmed(true)),
             };
             self.0.push(kind);
             Ok(Reply::Answered(answer))

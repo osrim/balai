@@ -108,6 +108,7 @@ tmp. When another run is going, it says so and exits with 0.
   Open the branch on GitHub    Open the branch on GitHub (gh browse)
   Open in Finder               Open the folder in Finder
   Delete the worktree...       Ask again, delete only the worktree at the end
+  Delete it and the other N    Ask once, delete it and the rest in its repo
 
 {heading}Examples:{heading:#}
   balai clean --dry-run               See what would be removed
