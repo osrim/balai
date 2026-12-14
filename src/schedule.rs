@@ -186,13 +186,20 @@ impl Cron {
             month_field,
             weekday_field,
         ] = &FIELDS;
-        Ok(Self {
+        let mut cron = Self {
             minute: minute_field.parse(minute)?,
             hour: hour_field.parse(hour)?,
             day: day_field.parse(day)?,
             month: month_field.parse(month)?,
             weekday: weekday_field.parse(weekday)?,
-        })
+        };
+        let both_days_written = !day.starts_with('*') && !weekday.starts_with('*');
+        if both_days_written && cron.day.is_none() != cron.weekday.is_none() {
+            // cron runs on either day field, and one of them holds every day
+            cron.day = None;
+            cron.weekday = None;
+        }
+        Ok(cron)
     }
 
     /// The expression whose fields hold the values `intervals` hold, which writes them only when
@@ -725,6 +732,9 @@ mod tests {
             ("0 12 * * 1-5", "Weekdays at 12:00"),
             ("5 7 * * *", "Every day at 07:05"),
             ("0 9 1-31 * *", "Every day at 09:00"),
+            ("0 9 1-31 * 1-5", "Every day at 09:00"),
+            ("0 9 1-15 * 0-7", "Every day at 09:00"),
+            ("0 9 */1 * 1-5", "Weekdays at 09:00"),
             ("* * * * *", "Cron * * * * *"),
             ("  0  9 * *   1 ", "Cron 0 9 * * 1"),
         ] {

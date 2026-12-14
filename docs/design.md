@@ -397,7 +397,9 @@ inferred and needs a source before it's built.
   a range `a-b`, or a step `*/n` or `a-b/n`. Day of week takes 0 to 7, with 0
   and 7 both Sunday. Names, `@` macros and the `L`, `W`, `?` and `#`
   extensions are refused with a hint. A field that holds every value it
-  takes, such as `0-7` for day of week, counts as `*`.
+  takes, such as `0-7` for day of week, counts as `*`. When both day fields
+  are written without `*` and one holds every day, cron runs every day, so
+  `0 9 1-31 * 1-5` is every day at 09:00.
 - balai turns the expression into dicts: each restricted field becomes the
   set of its values, the dicts are the product of the restricted fields, and
   an unrestricted field is left out of every dict. When both day of month and
