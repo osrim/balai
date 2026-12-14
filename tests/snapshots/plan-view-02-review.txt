@@ -4,10 +4,10 @@ Worktree 1 of 1  app work                                        question 2 of 3
   ~/worktrees/work
   Why it's here  not merged
   Last commit    work.txt (<date>)
+  Last change    10 days ago (<date>)
   Not in main    1 commit
                    <hash>  work.txt
   ! 1 commit exists only in this worktree's branch
-
 
 
 

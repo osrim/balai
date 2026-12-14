@@ -1750,6 +1750,7 @@ mod tests {
                     reasons: Vec::new(),
                     pull_request: None,
                     unchecked_origin: None,
+                    last_change: std::time::UNIX_EPOCH,
                     default_branch: None,
                     github_repository: None,
                 })

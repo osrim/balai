@@ -1,0 +1,24 @@
+Worktree 1 of 1  app work                                        question 1 of 1
+────────────────────────────────────────────────────────────────────────────────
+
+  ~/worktrees/work
+  Why it's here  not merged, uncommitted changes
+  Last commit    work.txt (<date>)
+  Last change    5 days ago (<date>)
+  Not in main    1 commit
+                   <hash>  work.txt
+  Uncommitted    1 file, lost if you delete
+                   modified   work.txt
+  ! 1 commit exists only in this worktree's branch
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? What should happen to this worktree?
+➤ k  Keep it
+  f  Open in Finder
+  d  Delete the worktree...
+↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

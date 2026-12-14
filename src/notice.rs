@@ -50,6 +50,17 @@ impl Moment {
             minute: u16::try_from(local % 86_400 / 60).expect("a day has fewer than 65536 minutes"),
         }
     }
+
+    /// The calendar days from `earlier` to this moment, 0 when `earlier` is later.
+    pub fn days_after(self, earlier: Self) -> u64 {
+        self.day.saturating_sub(earlier.day)
+    }
+
+    /// The date, as `2026-12-02`.
+    pub fn iso_date(self) -> String {
+        let (year, month, day) = run_log::civil_from_days(self.day);
+        format!("{year:04}-{month:02}-{day:02}")
+    }
 }
 
 /// The notice now, from local files only; `None` when the LaunchAgent is missing or a file can't
@@ -125,7 +136,7 @@ pub fn status_of(
 
 /// `at` on the Mac's clock.
 // shortcut: a time the C library can't convert reads as UTC.
-fn local(at: SystemTime) -> Moment {
+pub fn local(at: SystemTime) -> Moment {
     let seconds = at
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());

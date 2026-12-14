@@ -770,11 +770,17 @@ home screen, the plan view and the setup screen. See
 - The rules hold the count of hidden lines, `↑ 5 more` in the header's and
   `↓ 18 more` in the footer's. There is no scrollbar.
 - For a review, the review card replaces the body and scrolls in it. It shows
-  the worktree's folder, why it's here, the last commit, the pull request,
-  the commits not in the default branch, one per line
+  the worktree's folder, why it's here, the last commit, the last change, the
+  pull request, the commits not in the default branch, one per line
   (`4c1a9e2  Split the payment step`), the uncommitted files, and the warning
   (see [Worktree removal](#worktree-removal)). After the review, the body
   shows the plan again.
+- `Last change` dates the newest change to the worktree's files or git state,
+  the date the idle check uses, as `12 days ago (2026-12-02)` in the Mac's
+  local time. A worktree with fresh edits on an old commit shows the date of
+  the edits. A deleted file leaves no date. The card shows it even when the
+  checkout changed since the plan, with the date the plan saw. The plan and
+  `--verbose` don't show it.
 - The footer holds the question, then one choice per line with its letter. A
   yes/no question offers `y  Yes` and `n  No` and starts on No. A review
   offers Keep it, Keep it and the N after it, Open the pull request (or the
@@ -1044,8 +1050,8 @@ For each idle linked worktree, balai does one of these:
   (see [Config](#config)). An interactive run asks about each review. An
   automatic run keeps it.
 
-For a review, an interactive run shows the last commit, the commits ahead of
-the default branch, the commits that exist only in this branch, the pull
+For a review, an interactive run shows the last commit, the last change, the
+commits ahead of the default branch, the commits that exist only in this branch, the pull
 request state, and the uncommitted files. It reads the history at the commit
 the plan saw. It offers to keep the worktree, open the pull request or branch
 in the browser, open the folder, or delete the worktree. When the checkout's
