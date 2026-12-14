@@ -1,0 +1,21 @@
+? Where are your repositories? 1 of 1
+? Leave worktrees alone for how long after their last change? 3 days
+
+Removes merged worktrees and old files on its own. Worktrees that need your
+decision wait for you.
+? Clean automatically? Custom schedule...
+? Cron expression: 0 9 * * MON
+MON holds a name. Type numbers, such as 1-5 for Monday to Friday
+? Cron expression: */5 */2 * * *
+*/5 */2 * * * needs 144 launchd intervals. Type one that needs 100 or fewer
+? Cron expression: 0 9,17 1 * 1-5
+? What should the automatic run clean? 7 of 9
+
+Without a fetch, the automatic run only sees merges your Mac already knows
+about, and the rest wait for a later run. With a fetch it sees them all, but an
+SSH agent that asks for approval, such as 1Password or Secretive, may pop up
+while you're away.
+? Fetch first, to catch work merged since your last fetch? no
+
+Saved to ~/.config/balai/config.toml
+See what the automatic run would remove: balai clean --unattended --dry-run

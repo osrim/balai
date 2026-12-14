@@ -7,5 +7,5 @@ decision wait for you.
 ➤ o  No, only when I run it
   w  Weekdays at 12:00
   e  Every day at 12:00
-  t  Pick another time...
+  c  Custom schedule...
 up/down to move, enter or a letter to choose, q to leave, ctrl-c to stop

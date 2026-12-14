@@ -712,12 +712,12 @@ fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_u
     );
 }
 
-const TIME_FIELD: &str = "? Time (24-hour):";
+const CRON_FIELD: &str = "? Cron expression:";
 
 #[test]
-fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_choices() {
+fn a_custom_schedule_is_asked_until_it_reads_as_a_cron_expression_and_writes_its_dicts() {
     let fixture = Fixture::new();
-    let pty = Pty::open();
+    let pty = Pty::with_size(80, 24);
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
@@ -726,11 +726,62 @@ fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_c
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.send("t");
-    session.wait_for_question(TIME_FIELD);
-    session.send("25:00\r");
-    session.wait_for_question(TIME_FIELD);
-    session.send("07:30\r");
+    session.send("c");
+    session.wait_for_question(CRON_FIELD);
+    pty::assert_snapshot("settings-cron-field.txt", &frame(&session));
+    session.send("0 9 * * MON\r");
+    session.wait_for_question(CRON_FIELD);
+    session.send("*/5 */2 * * *\r");
+    session.wait_for_question(CRON_FIELD);
+    pty::assert_snapshot("settings-cron-invalid.txt", &frame(&session));
+    session.send("0 9,17 1 * 1-5\r");
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    pty::assert_snapshot("settings-cron-summary.txt", &format!("{screen}\n"));
+    let plist = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
+    let at = |key: &str, value: u8, hour: u8| {
+        format!(
+            "\t\t<dict>\n\t\t\t<key>{key}</key>\n\t\t\t<integer>{value}</integer>\n\
+             \t\t\t<key>Hour</key>\n\t\t\t<integer>{hour}</integer>\n\
+             \t\t\t<key>Minute</key>\n\t\t\t<integer>0</integer>\n\t\t</dict>\n"
+        )
+    };
+    let mut dicts = vec![at("Day", 1, 9), at("Day", 1, 17)];
+    for weekday in 1..=5 {
+        dicts.extend([at("Weekday", weekday, 9), at("Weekday", weekday, 17)]);
+    }
+    for dict in &dicts {
+        assert!(plist.contains(dict), "{dict}\n{plist}");
+    }
+    assert_eq!(plist.matches("\t\t<dict>").count(), dicts.len(), "{plist}");
+}
+
+#[test]
+fn settings_starts_on_the_cron_expression_of_the_launch_agents_dicts_and_keeps_it() {
+    let fixture = Fixture::new();
+    write_launch_agent(
+        &fixture,
+        &[
+            (Some(1), 9, 0),
+            (Some(2), 9, 0),
+            (Some(1), 17, 0),
+            (Some(2), 17, 0),
+        ],
+    );
+    let pty = Pty::open();
+    let command = settings_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
@@ -741,22 +792,20 @@ fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_c
 
     let screen = screen(&ended);
     assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let plain = plain(&ended);
+    for row in [
+        "w  Weekdays at 12:00",
+        "➤ r  Cron 0 9,17 * * 1,2",
+        "c  Custom schedule...",
+    ] {
+        assert!(plain.contains(row), "{row} in {plain:?}");
+    }
     assert!(
-        screen.contains("25:00 isn't a time. Type it as HH:MM, such as 09:30"),
-        "{screen}"
-    );
-    assert!(
-        screen.contains("? Clean automatically? Weekdays at 07:30"),
+        screen.contains("? Clean automatically? Cron 0 9,17 * * 1,2"),
         "{screen}"
     );
     let plist = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
-    assert_eq!(
-        plist
-            .matches("<key>Hour</key>\n\t\t\t<integer>7</integer>\n\t\t\t<key>Minute</key>\n\t\t\t<integer>30</integer>")
-            .count(),
-        5,
-        "{plist}"
-    );
+    assert_eq!(plist.matches("<key>Weekday</key>").count(), 4, "{plist}");
 }
 
 #[test]
