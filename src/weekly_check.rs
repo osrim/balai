@@ -150,7 +150,9 @@ fn ask_each(
             Change::Raise { to, .. } => format!("Set depth {to} for {written}?"),
         };
         let context = format!("{} · misses {}", next.sources(), next.missed_names());
-        let list = List::starting_on(&ANSWERS, 1, KEYS).with_context(context);
+        let list = List::starting_on(&ANSWERS, 1, KEYS)
+            .with_letters_moving()
+            .with_context(context);
         match terminal.ask(&question, list)? {
             Answer::No => continue,
             Answer::NeverAskAgain => {

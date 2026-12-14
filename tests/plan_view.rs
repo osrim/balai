@@ -17,6 +17,7 @@ const ENTER: &str = "\r";
 const ESCAPE: &str = "\x1b";
 const BACKSPACE: &str = "\x7f";
 const CTRL_C: &str = "\x03";
+const UP: &str = "\x1b[A";
 const DOWN: &str = "\x1b[B";
 const RIGHT: &str = "\x1b[C";
 const LEFT: &str = "\x1b[D";
@@ -199,9 +200,7 @@ fn the_next_question_and_backspace_show_each_section_folded() {
 
     session.press("v");
     session.press("y");
-    session.press(ENTER);
     session.press("k");
-    session.press(ENTER);
     let next = frame(&session);
     session.press(BACKSPACE);
     session.press(BACKSPACE);
@@ -230,17 +229,14 @@ fn answering_folds_each_section_and_shows_each_review_on_its_card() {
     let mut session = plan.open(&[]);
 
     session.press("y");
-    session.press(ENTER);
     assert_snapshot("plan-view-02-review.txt", &frame(&session));
     session.press("d");
-    session.press(ENTER);
     assert_snapshot("plan-view-03-delete-it.txt", &frame(&session));
     plan.fixture.trace_git("log", "0.4");
     session.press(BACKSPACE);
     let back = frame(&session);
     assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
     session.press("k");
-    session.press(ENTER);
     assert_snapshot("plan-view-04-folded.txt", &frame(&session));
     let ended = ending_with(session, ENTER);
 
@@ -256,7 +252,6 @@ fn q_leaves_the_view_removes_nothing_and_exits_0() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
 
     let ended = ending_with(session, "q");
 
@@ -273,7 +268,6 @@ fn ctrl_c_leaves_the_view_removes_nothing_and_exits_130() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
 
     let ended = ending_with(session, CTRL_C);
 
@@ -284,22 +278,39 @@ fn ctrl_c_leaves_the_view_removes_nothing_and_exits_130() {
 }
 
 #[test]
-fn esc_keeps_and_letters_only_move_the_choice() {
+fn esc_chooses_no_and_keep_it() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+
+    session.press(ESCAPE);
+    session.press(ESCAPE);
+    let ended = ending_with(session, ESCAPE);
+
+    assert_eq!(ended.status.code(), Some(0));
+    assert!(plan.merged.exists());
+    assert!(plan.review.exists());
+    assert!(plan.path.exists());
+}
+
+#[test]
+fn a_letter_answers_at_once_and_backspace_returns_with_it_selected() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
 
     session.press("y");
-    session.press(ESCAPE);
+    let review = frame(&session);
     session.press("d");
-    session.press("j");
-    let moved = frame(&session);
-    session.press(ESCAPE);
-    let ended = ending_with(session, ESCAPE);
+    let confirm = frame(&session);
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    session.press("k");
+    let ended = ending_with(session, "n");
 
-    assert!(moved.contains("➤ d  Delete the worktree..."), "{moved}");
-    assert!(moved.contains("Worktree 1 of 1"), "{moved}");
-    assert_eq!(ended.status.code(), Some(0));
-    assert!(plan.merged.exists());
+    assert!(review.contains("Worktree 1 of 1"), "{review}");
+    assert!(confirm.contains("Delete this worktree?"), "{confirm}");
+    assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert!(!plan.merged.exists());
     assert!(plan.review.exists());
     assert!(plan.path.exists());
 }
@@ -314,7 +325,6 @@ fn a_heading_with_its_details_on_the_next_line_folds_with_its_size() {
     let first = frame(&session);
 
     session.press("y");
-    session.press(ENTER);
     session.press(ESCAPE);
     let folded = frame(&session);
 
@@ -336,7 +346,6 @@ fn a_resize_repaints_the_view_and_does_not_stop_the_run() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     let before = frame(&session);
 
     session.set_size(80, 30);
@@ -357,7 +366,6 @@ fn too_short_for_the_view_the_too_small_line_shows_and_growing_brings_the_view_b
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     let before = frame(&session);
 
     session.set_size(80, 6);
@@ -392,7 +400,6 @@ fn narrowing_the_view_wraps_the_review_card_again_and_widening_brings_it_back() 
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     let before = frame(&session);
 
     session.set_columns(50);
@@ -454,7 +461,6 @@ fn on_the_too_small_line_q_and_ctrl_c_keep_their_plan_view_meaning() {
         let plan = Plan::new();
         let mut session = plan.open(&[]);
         session.press("y");
-        session.press(ENTER);
         session.set_size(80, 6);
         session.wait_for_frame(TOO_SMALL);
 
@@ -528,9 +534,7 @@ fn a_long_plan_scrolls_by_page_and_counts_the_lines_out_of_sight() {
     }
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     session.press("k");
-    session.press(ENTER);
     session.press("v");
     session.press(HOME);
     assert_eq!(rules(&session), rules_of("", "↓ 21 more"));
@@ -564,9 +568,7 @@ fn the_folded_lines_stay_in_sight_above_a_section_that_fits() {
     }
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     session.press("k");
-    session.press(ENTER);
     session.press("v");
     let asked = frame(&session);
 
@@ -598,9 +600,7 @@ fn a_section_too_long_to_fit_starts_the_body_at_its_heading_with_the_folded_line
     }
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     session.press("k");
-    session.press(ENTER);
     session.press("v");
     let asked = frame(&session);
 
@@ -623,7 +623,6 @@ fn drawn_after_answers(env: &[(&str, &str)]) -> String {
     let plan = Plan::new();
     let mut session = plan.open(env);
     session.press("n");
-    session.press(ENTER);
     let before = session.written();
     session.press_until(ESCAPE, "Q Quit\x1b[0m");
     let drawn = session.output_since(before);
@@ -654,7 +653,6 @@ fn without_colour_the_view_writes_no_colour_codes() {
     let plan = Plan::new();
     let mut session = plan.open(&[("NO_COLOR", "1")]);
     session.press("n");
-    session.press(ENTER);
     session.press(ESCAPE);
     let ended = ending_with(session, "q");
     let sequences: Vec<&str> = ended
@@ -767,10 +765,9 @@ fn the_summary_lists_the_plans_failed_steps_before_the_removals() {
         review: PathBuf::new(),
         path,
     };
-    let mut session = plan.open(&[]);
-    session.press("y");
+    let session = plan.open(&[]);
 
-    let ended = ending_with(session, ENTER);
+    let ended = ending_with(session, "y");
     mode(&logs, 0o755);
     mode(&locked, 0o755);
 
@@ -836,11 +833,9 @@ fn removal_leaves_a_finished_row_and_a_failed_row_after_the_plan_view() {
             path,
         };
         let mut session = plan.open(&[locale]);
-        for key in ["y", ENTER, "y"] {
-            session.press(key);
-        }
+        session.press("y");
 
-        let ended = ending_with(session, ENTER);
+        let ended = ending_with(session, "y");
         mode(0o755);
 
         assert_eq!(ended.status.code(), Some(1), "{:?}", ended.output);
@@ -903,7 +898,7 @@ fn keys_typed_before_the_view_opens_answer_nothing() {
 fn backspace_at_the_first_question_keeps_the_choice_and_the_section() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
-    session.press("y");
+    session.press(UP);
     let asked = frame(&session);
 
     session.press(BACKSPACE);
