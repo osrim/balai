@@ -12,6 +12,8 @@ use crate::term::Decision;
 
 pub const CHECKING: &str = "Checking worktrees";
 pub const FETCHING: &str = "Fetching latest changes";
+pub const READING_LOSSES: &str = "Reading what deleting loses";
+pub const READING_WORKTREE: &str = "Reading worktree";
 pub const LOOKING_UP: &str = "Checking pull requests on GitHub";
 pub const MEASURING: &str = "Measuring sizes";
 pub const REMOVING: &str = "Removing worktrees";
@@ -19,7 +21,7 @@ pub const READING_TOOLS: &str = "Reading tool configs";
 pub const SCANNING_HOME: &str = "Scanning home folder";
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const TICK: Duration = Duration::from_millis(100);
+pub const TICK: Duration = Duration::from_millis(100);
 /// How long the line goes without an event before it shows the seconds spent on its item.
 const QUIET: Duration = Duration::from_secs(2);
 const CLEAR: &str = "\r\x1b[K";
@@ -271,15 +273,40 @@ struct Drawing {
     leaves_rows: bool,
 }
 
+/// The spinner's frame at `tick`, none with ASCII glyphs.
+fn spinner(tick: usize, decision: Decision) -> Option<&'static str> {
+    decision.unicode.then(|| FRAMES[tick % FRAMES.len()])
+}
+
+/// One piece of work that reports nothing until it ends, such as a read in the plan view.
+pub struct Reading {
+    pub activity: &'static str,
+    pub count: Option<(usize, usize)>,
+    pub current: String,
+}
+
+impl Reading {
+    /// The live line `elapsed` after the work began, in fewer than `width` columns: the
+    /// spinner turns each `TICK`, and the seconds show from 2 on.
+    pub fn line(&self, elapsed: Duration, width: usize, decision: Decision) -> String {
+        let ticks = elapsed.as_millis() / TICK.as_millis();
+        Line {
+            frame: spinner(usize::try_from(ticks).unwrap_or_default(), decision),
+            activity: self.activity,
+            count: self.count,
+            current: Some(&self.current),
+            elapsed: (elapsed >= QUIET).then_some(elapsed.as_secs()),
+        }
+        .render(width, decision)
+    }
+}
+
 impl Drawing {
     fn draw(&mut self) {
         if self.state.ended {
             return;
         }
-        let frame = self
-            .decision
-            .unicode
-            .then(|| FRAMES[self.frame % FRAMES.len()]);
+        let frame = spinner(self.frame, self.decision);
         let text = self
             .state
             .line(Instant::now(), frame)

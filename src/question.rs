@@ -329,18 +329,20 @@ impl Field for Typed {
     }
 }
 
-/// A choice in a list, which a letter moves to.
+/// A choice in a list, which its letter answers.
 pub trait Lettered: fmt::Display + Copy {
     /// Lowercase, as a split arrow key arrives as `[` and `A` to `D`.
     fn letter(&self) -> char;
 }
 
-/// A list of choices with a highlight, which a letter or an arrow moves and Enter chooses.
+/// A list of choices with a highlight, which an arrow moves and Enter chooses. A choice's
+/// letter answers at once.
 pub struct List<'a, C> {
     choices: &'a [C],
     highlight: usize,
     /// The choice the list starts on, which Esc chooses.
     start: usize,
+    letter_answers: bool,
     keys: &'static str,
     /// A line under the question.
     context: Option<String>,
@@ -353,8 +355,17 @@ impl<'a, C: Lettered> List<'a, C> {
             choices,
             highlight: start,
             start,
+            letter_answers: true,
             keys,
             context: None,
+        }
+    }
+
+    /// A letter only moves the highlight to its choice, and Enter alone answers.
+    pub fn with_letters_moving(self) -> Self {
+        Self {
+            letter_answers: false,
+            ..self
         }
     }
 
@@ -402,6 +413,9 @@ impl<C: Lettered> Field for List<'_, C> {
             Key::ArrowDown => self.highlight = (self.highlight + 1).min(self.choices.len() - 1),
             Key::Char(letter) => {
                 if let Some(at) = self.choices.iter().position(|c| c.letter() == *letter) {
+                    if self.letter_answers {
+                        return Pressed::Answered(self.choices[at]);
+                    }
                     self.highlight = at;
                 }
             }
@@ -483,7 +497,7 @@ mod tests {
 
     const REVIEW: &str = "What should happen to this worktree?";
     const LIST_KEYS: &str =
-        "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop";
+        "up/down to move, enter or a letter to choose, esc to keep, ctrl-c to stop";
     const MERGED: &str = "Remove 1 merged worktree (12.3 kB) and delete 1 branch?";
     const EVERY_CHOICE: [Choice; 6] = [
         Choice::Keep,
@@ -622,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn each_letter_moves_the_highlight_to_its_choice() {
+    fn each_letter_answers_its_choice_at_once() {
         for (letter, choice) in [
             ('k', Choice::Keep),
             ('a', Choice::KeepWithNext(2)),
@@ -633,11 +647,11 @@ mod tests {
         ] {
             let mut list = after(
                 List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS),
-                &[Key::Char('d'), Key::Char(letter)],
+                &[Key::ArrowDown],
             );
 
             assert_eq!(
-                list.press(&Key::Enter),
+                list.press(&Key::Char(letter)),
                 Pressed::Answered(choice),
                 "{letter}"
             );
@@ -645,11 +659,24 @@ mod tests {
     }
 
     #[test]
+    fn with_letters_moving_a_letter_moves_the_highlight_and_enter_answers() {
+        let mut list = after(
+            List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS).with_letters_moving(),
+            &[Key::Char('d'), Key::Char('f')],
+        );
+
+        assert_eq!(
+            list.press(&Key::Enter),
+            Pressed::Answered(Choice::OpenFolder)
+        );
+    }
+
+    #[test]
     fn a_letter_the_card_lacks_or_in_uppercase_leaves_the_highlight() {
         let ignored = ['p', 'b', 'a', 'K', 'A', 'B', 'D', 'F', 'x', 'y', 'n'].map(Key::Char);
         let mut list = after(
             List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS),
-            &[Key::Char('f')],
+            &[Key::ArrowDown],
         );
 
         assert!(
@@ -689,7 +716,7 @@ mod tests {
     #[test]
     fn a_list_starts_on_its_given_choice_and_escape_chooses_it_wherever_the_highlight_is() {
         let start_on_open = || List::starting_on(&KEEP_OPEN_DELETE, 1, LIST_KEYS);
-        let mut moved = after(start_on_open(), &[Key::Char('d')]);
+        let mut moved = after(start_on_open(), &[Key::ArrowDown]);
 
         assert_eq!(
             start_on_open().press(&Key::Enter),
@@ -705,11 +732,11 @@ mod tests {
     fn escape_keeps_wherever_the_highlight_is_and_ctrl_c_stops() {
         let mut escaped = after(
             List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS),
-            &[Key::Char('d')],
+            &[Key::ArrowDown],
         );
         let mut stopped = after(
             List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS),
-            &[Key::Char('d')],
+            &[Key::ArrowDown],
         );
 
         assert_eq!(escaped.press(&Key::Escape), Pressed::Answered(Choice::Keep));
@@ -732,7 +759,7 @@ mod tests {
         ];
         let mut list = after(
             List::starting_on(&EVERY_CHOICE, 0, LIST_KEYS),
-            &[Key::Char('b')],
+            &[const { Key::ArrowDown }; 3],
         );
 
         assert!(
@@ -758,7 +785,7 @@ mod tests {
                 "  b  Open the branch on GitHub",
                 "  f  Open in Finder",
                 "  d  Delete the worktree...",
-                "up/down or a letter to move, enter to choose, esc to keep, ctrl-c to stop",
+                "up/down to move, enter or a letter to choose, esc to keep, ctrl-c to stop",
             ]
         );
     }
@@ -767,7 +794,7 @@ mod tests {
     fn the_highlighted_row_is_cyan_with_a_marker_and_the_hint_grey() {
         let list = after(
             List::starting_on(&KEEP_OPEN_DELETE, 0, LIST_KEYS),
-            &[Key::Char('f')],
+            &[Key::ArrowDown],
         );
 
         let (asked, selected, hint) = (style::QUESTION, style::SELECTED, style::HINT);
@@ -779,7 +806,7 @@ mod tests {
                 "  k  Keep it".to_owned(),
                 format!("{selected}➤ f  Open in Finder{selected:#}"),
                 "  d  Delete the worktree...".to_owned(),
-                format!("{hint}up/down or a letter to move, enter to choose,{hint:#}"),
+                format!("{hint}up/down to move, enter or a letter to choose,{hint:#}"),
                 format!("{hint}esc to keep, ctrl-c to stop{hint:#}"),
             ]
         );

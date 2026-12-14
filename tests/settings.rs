@@ -184,8 +184,7 @@ fn turning_the_schedule_on_writes_and_loads_a_launch_agent_that_runs_an_unattend
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("w", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);
@@ -270,8 +269,7 @@ fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_c
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("w", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
     session.press_until(DOWN, TARGETS_QUESTION);
     session.press_until(SPACE, TARGETS_QUESTION);
@@ -316,8 +314,7 @@ fn leave_at_the_fetch_question(fixture: &Fixture, keys: &str) -> Ended {
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("w", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
     session.press_until(SPACE, TARGETS_QUESTION);
     session.send(ENTER);
@@ -526,8 +523,7 @@ fn fetch_step_with(ssh_auth_sock: &str) -> String {
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("w", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);
@@ -690,8 +686,7 @@ fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_u
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("o", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("o");
     let ended = session.finish();
 
     let screen = screen(&ended);
@@ -731,8 +726,7 @@ fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_c
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("t", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("t");
     session.wait_for_question(TIME_FIELD);
     session.send("25:00\r");
     session.wait_for_question(TIME_FIELD);
@@ -804,8 +798,7 @@ fn a_launch_agent_launchd_refuses_fails_settings_with_launchctls_error() {
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("w", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);
@@ -846,8 +839,7 @@ fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("e", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("e");
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);
@@ -887,8 +879,7 @@ fn a_config_edited_while_settings_is_open_is_kept_and_settings_saves_nothing() {
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
-    session.press_until("w", SCHEDULE_QUESTION);
-    session.send(ENTER);
+    session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(FETCH_QUESTION);
@@ -1167,10 +1158,9 @@ fn the_idle_period_starts_on_three_days_and_a_preset_is_written_to_the_worktrees
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     pty::assert_snapshot("settings-idle-period.txt", &frame(&session));
-    session.press_until("7", IDLE_QUESTION);
-    pty::assert_snapshot("settings-idle-period-preset.txt", &frame(&session));
-    session.send(ENTER);
+    session.send("7");
     session.wait_for_question(SCHEDULE_QUESTION);
+    pty::assert_snapshot("settings-idle-period-preset.txt", &frame(&session));
     session.send(ENTER);
     let ended = session.finish();
 
@@ -1225,8 +1215,7 @@ fn other_asks_for_idle_days_until_it_reads_a_whole_number_of_1_or_more() {
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
-    session.press_until("o", IDLE_QUESTION);
-    session.send(ENTER);
+    session.send("o");
     session.wait_for_question(DAYS_FIELD);
     pty::assert_snapshot("settings-idle-period-other.txt", &frame(&session));
     session.send("0\r");

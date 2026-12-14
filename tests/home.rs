@@ -305,7 +305,7 @@ fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
         ),
     ] {
         let fixture = with_a_merged_worktree();
-        let mut session = clean_from_home_with(&fixture, &[("LANG", lang)], &["1", "y", ENTER]);
+        let mut session = clean_from_home_with(&fixture, &[("LANG", lang)], &["1", "y"]);
         assert_snapshot(
             before,
             &summary_on_screen(&(session.screen().lines().join("\n") + "\n")),
@@ -323,7 +323,7 @@ fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
 
 #[test]
 fn enter_after_v_shows_home() {
-    let mut session = clean_from_home(&with_a_merged_worktree(), &["1", "y", ENTER]);
+    let mut session = clean_from_home(&with_a_merged_worktree(), &["1", "y"]);
 
     session.press_until("v", WAIT_HINT);
     session.press_until(ENTER, HOME_HINT);

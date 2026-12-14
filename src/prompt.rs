@@ -4,7 +4,7 @@ use std::process::{Command, ExitStatus};
 
 use anyhow::Result;
 
-use crate::progress::{Phase, Progress};
+use crate::progress::{Phase, Progress, Reading};
 use crate::question::Lettered;
 use crate::review::DELETE_QUESTION;
 use crate::screen::{Reflow, Render};
@@ -26,6 +26,24 @@ pub trait Prompt {
         self.confirm(DELETE_QUESTION)
     }
     fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice>;
+    /// Runs `read` to its end, showing `reading` while it runs where a screen shows it.
+    fn read(&mut self, reading: &Reading, read: &mut (dyn FnMut() + Send)) -> Result<()> {
+        let _ = reading;
+        read();
+        Ok(())
+    }
+}
+
+/// What `read` returns, run through `prompt` with `reading` shown while it runs.
+pub fn read<T: Send>(
+    prompt: &mut dyn Prompt,
+    reading: &Reading,
+    read: impl FnOnce() -> T + Send,
+) -> Result<T> {
+    let mut read = Some(read);
+    let mut value = None;
+    prompt.read(reading, &mut || value = read.take().map(|read| read()))?;
+    Ok(value.expect("the prompt ran the read"))
 }
 
 /// Where the removals write once every question is answered.
@@ -109,6 +127,12 @@ pub trait Ask {
         selected: Option<Answer>,
         can_go_back: bool,
     ) -> Result<Reply>;
+    /// Runs `read` to its end, as `Prompt::read` does.
+    fn read(&mut self, reading: &Reading, read: &mut (dyn FnMut() + Send)) -> Result<()> {
+        let _ = reading;
+        read();
+        Ok(())
+    }
 }
 
 /// How asking every target's questions ended.
@@ -276,6 +300,10 @@ impl Prompt for Conversation<'_> {
             Answer::Chosen(choice) => Ok(choice),
             Answer::Confirmed(yes) => panic!("{yes} answers {question:?}"),
         }
+    }
+
+    fn read(&mut self, reading: &Reading, read: &mut (dyn FnMut() + Send)) -> Result<()> {
+        self.ask.read(reading, read)
     }
 }
 

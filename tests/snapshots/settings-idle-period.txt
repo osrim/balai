@@ -4,4 +4,4 @@
 ➤ 3  3 days
   7  1 week
   o  Other...
-up/down or a letter to move, enter to choose, q to leave, ctrl-c to stop
+up/down to move, enter or a letter to choose, q to leave, ctrl-c to stop

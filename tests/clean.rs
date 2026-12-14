@@ -89,16 +89,15 @@ fn frame(session: &Session) -> String {
     session.screen().lines().join("\n")
 }
 
-/// Checks the view asks each question in turn, moves to the key's choice and confirms it.
+/// Checks the view asks each question in turn and answers it with the key's choice.
 fn answer(mut session: Session, answers: &[(&str, &str)]) -> Ended {
     for (index, (question, key)) in answers.iter().enumerate() {
         let asked = frame(&session);
         assert!(asked.contains(question), "{question:?} not asked:\n{asked}");
-        session.press(key);
         if index + 1 == answers.len() {
-            session.send("\r");
+            session.send(key);
         } else {
-            session.press("\r");
+            session.press(key);
         }
     }
     session.finish()
@@ -157,9 +156,8 @@ fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_row() {
     let (worktrees, pty, command) = slow_removal();
     let mut session = open(pty, command);
 
-    session.press("y");
     let answered = Instant::now();
-    session.send("\r");
+    session.send("y");
     session.wait_for(REMOVING);
     let shown = answered.elapsed();
     let ended = session.finish();
@@ -212,8 +210,7 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
     let (worktrees, pty, command) = slow_removal();
     let mut session = open(pty, command);
 
-    session.press("y");
-    session.send("\r");
+    session.send("y");
     session.wait_for(REMOVE_STARTS);
     session.send(CTRL_C);
     let ended = session.finish();
@@ -302,7 +299,6 @@ fn ctrl_c_at_a_review_after_a_yes_removes_nothing() {
     let mut session = open(pty, command);
 
     session.press("y");
-    session.press("\r");
     let asked = frame(&session);
     session.send(CTRL_C);
     let ended = session.finish();
@@ -471,7 +467,7 @@ fn a_letter_the_card_lacks_and_an_uppercase_letter_leave_the_highlight_on_keep_i
 }
 
 #[test]
-fn f_then_enter_opens_the_folder_and_asks_again() {
+fn f_opens_the_folder_and_asks_again() {
     let worktrees = Worktrees::new(false, true);
     let opened = worktrees.fixture.root.join("opened");
     worktrees
@@ -482,7 +478,6 @@ fn f_then_enter_opens_the_folder_and_asks_again() {
     let mut session = open(pty, command);
 
     session.press("f");
-    session.press("\r");
     let asked_again = frame(&session);
     session.send(ESCAPE);
     let ended = session.finish();
@@ -508,7 +503,7 @@ fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
     age_worktree(&later);
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
-    let ended = answer(open(pty, command), &[("Worktree 1 of 2", DOWN)]);
+    let ended = answer(open(pty, command), &[("Worktree 1 of 2", "a")]);
 
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert_eq!(
@@ -567,14 +562,13 @@ fn up_at_keep_it_stays_on_keep_it() {
 }
 
 #[test]
-fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
+fn d_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
     let (worktrees, draft) = dirty_review();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = open(pty, command);
 
     session.press("d");
-    session.press("\r");
     let delete_it = frame(&session);
     session.press("\r");
     let asked_again = frame(&session);
@@ -624,21 +618,19 @@ fn the_review_card_lists_the_worktree_files_when_the_environment_names_the_main_
 }
 
 #[test]
-fn no_keys_without_y_then_enter_at_delete_it_remove_the_review() {
+fn no_keys_but_yes_at_delete_it_remove_the_review() {
     let (worktrees, draft) = dirty_review();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = open(pty, command);
 
-    for key in ["d", "\r", "n", "\r"] {
+    for key in ["d", "n"] {
         session.press(key);
     }
     for _ in 0..5 {
         session.press(DOWN);
     }
-    for key in [
-        "\r", ESCAPE, "d", "\r", "Y", BACKSPACE, "\r", "y", BACKSPACE,
-    ] {
+    for key in ["\r", ESCAPE, "d", "Y", BACKSPACE, "\r", UP, BACKSPACE] {
         session.press(key);
     }
     session.send(ESCAPE);
@@ -665,8 +657,7 @@ fn ctrl_c_at_delete_it_stops_removes_nothing_and_restores_the_terminal() {
     let mut session = open(pty, command);
 
     session.press("d");
-    session.press("\r");
-    session.press("y");
+    session.press(UP);
     let delete_it = frame(&session);
     session.send(CTRL_C);
     let ended = session.finish();
@@ -821,7 +812,6 @@ fn ctrl_c_at_the_trash_question_after_a_yes_removes_nothing() {
     let mut session = open(pty, command);
 
     session.press("y");
-    session.press("\r");
     let asked = frame(&session);
     session.send(CTRL_C);
     let ended = session.finish();
@@ -878,9 +868,9 @@ fn a_finished_run_replaces_the_run_record_with_what_it_freed_and_held() {
     let mut session = pty.spawn(command);
 
     session.wait_for_frame(MERGED_QUESTION);
-    session.send("y\r");
+    session.send("y");
     session.wait_for_frame(TRASH_QUESTION);
-    session.send("n\r");
+    session.send("n");
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");
@@ -1285,10 +1275,8 @@ fn deleting_a_merged_worktree_outside_every_scan_folder_shows_its_reason_and_rem
     let mut session = open(pty, command);
 
     let asked = frame(&session);
-    for key in ["d", "\r", "y"] {
-        session.press(key);
-    }
-    session.send("\r");
+    session.press("d");
+    session.send("y");
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");
@@ -1320,10 +1308,8 @@ fn deleting_a_changed_worktree_outside_home_is_refused_and_kept() {
     let command = worktrees.clean_on(&pty);
     let mut session = open(pty, command);
 
-    for key in ["d", "\r", "y"] {
-        session.press(key);
-    }
-    session.send("\r");
+    session.press("d");
+    session.send("y");
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");

@@ -42,7 +42,7 @@ const SCHEDULE_QUESTION: &str = "Clean automatically?";
 const SCHEDULE_EXPLANATION: &str = "Removes merged worktrees and old files on its own. Worktrees \
     that need your decision wait for you.";
 const CHOICE_KEYS: &str =
-    "up/down or a letter to move, enter to choose, q to leave, ctrl-c to stop";
+    "up/down to move, enter or a letter to choose, q to leave, ctrl-c to stop";
 const TIME_FIELD: &str = "Time (24-hour):";
 const IDLE_QUESTION: &str = "Leave worktrees alone for how long after their last change?";
 const IDLE_PRESETS: [u32; 3] = [1, 3, 7];
