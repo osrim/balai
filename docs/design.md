@@ -385,6 +385,14 @@ inferred and needs a source before it's built.
 - Scheduling is off by default. Settings turns it on, writes a LaunchAgent, and
   suggests weekdays at 12:00. For each target, you choose whether it runs
   unattended.
+- The schedule is the LaunchAgent's `StartCalendarInterval` dicts, and no
+  config key holds it. A preset is a set of dicts: weekdays at a time is one
+  dict per weekday from Monday to Friday, and every day at a time is one dict
+  with no weekday. Reading the LaunchAgent back gives the preset whose dicts
+  it holds, in any order. Dicts that match no preset, such as a LaunchAgent
+  written by hand, read back as a custom launchd schedule. A
+  `StartCalendarInterval` with a key or value launchd doesn't take can't be
+  read.
 - Once every 7 days, an interactive run checks for suggested scan folders
   after it takes the lock and before it builds the plan. It reads the configs
   of the tools it knows and scans the home folder for up to 10 seconds, as
@@ -663,7 +671,7 @@ home screen, the plan view and the Settings screen. See
   shows when the last run happened and what it did (`freed 84.9 MB`,
   `no space freed` or `stopped`), or `never`. When balai measured none of
   what the run freed, it shows only when, such as `today`. Automatic shows the schedule,
-  or `off`. A file balai can't read shows `can't read`. The selected entry is
+  such as `weekdays at 12:00` or `custom launchd schedule`, or `off`. A file balai can't read shows `can't read`. The selected entry is
   cyan with `➤`, and the others are indented by two spaces. The hint line is
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes
   `up/down`. Without colour, the `>` alone marks the selection.
@@ -693,8 +701,8 @@ home screen, the plan view and the Settings screen. See
   of an interactive run. Clean replaces the run record, so the notice clears.
 - One notice shows, the highest of these:
   1. **Missed runs:** the schedule is on, and two scheduled runs, counted from
-     the schedule's days, were due since the later of the run record and when
-     the LaunchAgent file last changed.
+     the LaunchAgent's dicts, were due since the later of the run record and
+     when the LaunchAgent file last changed.
   2. **Setup error** in the last automatic run.
   3. **Failed step** in the last automatic run.
   4. **Held candidates** of the last automatic run.
@@ -864,7 +872,10 @@ its prompt on the normal screen.
   `w  Weekdays at 12:00`, `e  Every day at 12:00` and
   `t  Pick another time...`, and starts on the current schedule, or on No.
   Pick another time opens a `Time (24-hour):` field in the footer that takes
-  `HH:MM`, and the choices then show the new time.
+  `HH:MM`, and the choices then show the new time. The presets show 12:00, or
+  the time of a preset schedule read back. A custom launchd schedule adds
+  `l  Custom launchd schedule` before Pick another time, and the question
+  starts on it. Choosing it leaves the LaunchAgent as it is.
 - What to clean lists every target by its label with a box, checked when it
   runs unattended, by the config's value or the default.
 - Fetch first shows what `unattended_fetch` changes and its warnings in the

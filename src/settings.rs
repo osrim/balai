@@ -18,7 +18,7 @@ use crate::prompt::{Interrupted, Left};
 use crate::question::{
     self, Checklist, Leaving, Lettered, List, Mark, THREE_STATES, TWO_STATES, Typed, YesNo,
 };
-use crate::schedule::{self, Days, Schedule, Time};
+use crate::schedule::{self, Schedule, Time};
 use crate::screen::Screen;
 use crate::style;
 use crate::target;
@@ -76,7 +76,13 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     let mut document: DocumentMut = text.parse().context("can't edit the config")?;
     let current_schedule = schedule::read(&home)?;
     let mut terminal = Terminal { screen, env };
-    let answers = match ask(&mut terminal, &config, &document, &home, current_schedule) {
+    let answers = match ask(
+        &mut terminal,
+        &config,
+        &document,
+        &home,
+        current_schedule.as_ref(),
+    ) {
         Ok(answers) => answers,
         Err(error) if error.is::<Left>() || error.is::<Interrupted>() => {
             let nothing = painted("Nothing saved.", style::MUTED, decision);
@@ -102,7 +108,8 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     weekly_check::write_date(&home)?;
     let saved = painted(&format!("Saved to {shown}"), style::DONE, decision);
     terminal.screen.show(&format!("\n{saved}\n"))?;
-    match (answers.schedule, current_schedule) {
+    match (&answers.schedule, current_schedule) {
+        (Some(Schedule::Custom(kept)), Some(Schedule::Custom(current))) if *kept == current => {}
         (Some(schedule), _) => schedule::turn_on(&home, schedule)?,
         (None, Some(_)) => schedule::turn_off(&home)?,
         (None, None) => {}
@@ -160,30 +167,25 @@ struct Unattended {
 
 /// A row of the schedule question.
 #[derive(Clone, Copy)]
-enum ScheduleChoice {
+enum ScheduleChoice<'a> {
     Off,
-    On(Schedule),
+    On(&'a Schedule),
     ChangeTime,
 }
 
-impl Lettered for ScheduleChoice {
+impl Lettered for ScheduleChoice<'_> {
     fn letter(&self) -> char {
         match self {
             Self::Off => 'o',
-            Self::On(Schedule {
-                days: Days::Weekdays,
-                ..
-            }) => 'w',
-            Self::On(Schedule {
-                days: Days::EveryDay,
-                ..
-            }) => 'e',
+            Self::On(Schedule::Weekdays(_)) => 'w',
+            Self::On(Schedule::EveryDay(_)) => 'e',
+            Self::On(Schedule::Custom(_)) => 'l',
             Self::ChangeTime => 't',
         }
     }
 }
 
-impl std::fmt::Display for ScheduleChoice {
+impl std::fmt::Display for ScheduleChoice<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Off => f.write_str("No, only when I run it"),
@@ -219,7 +221,7 @@ fn ask(
     config: &Config,
     document: &DocumentMut,
     home: &Path,
-    current_schedule: Option<Schedule>,
+    current_schedule: Option<&Schedule>,
 ) -> Result<Answers> {
     let (rows, failed_reads) = scan_folder_rows(terminal, config, document, home)?;
     let scan_folders = ask_scan_folders(terminal, rows, &failed_reads, home)?;
@@ -239,34 +241,37 @@ fn ask(
 }
 
 /// The schedule, starting on the current one, or `None` for off.
-fn ask_schedule(terminal: &mut Terminal, current: Option<Schedule>) -> Result<Option<Schedule>> {
-    let mut time = current.map_or(Time::NOON, |schedule| schedule.time);
-    let mut days = current.map(|schedule| schedule.days);
+fn ask_schedule(terminal: &mut Terminal, current: Option<&Schedule>) -> Result<Option<Schedule>> {
+    let mut time = match current {
+        Some(Schedule::Weekdays(time) | Schedule::EveryDay(time)) => *time,
+        Some(Schedule::Custom(_)) | None => Time::NOON,
+    };
+    let custom = current.filter(|schedule| matches!(schedule, Schedule::Custom(_)));
+    let mut start = match current {
+        None => 0,
+        Some(Schedule::Weekdays(_)) => 1,
+        Some(Schedule::EveryDay(_)) => 2,
+        Some(Schedule::Custom(_)) => 3,
+    };
     let lines = display::wrap(SCHEDULE_EXPLANATION, terminal.width()).join("\n");
     let decision = terminal.screen.decisions().1;
     let lines = painted(&lines, style::MUTED, decision);
     terminal.screen.show(&format!("\n{lines}\n"))?;
     loop {
-        let on = |days| ScheduleChoice::On(Schedule { days, time });
-        let choices = [
-            ScheduleChoice::Off,
-            on(Days::Weekdays),
-            on(Days::EveryDay),
-            ScheduleChoice::ChangeTime,
-        ];
-        let start = match days {
-            None => 0,
-            Some(Days::Weekdays) => 1,
-            Some(Days::EveryDay) => 2,
-        };
+        let presets = [Schedule::Weekdays(time), Schedule::EveryDay(time)];
+        let mut choices = vec![ScheduleChoice::Off];
+        choices.extend(presets.iter().chain(custom).map(ScheduleChoice::On));
+        choices.push(ScheduleChoice::ChangeTime);
         let list = List::starting_on(&choices, start, SCHEDULE_KEYS);
         match terminal.ask(SCHEDULE_QUESTION, Leaving(list))? {
             ScheduleChoice::Off => return Ok(None),
-            ScheduleChoice::On(schedule) => return Ok(Some(schedule)),
+            ScheduleChoice::On(schedule) => return Ok(Some(schedule.clone())),
             ScheduleChoice::ChangeTime => {
                 if let Some(typed) = ask_time(terminal)? {
                     time = typed;
-                    days.get_or_insert(Days::Weekdays);
+                    if !(1..=2).contains(&start) {
+                        start = 1;
+                    }
                 }
             }
         }
@@ -931,10 +936,7 @@ mod tests {
                     .collect(),
                 added: added.iter().map(|folder| folder.parse().unwrap()).collect(),
             },
-            schedule: Some(Schedule {
-                days: Days::Weekdays,
-                time: Time::NOON,
-            }),
+            schedule: Some(Schedule::Weekdays(Time::NOON)),
             unattended: Some(Unattended {
                 targets: config
                     .targets

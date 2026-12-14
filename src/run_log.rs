@@ -145,6 +145,11 @@ fn seconds_since_epoch(time: SystemTime) -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// The weekday of a day since 1970-01-01, a Thursday, from 0 for Sunday.
+pub fn weekday(day: u64) -> u8 {
+    u8::try_from((day + 4) % 7).expect("a weekday is below 7")
+}
+
 /// The date `days` after 1970-01-01, by Howard Hinnant's `civil_from_days`.
 pub fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let days = days + 719_468;

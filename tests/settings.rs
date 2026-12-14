@@ -742,9 +742,49 @@ fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_c
 }
 
 #[test]
-fn a_launch_agent_settings_did_not_write_stops_settings_before_it_asks() {
+fn settings_keeps_a_custom_launchd_schedule_and_leaves_its_launch_agent_as_it_was() {
     let fixture = Fixture::new();
-    write_launch_agent(&fixture, &[(Some(1), 9, 0)]);
+    write_launch_agent(&fixture, &[(Some(1), 9, 0), (Some(4), 17, 30)]);
+    let written = fs::read(launch_agent(&fixture)).expect("the LaunchAgent");
+    let pty = Pty::open();
+    let command = settings_on(&fixture, &pty);
+    let mut session = pty.spawn(command);
+
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(TARGETS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(FETCH_QUESTION);
+    session.send(ENTER);
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    let plain = plain(&ended);
+    for row in [
+        "w  Weekdays at 12:00",
+        "e  Every day at 12:00",
+        "➤ l  Custom launchd schedule",
+    ] {
+        assert!(plain.contains(row), "{row} in {plain:?}");
+    }
+    assert!(
+        screen.contains("? Clean automatically? Custom launchd schedule"),
+        "{screen}"
+    );
+    assert_eq!(
+        fs::read(launch_agent(&fixture)).expect("the LaunchAgent"),
+        written
+    );
+    assert_eq!(launchctl_calls(&fixture), "");
+}
+
+#[test]
+fn a_launch_agent_balai_cant_read_stops_settings_before_it_asks() {
+    let fixture = Fixture::new();
+    write_launch_agent(&fixture, &[(Some(1), 24, 0)]);
     let pty = Pty::with_size(120, 24);
     let command = settings_on(&fixture, &pty);
 
