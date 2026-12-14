@@ -85,6 +85,7 @@ pub fn ask_each(
     let total = plan.reviews.len();
     let mut answers = Answers::default();
     let mut covered: Vec<usize> = Vec::new();
+    let mut as_planned: Vec<Option<bool>> = vec![None; total];
     for (index, review) in plan.reviews.iter().enumerate() {
         if covered.contains(&index) {
             continue;
@@ -111,7 +112,7 @@ pub fn ask_each(
             let card = card(review, heading, &departing, confirm_delete, home, width)?;
             let rest = match card.changed {
                 true => Vec::new(),
-                false => rest_of_repository(plan, index, &covered),
+                false => rest_of_repository(plan, index, &covered, &mut as_planned),
             };
             anyhow::Ok((card, rest))
         })?;
@@ -166,11 +167,12 @@ pub fn ask_each(
 }
 
 /// The later reviews of the repository of the review at `index` that are still to be asked,
-/// whose checkout is as planned.
+/// whose checkout was as planned when first checked, which `as_planned` keeps by plan index.
 fn rest_of_repository<'a>(
     plan: &'a Plan,
     index: usize,
     covered: &[usize],
+    as_planned: &mut [Option<bool>],
 ) -> Vec<(usize, &'a Review)> {
     let repo = &plan.reviews[index].candidate.identity.repo;
     plan.reviews
@@ -181,7 +183,8 @@ fn rest_of_repository<'a>(
             let identity = &review.candidate.identity;
             !covered.contains(later)
                 && identity.repo == *repo
-                && matches!(identity.change_at(&identity.path), Ok(None))
+                && *as_planned[*later]
+                    .get_or_insert_with(|| matches!(identity.change_at(&identity.path), Ok(None)))
         })
         .collect()
 }
