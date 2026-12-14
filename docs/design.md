@@ -484,7 +484,8 @@ inferred and needs a source before it's built.
   and each target's total. The plan ends with `Total` and the sum across
   targets. When a target removed or ran something, the summary ends with the
   space freed across targets, such as `Freed  1.2 GB`. When balai
-  can't measure a candidate, a total is a lower bound.
+  can't measure a candidate, the plan's sizes are a lower bound, and the
+  summary shows the part it measured.
   A command target's size is unknown: the plan says so, and the summary shows
   the command's output. The container target's size is unknown too, and the
   summary shows the space Docker reports as freed. A command that exits with
@@ -660,7 +661,8 @@ home screen, the plan view and the setup screen. See
   the left, and the tagline in green on the right, then a grey rule. The
   status line under it reads the run record and the LaunchAgent. Last clean
   shows when the last run happened and what it did (`freed 84.9 MB`,
-  `no space freed` or `stopped`), or `never`. Automatic shows the schedule,
+  `no space freed` or `stopped`), or `never`. When balai measured none of
+  what the run freed, it shows only when, such as `today`. Automatic shows the schedule,
   or `off`. A file balai can't read shows `can't read`. The selected entry is
   cyan with `➤`, and the others are indented by two spaces. The hint line is
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes
@@ -970,6 +972,11 @@ are documentation and follow the docs' style.
 - **Numbers:** digits, with the singular for 1: `1 repo`, `2 repos`.
   Durations read `24 s`, and sizes `44.9 MB`. A finished progress row is the
   exception: it reads `· 12s`.
+- **Sizes:** a plan's size that misses what balai couldn't measure reads
+  `at least 44.9 MB`, in the dry run, the plan view and its header, and
+  `Total`. An outcome shows the bytes measured alone, such as
+  `Removed 3 merged  44.6 MB` or `Freed  44.6 MB`, and no size when balai
+  measured none of it.
 - **Short forms:** `PR` and `repo` appear only in tags and columns. Headings,
   questions and sentences spell out `pull request` and `repository`.
 - **Paths:** start with `~/` for the home folder, never in quotes.

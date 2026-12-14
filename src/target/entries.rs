@@ -133,11 +133,11 @@ impl Removal {
 
     fn row(&self, noun: &Noun) -> End {
         let removed = (!self.removed.is_empty()).then(|| {
-            format!(
-                "Removed {} · {}",
-                noun.count(self.removed.len()),
-                self.freed
-            )
+            let removed = format!("Removed {}", noun.count(self.removed.len()));
+            match self.freed.measured() {
+                Some(freed) => format!("{removed} · {freed}"),
+                None => removed,
+            }
         });
         match (removed, self.failures.len()) {
             (Some(removed), 0) => End::Done(removed),
@@ -257,7 +257,11 @@ impl Render for Outcome<'_> {
                 self.width,
                 (style::DONE_MARK, style::DONE),
                 &removed,
-                &removal.freed.to_string(),
+                &removal
+                    .freed
+                    .measured()
+                    .map(|freed| freed.to_string())
+                    .unwrap_or_default(),
             )?;
             self.list(f, &removal.removed)?;
         }
@@ -274,5 +278,65 @@ impl Render for Outcome<'_> {
             self.list(f, &removal.kept)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{Noun, Removal};
+    use crate::progress::End;
+    use crate::screen::Styled;
+    use crate::size::Size;
+    use crate::term::Decision;
+
+    fn removed_one(freed: Size) -> Removal {
+        Removal {
+            asked: true,
+            approved: true,
+            removed: vec![PathBuf::from("/Users/dev/logs/one.log")],
+            freed,
+            ..Removal::default()
+        }
+    }
+
+    fn rows(removal: &Removal) -> (End, String) {
+        let noun = Noun {
+            one: "log".to_owned(),
+            many: "logs".to_owned(),
+        };
+        let outcome = removal.outcome(Path::new("/Users/dev"), (80, false));
+        (
+            removal.row(&noun),
+            Styled::new(&outcome, Decision::PLAIN).to_string(),
+        )
+    }
+
+    #[test]
+    fn a_lower_bound_size_prints_the_bytes_it_measured() {
+        let removal = removed_one(Size {
+            bytes: 4_100,
+            is_lower_bound: true,
+        });
+
+        assert_eq!(
+            rows(&removal),
+            (
+                End::Done("Removed 1 log · 4.1 kB".to_owned()),
+                "+ Removed 1  4.1 kB\n".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_size_with_nothing_measured_prints_no_size() {
+        assert_eq!(
+            rows(&removed_one(Size::UNKNOWN)),
+            (
+                End::Done("Removed 1 log".to_owned()),
+                "+ Removed 1\n".to_owned()
+            )
+        );
     }
 }

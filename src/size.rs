@@ -31,6 +31,15 @@ impl Size {
         bytes: 0,
         is_lower_bound: true,
     };
+
+    /// The bytes it measured, as an outcome prints them with no "at least"; `None` when it
+    /// measured none of an unknown amount.
+    pub fn measured(self) -> Option<Self> {
+        (self != Self::UNKNOWN).then_some(Self {
+            is_lower_bound: false,
+            ..self
+        })
+    }
 }
 
 impl Add for Size {
