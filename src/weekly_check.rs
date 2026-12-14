@@ -16,7 +16,7 @@ use crate::progress::Phase;
 use crate::question::{Lettered, List};
 use crate::term::Decision;
 use crate::terminal::Terminal;
-use crate::{display, run_log, setup, style};
+use crate::{display, run_log, settings, style};
 
 const DATE_FILE: &str = "Library/Application Support/balai/weekly-check.toml";
 const EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -161,7 +161,7 @@ fn ask_each(
             }
             Answer::Yes => {
                 save(config_path, |document| {
-                    setup::accept(document, &config.scan_folders, &next);
+                    settings::accept(document, &config.scan_folders, &next);
                 })?;
                 add(config, &next, home);
             }
@@ -194,7 +194,7 @@ fn save(config_path: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<()> {
 // shortcut: a folder whose name holds `*`, `?` or `[` becomes a pattern that can match others.
 fn never_suggest(document: &mut DocumentMut, written: &str) {
     match document.get_mut("never_suggest") {
-        Some(Item::Value(Value::Array(entries))) => setup::append(entries, written.into()),
+        Some(Item::Value(Value::Array(entries))) => settings::append(entries, written.into()),
         _ => {
             document.insert("never_suggest", value(Array::from_iter([written])));
         }

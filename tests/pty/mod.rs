@@ -159,7 +159,7 @@ impl Session {
         });
     }
 
-    /// Setup saves the cursor when opening a question, including when asking it again.
+    /// Settings saves the cursor when opening a question, including when asking it again.
     pub fn wait_for_question(&self, text: &str) {
         self.wait_until(text, || {
             self.output_since(self.action_start)

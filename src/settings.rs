@@ -51,7 +51,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     terminal::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         env,
-        &terminal::SETUP,
+        &terminal::SETTINGS,
     )?;
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
@@ -90,7 +90,9 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         Err(error) => return Err(error),
     };
     if read_text(&path)? != text {
-        bail!("{shown} changed while setup was open, so nothing was saved: run balai setup again");
+        bail!(
+            "{shown} changed while Settings was open, so nothing was saved: run balai settings again"
+        );
     }
     answers.write_to(&mut document, &config);
     if let Some(folder) = path.parent() {
@@ -191,7 +193,7 @@ impl std::fmt::Display for ScheduleChoice {
     }
 }
 
-/// A scan folder setup offers.
+/// A scan folder Settings offers.
 struct Row {
     path: PathBuf,
     /// As the list shows it.
@@ -906,7 +908,7 @@ mod tests {
 
     const HOME: &str = "/Users/someone";
 
-    /// `text` after setup writes `answers` to it, with the targets in the order setup asks.
+    /// `text` after Settings writes `answers` to it, with the targets in the order Settings asks.
     /// Each scan folder is a TOML value, such as `"~/code"`: `configured` has one per entry of
     /// `text`, `None` to remove it.
     fn written(
@@ -1247,8 +1249,11 @@ mod tests {
             suggestion(suggested("~/work", Change::Add(depth(1)), &[], 4)),
         ];
         for (name, decision) in [
-            ("setup-scan-folders.txt", crate::test_support::UNICODE_PLAIN),
-            ("setup-scan-folders.ascii.txt", Decision::PLAIN),
+            (
+                "settings-scan-folders.txt",
+                crate::test_support::UNICODE_PLAIN,
+            ),
+            ("settings-scan-folders.ascii.txt", Decision::PLAIN),
         ] {
             let checklist = Checklist::of(folder_rows(&rows, decision)).with_action(ANOTHER_FOLDER);
 

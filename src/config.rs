@@ -15,12 +15,12 @@ use crate::display;
 use crate::error::Hinted;
 use crate::safety;
 
-const CREATE_HINT: &str = "run balai setup to choose where your repositories are";
+const CREATE_HINT: &str = "run balai settings to choose where your repositories are";
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
     pub scan_folders: Vec<ScanFolder>,
-    /// Patterns of the folders setup never suggests, absolute, with `~` expanded.
+    /// Patterns of the folders Settings never suggests, absolute, with `~` expanded.
     pub never_suggest: Vec<PathBuf>,
     pub discovery: Discovery,
     pub targets: Targets,

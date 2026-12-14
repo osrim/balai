@@ -152,7 +152,7 @@ pub fn notice(facts: &Facts, local: impl Fn(SystemTime) -> Moment) -> Option<Not
         if missed_two(schedule, from, now) {
             return Some(Notice {
                 text: format!(
-                    "No automatic run since {}. Check it in Setup.",
+                    "No automatic run since {}. Check it in Settings.",
                     since(from, now)
                 ),
                 warning: true,
@@ -330,7 +330,7 @@ mod tests {
         }
     }
 
-    const MISSED: &str = "Check it in Setup.";
+    const MISSED: &str = "Check it in Settings.";
 
     fn line(last: Option<&Last>) -> Option<String> {
         notice_of(last, None, None).map(|notice| notice.text)

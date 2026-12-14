@@ -5,6 +5,6 @@ Last clean  today, no space freed         Automatic  every day at 09:00
 1 worktree needs your decision, since today.
 
 ➤ 1  Clean     Remove merged worktrees and leftovers
-  2  Setup     Choose where to look and when to clean
+  2  Settings  Change balai settings
 
 ↑↓  |  Enter  |  1-2  |  Q Quit

@@ -4,7 +4,7 @@ Usage: balai [COMMAND]
 
 Commands:
   clean       Remove merged worktrees and old files, ask about the rest
-  setup       Choose where to look and when to clean automatically
+  settings    Change balai settings
   completion  Print the completion script for a shell
   help        Print this message or the help of the given subcommand(s)
 
