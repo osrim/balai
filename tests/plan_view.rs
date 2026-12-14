@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fixture::{Fixture, age_worktree, commit, days_ago, git, run, trash_entry};
 use pty::{Ended, Pty, QUIT_HINT, Session, assert_snapshot};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 
 const DAY: u64 = 24 * 60 * 60;
@@ -1099,4 +1100,99 @@ fn a_command_question_taller_than_the_terminal_scrolls_and_keeps_its_choices_in_
         assert!(seen.contains(&format!("argument-{n:02}")), "{n}: {seen}");
     }
     ending_with(session, "q");
+}
+
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const SIGINT: i32 = 2;
+
+/// The screen's last row, the footer's live line, without its spinner frame.
+fn live_line(session: &Session) -> String {
+    let lines = session.screen().lines();
+    let last = lines.last().expect("a frame").clone();
+    let (frame, line) = last.split_at(last.char_indices().nth(1).map_or(0, |(at, _)| at));
+    assert!(frame.chars().all(|c| SPINNER.contains(&c)), "{lines:#?}");
+    line.trim_start().to_owned()
+}
+
+#[test]
+fn the_footer_shows_a_live_line_while_the_next_review_card_is_read_and_ignores_keys() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    plan.fixture.trace_git("log", "4");
+
+    session.send("y");
+    session.wait_for_frame("Reading worktree, 1 of 1: ~/worktrees/work");
+    assert_eq!(
+        live_line(&session),
+        "Reading worktree, 1 of 1: ~/worktrees/work"
+    );
+    session.send("d\r");
+    session.set_size(60, 24);
+    session.wait_for_frame("(2 s)");
+    let reading = session.screen().lines();
+    assert_eq!(
+        live_line(&session),
+        "Reading worktree, 1 of 1: ~/worktrees/work (2 s)"
+    );
+    session.wait_for_frame("? What should happen to this worktree?");
+
+    assert_eq!(reading.len(), 24, "{reading:#?}");
+    assert_eq!(reading[1], "─".repeat(60), "{reading:#?}");
+    assert!(
+        !reading.iter().any(|row| row.contains(QUIT_HINT)),
+        "{reading:#?}"
+    );
+    let card = frame(&session);
+    assert!(card.contains("➤ k  Keep it"), "{card}");
+    assert!(!card.contains("Delete this worktree?"), "{card}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn ctrl_c_while_reading_what_deleting_loses_ends_git_and_balai_by_sigint() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.press("y");
+    let trace = plan.fixture.trace_git("status", "30");
+
+    session.send("d");
+    session.wait_for_frame("Reading what deleting loses: ~/worktrees/work");
+    assert_eq!(
+        live_line(&session),
+        "Reading what deleting loses: ~/worktrees/work"
+    );
+    let waiting = std::time::Instant::now();
+    while !std::fs::read_to_string(&trace).is_ok_and(|trace| trace == "start\n") {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(20),
+            "git status never started"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.send(CTRL_C);
+    let stopped = std::time::Instant::now();
+    let ended = session.finish();
+
+    assert_eq!(
+        ended.status.signal(),
+        Some(SIGINT),
+        "{:?}\n{:?}",
+        ended.status,
+        ended.output
+    );
+    assert!(
+        ended.exited.duration_since(stopped) < Duration::from_secs(5),
+        "{:?}",
+        ended.exited.duration_since(stopped)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&trace).expect("the git trace"),
+        "start\n",
+        "the git call ran to its end"
+    );
+    assert!(!ended.screen.alternate);
+    assert!(ended.screen.cursor_visible);
+    assert!(plan.merged.exists());
+    assert!(plan.review.exists());
+    assert!(!plan.fixture.run_record().exists());
 }

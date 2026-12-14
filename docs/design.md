@@ -514,9 +514,9 @@ inferred and needs a source before it's built.
   answers given so far, prints the plan's failed steps, then
   `Nothing removed.`. Ctrl-C adds `Stopped.` and exits with 130. `q` exits
   with 0, or with 1 when a step failed.
-- Ctrl-C while balai plans, fetches, or removes ends the running `git` and
-  `gh` calls and command targets' commands, and then the signal itself ends
-  balai, with no summary. Your shell reports status 130. SIGTERM and SIGHUP
+- Ctrl-C while balai plans, fetches, removes, or reads a worktree in the plan
+  view ends the running `git` and `gh` calls and command targets' commands,
+  and then the signal itself ends balai, with no summary. Your shell reports status 130. SIGTERM and SIGHUP
   end balai the same way, on any screen. On the home screen and in the plan
   view, balai first shows the cursor, leaves the alternate screen, and
   restores the terminal mode, as it does when it panics. Sent to balai alone,
@@ -790,6 +790,14 @@ home screen, the plan view and the Settings screen. See
   branch), Open the folder, and Delete the worktree..., and starts on
   `k  Keep it`. For "Delete this worktree?", the lines that say what deleting removes go
   in the footer above the question, so the card stays in view.
+- While balai reads a review's card, and while it reads what deleting loses
+  after you choose Delete, a live line in the [Copy](#copy) form takes the
+  footer's place, such as `⠹ Reading worktree, 4 of 12: ~/worktrees/app/fix`
+  or `⠹ Reading what deleting loses: ~/worktrees/app/feature (3 s)`. The read
+  runs off the screen's thread, so the spinner turns, and the seconds show
+  after 2 quiet seconds. The body keeps what it showed. A resize redraws at
+  once, and keys do nothing until the read ends, except Ctrl-C, which ends
+  the read and balai as it does while balai plans (see [Runs](#runs)).
 - ↑↓ move the choice, and Enter chooses it. A choice's letter chooses it at
   once: `y` and `n` answer a yes/no question, and on a review `k` keeps the
   worktree, `d` chooses Delete, and `p`, `b` and `f` open the pull request,
