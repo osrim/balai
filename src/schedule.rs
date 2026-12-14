@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::fmt::{self, Write};
@@ -17,17 +18,25 @@ const WEEKDAYS: [u8; 5] = [1, 2, 3, 4, 5];
 /// What `launchctl bootout` exits with when launchd hasn't loaded the job.
 const NOT_LOADED: i32 = 3;
 
-/// When unattended runs start, as the LaunchAgent records it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Schedule {
-    pub days: Days,
-    pub time: Time,
+/// When unattended runs start: the LaunchAgent's `StartCalendarInterval` dicts, read as a preset
+/// when they match one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Schedule {
+    Weekdays(Time),
+    EveryDay(Time),
+    /// Dicts that match no preset, as the LaunchAgent holds them.
+    Custom(Vec<Interval>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Days {
-    Weekdays,
-    EveryDay,
+/// One `StartCalendarInterval` dict, in launchd's terms: a key it leaves out matches every value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Interval {
+    month: Option<u8>,
+    day: Option<u8>,
+    /// From 0 for Sunday, with 7 also Sunday.
+    weekday: Option<u8>,
+    hour: Option<u8>,
+    minute: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,20 +46,88 @@ pub struct Time {
 }
 
 impl Schedule {
-    /// Whether runs start on `weekday`, counted from 0 for Sunday as launchd counts.
-    pub fn runs_on(self, weekday: u8) -> bool {
-        match self.days {
-            Days::EveryDay => true,
-            Days::Weekdays => WEEKDAYS.contains(&weekday),
+    fn intervals(&self) -> Vec<Interval> {
+        let at = |weekday, time: Time| Interval {
+            weekday,
+            hour: Some(time.hour),
+            minute: Some(time.minute),
+            ..Interval::default()
+        };
+        match self {
+            Self::Weekdays(time) => WEEKDAYS.iter().map(|&day| at(Some(day), *time)).collect(),
+            Self::EveryDay(time) => vec![at(None, *time)],
+            Self::Custom(intervals) => intervals.clone(),
+        }
+    }
+
+    /// The preset `intervals` match in any order, or a custom schedule.
+    fn from_intervals(intervals: Vec<Interval>) -> Self {
+        let set = |intervals: &[Interval]| intervals.iter().copied().collect::<BTreeSet<_>>();
+        if let Some(&Interval {
+            hour: Some(hour),
+            minute: Some(minute),
+            ..
+        }) = intervals.first()
+        {
+            let time = Time { hour, minute };
+            for preset in [Self::Weekdays(time), Self::EveryDay(time)] {
+                if set(&preset.intervals()) == set(&intervals) {
+                    return preset;
+                }
+            }
+        }
+        Self::Custom(intervals)
+    }
+
+    /// The minutes of `day`, counted from 1970-01-01, at which runs start, in order.
+    pub fn starts_on(&self, day: u64) -> Vec<u16> {
+        let (_, month, day_of_month) = run_log::civil_from_days(day);
+        let weekday = run_log::weekday(day);
+        let mut minutes: Vec<u16> = self
+            .intervals()
+            .iter()
+            .filter(|interval| interval.falls_on(month, day_of_month, weekday))
+            .flat_map(Interval::minutes)
+            .collect();
+        minutes.sort_unstable();
+        minutes.dedup();
+        minutes
+    }
+}
+
+impl Interval {
+    fn falls_on(self, month: u64, day: u64, weekday: u8) -> bool {
+        self.month.is_none_or(|wanted| u64::from(wanted) == month)
+            && self.day.is_none_or(|wanted| u64::from(wanted) == day)
+            && self.weekday.is_none_or(|wanted| wanted % 7 == weekday)
+    }
+
+    fn minutes(&self) -> Vec<u16> {
+        let hours = self.hour.map_or(0..=23, |hour| hour..=hour);
+        let minutes = self.minute.map_or(0..=59, |minute| minute..=minute);
+        hours
+            .flat_map(|hour| {
+                minutes
+                    .clone()
+                    .map(move |minute| u16::from(hour) * 60 + u16::from(minute))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl Interval {
+    pub fn at(weekday: Option<u8>, hour: u8, minute: u8) -> Self {
+        Self {
+            weekday,
+            hour: Some(hour),
+            minute: Some(minute),
+            ..Self::default()
         }
     }
 }
 
 impl Time {
-    pub fn minute_of_day(self) -> u16 {
-        u16::from(self.hour) * 60 + u16::from(self.minute)
-    }
-
     pub const NOON: Time = Time {
         hour: 12,
         minute: 0,
@@ -80,11 +157,11 @@ impl fmt::Display for Time {
 
 impl fmt::Display for Schedule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let days = match self.days {
-            Days::Weekdays => "Weekdays",
-            Days::EveryDay => "Every day",
-        };
-        write!(f, "{days} at {}", self.time)
+        match self {
+            Self::Weekdays(time) => write!(f, "Weekdays at {time}"),
+            Self::EveryDay(time) => write!(f, "Every day at {time}"),
+            Self::Custom(_) => f.write_str("Custom launchd schedule"),
+        }
     }
 }
 
@@ -111,7 +188,7 @@ pub fn read(home: &Path) -> Result<Option<Schedule>> {
 
 /// Writes the LaunchAgent with this process's `PATH` and `XDG_CONFIG_HOME`, and loads it in
 /// place of the one launchd has. When launchd refuses it, the previous LaunchAgent goes back.
-pub fn turn_on(home: &Path, schedule: Schedule) -> Result<()> {
+pub fn turn_on(home: &Path, schedule: &Schedule) -> Result<()> {
     let path = path(home);
     let shown = display::folder(&path, home);
     let balai = env::current_exe()
@@ -201,7 +278,7 @@ fn failed(command: &str, output: &Output) -> String {
 
 // shortcut: a plist string holds only UTF-8, so a path that isn't UTF-8 is written lossily.
 fn plist(
-    schedule: Schedule,
+    schedule: &Schedule,
     balai: &Path,
     path: Option<&OsStr>,
     xdg_config_home: Option<&OsStr>,
@@ -226,11 +303,7 @@ fn plist(
             );
         }
     }
-    let weekdays: &[u8] = match schedule.days {
-        Days::Weekdays => &WEEKDAYS,
-        Days::EveryDay => &[],
-    };
-    let intervals = interval_dicts(weekdays, schedule.time);
+    let intervals = interval_dicts(&schedule.intervals());
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -262,68 +335,62 @@ fn plist(
     )
 }
 
-/// One `StartCalendarInterval` dict per weekday, or one with no weekday for every day.
-fn interval_dicts(weekdays: &[u8], time: Time) -> String {
-    let entry = |key: &str, value: u8| {
-        format!("\t\t\t<key>{key}</key>\n\t\t\t<integer>{value}</integer>\n")
+fn interval_dicts(intervals: &[Interval]) -> String {
+    let dict = |interval: &Interval| {
+        let entries: String = [
+            ("Month", interval.month),
+            ("Day", interval.day),
+            ("Weekday", interval.weekday),
+            ("Hour", interval.hour),
+            ("Minute", interval.minute),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| {
+            value.map(|value| format!("\t\t\t<key>{key}</key>\n\t\t\t<integer>{value}</integer>\n"))
+        })
+        .collect();
+        format!("\t\t<dict>\n{entries}\t\t</dict>\n")
     };
-    let dict = |weekday: Option<u8>| {
-        let weekday = weekday.map(|day| entry("Weekday", day)).unwrap_or_default();
-        format!(
-            "\t\t<dict>\n{weekday}{}{}\t\t</dict>\n",
-            entry("Hour", time.hour),
-            entry("Minute", time.minute)
-        )
-    };
-    if weekdays.is_empty() {
-        dict(None)
-    } else {
-        weekdays.iter().map(|&day| dict(Some(day))).collect()
-    }
+    intervals.iter().map(dict).collect()
 }
 
-/// The schedule in a plist as balai writes it, or `None` for any other `StartCalendarInterval`.
+/// The schedule of a plist's `StartCalendarInterval`, an array of dicts or one dict, or `None`
+/// when it has none or holds a key or value launchd doesn't take.
+// shortcut: an empty dict written as `<dict/>` reads as `None`, though launchd runs it every minute.
 fn read_schedule(plist: &str) -> Option<Schedule> {
     let tags: String = plist.lines().map(str::trim).collect();
-    let (_, after) = tags.split_once("<key>StartCalendarInterval</key><array><dict>")?;
-    let (dicts, _) = after.split_once("</dict></array>")?;
+    let (_, after) = tags.split_once("<key>StartCalendarInterval</key>")?;
+    let (dicts, _) = match after.strip_prefix("<array><dict>") {
+        Some(array) => array.split_once("</dict></array>")?,
+        None => after.strip_prefix("<dict>")?.split_once("</dict>")?,
+    };
     let intervals = dicts
         .split("</dict><dict>")
         .map(read_interval)
         .collect::<Option<Vec<_>>>()?;
-    let (_, time) = *intervals.first()?;
-    if intervals.iter().any(|(_, other)| *other != time) {
-        return None;
-    }
-    let weekdays: Vec<Option<u8>> = intervals.iter().map(|(weekday, _)| *weekday).collect();
-    let days = if weekdays == [None] {
-        Days::EveryDay
-    } else if weekdays == WEEKDAYS.map(Some) {
-        Days::Weekdays
-    } else {
-        return None;
-    };
-    Some(Schedule { days, time })
+    Some(Schedule::from_intervals(intervals))
 }
 
-/// The weekday and time of one `StartCalendarInterval` dict, read from its tags.
-fn read_interval(dict: &str) -> Option<(Option<u8>, Time)> {
-    let (mut weekday, mut hour, mut minute) = (None, None, None);
+/// One `StartCalendarInterval` dict, read from its tags.
+fn read_interval(dict: &str) -> Option<Interval> {
+    let mut interval = Interval::default();
     for entry in dict.split("<key>").skip(1) {
         let (key, value) = entry.split_once("</key><integer>")?;
-        let value = value.strip_suffix("</integer>")?.parse().ok()?;
-        match key {
-            "Weekday" => weekday = Some(value),
-            "Hour" => hour = Some(value),
-            "Minute" => minute = Some(value),
+        let value: u8 = value.strip_suffix("</integer>")?.parse().ok()?;
+        let (field, range) = match key {
+            "Month" => (&mut interval.month, 1..=12),
+            "Day" => (&mut interval.day, 1..=31),
+            "Weekday" => (&mut interval.weekday, 0..=7),
+            "Hour" => (&mut interval.hour, 0..=23),
+            "Minute" => (&mut interval.minute, 0..=59),
             _ => return None,
+        };
+        if !range.contains(&value) {
+            return None;
         }
+        *field = Some(value);
     }
-    let time = Time {
-        hour: hour?,
-        minute: minute?,
-    };
-    (time.hour < 24 && time.minute < 60).then_some((weekday, time))
+    Some(interval)
 }
 
 #[cfg(test)]
@@ -351,25 +418,36 @@ mod tests {
         }
     }
 
+    fn plist_of(schedule: &Schedule) -> String {
+        plist(
+            schedule,
+            Path::new("/opt/homebrew/bin/balai"),
+            Some(OsStr::new("/a&b/bin:/usr/bin")),
+            None,
+            Path::new("/Users/someone/Library/Logs/balai/balai.log"),
+        )
+    }
+
+    /// A plist with `dicts` as its `StartCalendarInterval`, written as one line of tags.
+    fn hand_written(dicts: &str) -> String {
+        format!("<plist><dict><key>StartCalendarInterval</key>{dicts}</dict></plist>")
+    }
+
     #[test]
     fn a_launch_agent_balai_writes_reads_back_as_its_schedule() {
         for schedule in [
-            Schedule {
-                days: Days::Weekdays,
-                time: time(12, 0),
-            },
-            Schedule {
-                days: Days::EveryDay,
-                time: time(7, 5),
-            },
+            Schedule::Weekdays(time(12, 0)),
+            Schedule::EveryDay(time(7, 5)),
+            Schedule::Custom(vec![
+                Interval {
+                    month: Some(12),
+                    day: Some(1),
+                    ..Interval::default()
+                },
+                Interval::at(Some(7), 17, 30),
+            ]),
         ] {
-            let plist = plist(
-                schedule,
-                Path::new("/opt/homebrew/bin/balai"),
-                Some(OsStr::new("/a&b/bin:/usr/bin")),
-                None,
-                Path::new("/Users/someone/Library/Logs/balai/balai.log"),
-            );
+            let plist = plist_of(&schedule);
 
             assert_eq!(read_schedule(&plist), Some(schedule), "{plist}");
         }
@@ -378,10 +456,7 @@ mod tests {
     #[test]
     fn a_path_with_markup_characters_is_escaped_in_the_plist() {
         let plist = plist(
-            Schedule {
-                days: Days::EveryDay,
-                time: Time::NOON,
-            },
+            &Schedule::EveryDay(Time::NOON),
             Path::new("/opt/homebrew/bin/balai"),
             Some(OsStr::new("/a&b/<bin>:/usr/bin")),
             None,
@@ -395,30 +470,146 @@ mod tests {
     }
 
     #[test]
-    fn a_start_calendar_interval_balai_does_not_write_reads_as_none() {
-        let interval = |weekday: Option<u8>, hour: u8| {
-            let weekday = weekday
-                .map(|day| format!("<key>Weekday</key><integer>{day}</integer>"))
-                .unwrap_or_default();
+    fn a_presets_dicts_read_back_as_the_preset_in_any_order() {
+        let weekday = |day: u8| {
             format!(
-                "<dict>{weekday}<key>Hour</key><integer>{hour}</integer><key>Minute</key><integer>0</integer></dict>"
+                "<dict><key>Minute</key><integer>30</integer><key>Hour</key><integer>9</integer>\
+                 <key>Weekday</key><integer>{day}</integer></dict>"
             )
         };
-        let plist = |intervals: &[String]| {
-            format!(
-                "<plist><dict><key>StartCalendarInterval</key><array>{}</array></dict></plist>",
-                intervals.concat()
-            )
-        };
+        let plist = hand_written(&format!(
+            "<array>{}</array>",
+            [5, 3, 1, 2, 4].map(weekday).concat()
+        ));
 
+        assert_eq!(read_schedule(&plist), Some(Schedule::Weekdays(time(9, 30))));
+    }
+
+    #[test]
+    fn dicts_that_match_no_preset_read_back_as_a_custom_schedule() {
+        let mondays = "<dict><key>Weekday</key><integer>1</integer>\
+                       <key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>";
+        let at = |hour: u8| {
+            format!(
+                "<dict><key>Hour</key><integer>{hour}</integer><key>Minute</key><integer>0</integer></dict>"
+            )
+        };
+        for (name, dicts, intervals) in [
+            (
+                "Mondays only",
+                format!("<array>{mondays}</array>"),
+                vec![Interval::at(Some(1), 9, 0)],
+            ),
+            (
+                "two times a day",
+                format!("<array>{}{}</array>", at(9), at(17)),
+                vec![Interval::at(None, 9, 0), Interval::at(None, 17, 0)],
+            ),
+            (
+                "one dict, not an array",
+                mondays.to_owned(),
+                vec![Interval::at(Some(1), 9, 0)],
+            ),
+            (
+                "the first of every month, every minute of 08:00",
+                "<array><dict><key>Day</key><integer>1</integer>\
+                 <key>Hour</key><integer>8</integer></dict></array>"
+                    .to_owned(),
+                vec![Interval {
+                    day: Some(1),
+                    hour: Some(8),
+                    ..Interval::default()
+                }],
+            ),
+        ] {
+            let plist = hand_written(&dicts);
+
+            assert_eq!(
+                read_schedule(&plist),
+                Some(Schedule::Custom(intervals)),
+                "{name}: {plist}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_start_calendar_interval_launchd_does_not_take_reads_as_none() {
         for (name, plist) in [
-            ("Mondays only", plist(&[interval(Some(1), 9)])),
-            ("two times", plist(&[interval(None, 9), interval(None, 17)])),
-            ("a dict, not an array", interval(None, 9)),
-            ("an hour past 23", plist(&[interval(None, 24)])),
+            (
+                "an hour past 23",
+                hand_written("<array><dict><key>Hour</key><integer>24</integer></dict></array>"),
+            ),
+            (
+                "a weekday past 7",
+                hand_written("<array><dict><key>Weekday</key><integer>8</integer></dict></array>"),
+            ),
+            (
+                "day 0",
+                hand_written("<array><dict><key>Day</key><integer>0</integer></dict></array>"),
+            ),
+            (
+                "an unknown key",
+                hand_written("<array><dict><key>Second</key><integer>0</integer></dict></array>"),
+            ),
+            ("an empty array", hand_written("<array></array>")),
             ("no interval", "<plist><dict></dict></plist>".to_owned()),
         ] {
             assert_eq!(read_schedule(&plist), None, "{name}: {plist}");
+        }
+    }
+
+    /// Mon 14 Dec 2026, as days since 1970-01-01.
+    const MONDAY_14_DEC: u64 = 20_801;
+
+    #[test]
+    fn runs_start_on_the_minutes_the_dicts_give_for_the_day() {
+        let sunday = MONDAY_14_DEC - 1;
+        let tuesday_1_dec = MONDAY_14_DEC - 13;
+        let custom = Schedule::Custom(vec![
+            Interval::at(Some(7), 9, 0),
+            Interval::at(Some(1), 17, 30),
+            Interval::at(Some(1), 17, 30),
+            Interval {
+                month: Some(12),
+                day: Some(1),
+                hour: Some(23),
+                ..Interval::default()
+            },
+        ]);
+        for (name, schedule, day, minutes) in [
+            (
+                "weekdays on a Monday",
+                Schedule::Weekdays(time(12, 0)),
+                MONDAY_14_DEC,
+                vec![720],
+            ),
+            (
+                "weekdays on a Sunday",
+                Schedule::Weekdays(time(12, 0)),
+                sunday,
+                vec![],
+            ),
+            (
+                "every day on a Sunday",
+                Schedule::EveryDay(time(7, 5)),
+                sunday,
+                vec![425],
+            ),
+            ("weekday 7 is Sunday", custom.clone(), sunday, vec![540]),
+            (
+                "a repeated dict runs once",
+                custom.clone(),
+                MONDAY_14_DEC,
+                vec![1050],
+            ),
+            (
+                "every minute of an hour on 1 Dec",
+                custom,
+                tuesday_1_dec,
+                (1380..1440).collect(),
+            ),
+        ] {
+            assert_eq!(schedule.starts_on(day), minutes, "{name}");
         }
     }
 }
