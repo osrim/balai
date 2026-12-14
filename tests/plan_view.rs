@@ -383,6 +383,19 @@ fn with_confirm_delete_off_delete_asks_when_a_listed_file_changed_state() {
 }
 
 #[test]
+fn with_confirm_delete_off_delete_asks_when_a_listed_file_changed_contents() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let mut session = plan.open(&[]);
+    session.press("y");
+    std::fs::write(plan.review.join("draft.txt"), "edited\n").expect("an edit after the card");
+    session.press("d");
+
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete this worktree?"), "{asked}");
+    ending_with(session, "q");
+}
+
+#[test]
 fn with_confirm_delete_off_delete_asks_when_the_card_lists_only_some_files() {
     let plan = Plan::deleting_unasked(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]);
     let session = plan.delete_the_review();

@@ -108,7 +108,7 @@ pub fn ask_each(
         };
         let width = prompt.width();
         let read = prompt::read(prompt, &reading, || {
-            let card = card(review, heading, &departing, home, width)?;
+            let card = card(review, heading, &departing, confirm_delete, home, width)?;
             let rest = match card.changed {
                 true => Vec::new(),
                 false => rest_of_repository(plan, index, &covered),
@@ -497,6 +497,8 @@ struct Card {
     pull_request: Option<String>,
     /// The `git status` the card read, which `uncommitted` lists.
     status: Vec<u8>,
+    /// What deleting discarded when the card was read, without `confirm_delete` and when readable.
+    losses: Option<Losses>,
     uncommitted: Vec<Change>,
     only_here: usize,
     detached: bool,
@@ -508,7 +510,8 @@ struct Card {
 impl Card {
     /// Whether `losses` are what the card read, with every uncommitted file in its rows.
     fn shows_every_loss(&self, losses: &Losses, review: &Review) -> bool {
-        losses.status() == self.status
+        self.losses.as_ref() == Some(losses)
+            && losses.status() == self.status
             && self.uncommitted.len() <= SHOWN_FILES
             && (!self.detached || losses.in_no_branch() == self.only_here)
             && (!losses.submodules() || review.reasons.contains(&ReviewReason::Submodules))
@@ -531,6 +534,7 @@ fn card(
     review: &Review,
     heading: Heading,
     departing: &[&[u8]],
+    confirm_delete: bool,
     home: &Path,
     width: usize,
 ) -> Result<Card> {
@@ -545,6 +549,7 @@ fn card(
         ahead: None,
         pull_request: review.pull_request.as_ref().map(pull_request),
         status: Vec::new(),
+        losses: None,
         uncommitted: Vec::new(),
         only_here: 0,
         detached: identity.branch_bytes().is_none(),
@@ -556,6 +561,9 @@ fn card(
     }
     card.status = worktree_removal::status(worktree)?;
     card.uncommitted = changes(&card.status);
+    if !confirm_delete {
+        card.losses = Losses::read(identity, departing).ok();
+    }
     if let Some(tip) = &identity.head {
         card.last_commit = Some(last_commit(worktree, tip)?);
         if let Some(default_branch) = &review.default_branch {
@@ -993,6 +1001,7 @@ mod tests {
                 ahead: None,
                 pull_request: None,
                 status: Vec::new(),
+                losses: None,
                 uncommitted: vec![
                     change("modified", "src/main.rs"),
                     change("modified", "src/plan.rs"),
@@ -1025,6 +1034,7 @@ mod tests {
                     url: "https://github.com/acme/balai/pull/67".to_owned(),
                 })),
                 status: Vec::new(),
+                losses: None,
                 uncommitted: Vec::new(),
                 only_here: 2,
                 detached: false,
@@ -1046,6 +1056,7 @@ mod tests {
                 )),
                 pull_request: None,
                 status: Vec::new(),
+                losses: None,
                 uncommitted: Vec::new(),
                 only_here: 1,
                 detached: true,
