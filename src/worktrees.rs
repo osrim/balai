@@ -10,7 +10,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
@@ -649,12 +649,14 @@ fn add_to_plan(
                         pull_request,
                         unchecked_origin,
                     },
+                    last_change,
                 ) => {
                     plan.reviews.push(Review {
                         candidate: candidate(identity),
                         reasons,
                         pull_request,
                         unchecked_origin,
+                        last_change,
                         default_branch: check.compared_with.clone(),
                         github_repository: check.github_repository.clone(),
                     });
@@ -669,7 +671,7 @@ fn add_to_plan(
 /// Where an idle worktree goes in the plan.
 enum Judged {
     Remove(Identity),
-    Review(Identity, Verdict),
+    Review(Identity, Verdict, SystemTime),
     Skip(Skipped),
     Fail(Failure),
 }
@@ -681,6 +683,7 @@ fn judge(
         identity,
         git_dir,
         files,
+        last_change,
         outside,
     }: Idle,
     verdict: Result<Verdict>,
@@ -720,7 +723,7 @@ fn judge(
             }
         }
     }
-    Judged::Review(identity, verdict)
+    Judged::Review(identity, verdict, last_change)
 }
 
 /// Resolves the folders under the scan folders on the pool, and records the outcomes in scan folder and folder
@@ -876,6 +879,8 @@ struct Idle {
     identity: Identity,
     git_dir: PathBuf,
     files: Files,
+    /// The newest change to its files or git state.
+    last_change: SystemTime,
     /// Outside every scan folder, so never removed without a review.
     outside: bool,
 }
@@ -1054,12 +1059,19 @@ fn settle_idle(
     cutoff: SystemTime,
 ) -> Settled {
     let idle = idle_git_dir(&identity.path, cutoff).and_then(|idle| {
-        idle.map(|(git_dir, files)| Ok((git_dir, files, identity::checked_out(&identity.path)?)))
-            .transpose()
+        idle.map(|(git_dir, files, last_change)| {
+            Ok((
+                git_dir,
+                files,
+                last_change,
+                identity::checked_out(&identity.path)?,
+            ))
+        })
+        .transpose()
     });
     match idle {
         Ok(None) => Settled::Active,
-        Ok(Some((git_dir, files, reference))) => {
+        Ok(Some((git_dir, files, last_change, reference))) => {
             let identity = Identity {
                 reference,
                 ..identity
@@ -1073,6 +1085,7 @@ fn settle_idle(
                     identity,
                     git_dir,
                     files,
+                    last_change,
                     outside,
                 }),
             }
@@ -1127,23 +1140,30 @@ pub fn gitfile_path(worktree: &Path) -> Option<PathBuf> {
     Some(worktree.join(OsStr::from_bytes(target)))
 }
 
-/// Only a git folder read from the `.git` file may end the check before git lists the files.
-fn idle_git_dir(worktree: &Path, cutoff: SystemTime) -> Result<Option<(PathBuf, Files)>> {
+/// An idle worktree's git folder, files and newest change, or `None` when it changed after
+/// `cutoff`. Only a git folder read from the `.git` file may end the check before git lists the
+/// files.
+fn idle_git_dir(
+    worktree: &Path,
+    cutoff: SystemTime,
+) -> Result<Option<(PathBuf, Files, SystemTime)>> {
     if let Some(git_dir) = gitfile_target(worktree) {
-        if has_recent_git_state(&git_dir, cutoff)? {
+        let Some(git_state) = idle_git_state(&git_dir, cutoff)? else {
             return Ok(None);
-        }
-        return Ok(idle_files(worktree, cutoff)?.map(|files| (git_dir, files)));
+        };
+        return Ok(idle_files(worktree, cutoff)?
+            .map(|(files, last_change)| (git_dir, files, last_change.max(git_state))));
     }
     let git_dir = git_dir(worktree)?;
-    let Some(files) = idle_files(worktree, cutoff)? else {
+    let Some((files, last_change)) = idle_files(worktree, cutoff)? else {
         return Ok(None);
     };
-    Ok((!has_recent_git_state(&git_dir, cutoff)?).then_some((git_dir, files)))
+    Ok(idle_git_state(&git_dir, cutoff)?
+        .map(|git_state| (git_dir, files, last_change.max(git_state))))
 }
 
-fn has_recent_git_state(git_dir: &Path, cutoff: SystemTime) -> Result<bool> {
-    any_modified_after(
+fn idle_git_state(git_dir: &Path, cutoff: SystemTime) -> Result<Option<SystemTime>> {
+    last_change_by(
         GIT_STATE_FILES.iter().map(|name| git_dir.join(name)),
         cutoff,
     )
@@ -1157,8 +1177,8 @@ struct Files {
     gitlinks: Vec<u8>,
 }
 
-/// The worktree's files, or `None` when one changed after `cutoff`.
-fn idle_files(worktree: &Path, cutoff: SystemTime) -> Result<Option<Files>> {
+/// The worktree's files and the newest change to them, or `None` when one changed after `cutoff`.
+fn idle_files(worktree: &Path, cutoff: SystemTime) -> Result<Option<(Files, SystemTime)>> {
     let listed = git::output(git::at(worktree).args([
         "ls-files",
         "-t",
@@ -1192,20 +1212,31 @@ fn idle_files(worktree: &Path, cutoff: SystemTime) -> Result<Option<Files>> {
     let paths = names
         .into_iter()
         .map(|name| worktree.join(OsStr::from_bytes(name)));
-    Ok((!any_modified_after(paths, cutoff)?).then_some(files))
+    Ok(last_change_by(paths, cutoff)?.map(|last_change| (files, last_change)))
 }
 
-fn any_modified_after(paths: impl Iterator<Item = PathBuf>, cutoff: SystemTime) -> Result<bool> {
+/// The newest modification time of the `paths` that exist, or `None` as soon as one is after
+/// `cutoff`.
+fn last_change_by(
+    paths: impl Iterator<Item = PathBuf>,
+    cutoff: SystemTime,
+) -> Result<Option<SystemTime>> {
+    let mut newest = UNIX_EPOCH;
     for path in paths {
         match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.modified()? > cutoff => return Ok(true),
-            Ok(_) => {}
+            Ok(metadata) => {
+                let modified = metadata.modified()?;
+                if modified > cutoff {
+                    return Ok(None);
+                }
+                newest = newest.max(modified);
+            }
             Err(error)
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(false)
+    Ok(Some(newest))
 }
 
 fn path_from_line(output: &[u8]) -> PathBuf {
@@ -2064,9 +2095,14 @@ worktree /wt/empty\0HEAD 0000000000000000000000000000000000000000\0branch refs/h
                 .modified()
                 .unwrap();
 
-            assert!(!has_recent_git_state(&git_dir, modified).unwrap(), "{name}");
-            assert!(
-                has_recent_git_state(&git_dir, modified - Duration::from_nanos(1)).unwrap(),
+            assert_eq!(
+                idle_git_state(&git_dir, modified).unwrap(),
+                Some(modified),
+                "{name}"
+            );
+            assert_eq!(
+                idle_git_state(&git_dir, modified - Duration::from_nanos(1)).unwrap(),
+                None,
                 "{name}"
             );
         }
@@ -2085,7 +2121,10 @@ worktree /wt/empty\0HEAD 0000000000000000000000000000000000000000\0branch refs/h
             .modified()
             .unwrap();
 
-        assert!(!has_recent_git_state(&git_dir, after_head).unwrap());
+        assert_eq!(
+            idle_git_state(&git_dir, after_head).unwrap(),
+            Some(after_head)
+        );
     }
 
     #[test]

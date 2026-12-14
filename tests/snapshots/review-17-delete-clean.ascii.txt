@@ -1,6 +1,7 @@
   ~/.codex/worktrees/8c1e/webapp
   Why it's here  not in the default branch
   Last commit    Try the new checkout flow (2026-12-04)
+  Last change    10 days ago (2026-12-04)
   Not in main    1 commit
                    d4e8a17  Try the new checkout flow
   ! 1 commit is in no branch, deleting loses it
