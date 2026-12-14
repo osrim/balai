@@ -194,6 +194,13 @@ impl Cron {
             weekday: weekday_field.parse(weekday)?,
         };
         let both_days_written = !day.starts_with('*') && !weekday.starts_with('*');
+        if !both_days_written && cron.day.is_some() && cron.weekday.is_some() {
+            return Err(format!(
+                "{} runs only on days both day fields match, which launchd can't schedule. \
+                 Leave the day of month or the day of week as *",
+                display::escaped(typed)
+            ));
+        }
         if both_days_written && cron.day.is_none() != cron.weekday.is_none() {
             // cron runs on either day field, and one of them holds every day
             cron.day = None;
@@ -895,6 +902,16 @@ mod tests {
             (
                 "-1 9 * * *",
                 "-1 isn't a number, a list, a range or a step, such as 5, 1,3, 1-5 or */15",
+            ),
+            (
+                "0 9 */2 * 1",
+                "0 9 */2 * 1 runs only on days both day fields match, which launchd can't \
+                 schedule. Leave the day of month or the day of week as *",
+            ),
+            (
+                "0 9 1,15 * */2",
+                "0 9 1,15 * */2 runs only on days both day fields match, which launchd can't \
+                 schedule. Leave the day of month or the day of week as *",
             ),
         ] {
             assert_eq!(Schedule::cron(typed), Err(refused.to_owned()), "{typed}");

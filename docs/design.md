@@ -399,7 +399,10 @@ inferred and needs a source before it's built.
   extensions are refused with a hint. A field that holds every value it
   takes, such as `0-7` for day of week, counts as `*`. When both day fields
   are written without `*` and one holds every day, cron runs every day, so
-  `0 9 1-31 * 1-5` is every day at 09:00.
+  `0 9 1-31 * 1-5` is every day at 09:00. When one day field starts with `*`
+  and both are restricted, as in `0 9 */2 * 1`, cron runs only on days both
+  match, which launchd can't express, so the expression is refused with a
+  hint.
 - balai turns the expression into dicts: each restricted field becomes the
   set of its values, the dicts are the product of the restricted fields, and
   an unrestricted field is left out of every dict. When both day of month and
