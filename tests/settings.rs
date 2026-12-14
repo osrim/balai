@@ -805,6 +805,8 @@ fn settings_starts_on_the_cron_expression_of_the_launch_agents_dicts_and_keeps_i
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
