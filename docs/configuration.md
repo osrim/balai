@@ -2,7 +2,7 @@
 
 balai reads `~/.config/balai/config.toml`, or
 `$XDG_CONFIG_HOME/balai/config.toml` when you set `XDG_CONFIG_HOME`.
-`balai setup` writes the file. Run it again to change your answers: it
+`balai settings` writes the file. Run it again to change your answers: it
 changes only the keys it asks about, and keeps your comments. A minimal
 config:
 
@@ -77,7 +77,7 @@ unattended = true
   `~/worktrees/<repo>/<name>`: balai then looks up to that many levels down,
   and never inside a repository it found. The depth is 1 or more, and plain
   paths and tables mix in one list.
-- `never_suggest` (default `[]`): the folders `balai setup` and the weekly
+- `never_suggest` (default `[]`): the folders `balai settings` and the weekly
   check never suggest, such as `never_suggest = ["~/Desktop", "~/scratch/*"]`.
   Each entry is a pattern with the rules of a path target's `paths`. As in a
   `.gitignore`, a folder is left out when it matches an entry or sits inside a
@@ -88,7 +88,7 @@ unattended = true
   [weekly check](usage.md#weekly-check)'s sources. Set `tools = false` so it
   doesn't read the known tools' configs, and `home = false` so it doesn't scan
   your home folder. With both `false`, the weekly check never runs. Neither
-  changes what `balai setup` suggests.
+  changes what `balai settings` suggests.
 
 ## Targets
 

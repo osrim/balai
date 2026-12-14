@@ -51,7 +51,7 @@ completions, see [Install](docs/install.md).
    schedule:
 
    ```sh
-   balai setup
+   balai settings
    ```
 
 2. See the plan. A dry run removes nothing and asks nothing:

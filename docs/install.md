@@ -87,4 +87,4 @@ After you update balai, save the zsh or fish script again.
 
 ## Next steps
 
-Run `balai setup`, then see [Usage](usage.md).
+Run `balai settings`, then see [Usage](usage.md).

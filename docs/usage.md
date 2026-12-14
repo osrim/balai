@@ -4,36 +4,36 @@ This page covers each way to run balai. For the config file and its targets,
 see [Configuration](configuration.md). For the rules and the exit codes, run
 `balai clean --help`.
 
-## Setup
+## Settings
 
-Before the first run, run `balai setup`. It suggests scan folders from the
+Before the first run, run `balai settings`. It suggests scan folders from the
 folders where known developer tools keep repositories and worktrees, such as
 Conductor's `~/conductor/workspaces`, and from the repositories under your
 home folder. Where a tool's settings name its folder, such as T3 Code's
-worktrees folder, setup suggests that one, and lists a settings file it can't
+worktrees folder, Settings suggests that one, and lists a settings file it can't
 read below the suggestions. A suggestion starts unchecked, and a scan folder
 too shallow for a tool's folder starts on the deeper depth.
 
-Then setup asks whether to turn on the [schedule](#schedule). While the
+Then Settings asks whether to turn on the [schedule](#schedule). While the
 schedule is on, it also asks which targets run unattended and whether
 automatic runs fetch. It writes the [config](configuration.md), and the
 LaunchAgent when the schedule is on.
 
-Run setup again to change your answers. It changes only the keys it asks
+Run Settings again to change your answers. It changes only the keys it asks
 about, and keeps your comments.
 
 ## Home screen
 
 `balai` with no command opens the home screen at the top of your terminal.
 Under the name, a status line shows when the last clean ran and what it did,
-and when the automatic run is due. It starts Clean (`balai clean`) or Setup
-(`balai setup`): pick one with the arrow keys and Enter, or with its number.
+and when the automatic run is due. It starts Clean (`balai clean`) or Settings
+(`balai settings`): pick one with the arrow keys and Enter, or with its number.
 `q`, Esc or Ctrl-C quits and leaves the screen above the prompt.
 
 A run started there comes back to it. Clean waits on
 `Enter Home  |  V Details  |  Q Quit` after its summary: `v` prints the full
 summary as `--verbose` shows it, and `q` exits with the run's exit code.
-Quitting the plan view with `q` and leaving or finishing Setup come back at
+Quitting the plan view with `q` and leaving or finishing Settings come back at
 once. Ctrl-C in a run exits with 130. The home screen needs a terminal;
 `balai --help` lists the commands.
 
@@ -109,7 +109,7 @@ you name, and leaves out the path, command, and container targets.
 ## Weekly check
 
 Once every 7 days, `balai clean` runs the weekly check before it plans. It
-reads the known tools' settings and scans your home folder, as setup does,
+reads the known tools' settings and scans your home folder, as Settings does,
 then lists the folders balai misses and asks about each: `Add ~/wt?`, or
 `Set depth 2 for ~/worktrees?` for a scan folder too shallow for a tool's
 folder.
@@ -131,7 +131,7 @@ with exit code 130 and keeps the answers already saved, and the next run
 checks again.
 
 balai keeps the date of the last check in
-`~/Library/Application Support/balai/weekly-check.toml`, and setup writes it
+`~/Library/Application Support/balai/weekly-check.toml`, and Settings writes it
 too when it saves. A dry run, a `--repo` run and an automatic run never check,
 and the [`[discovery]` table](configuration.md#general-keys) turns off either
 source.
@@ -163,17 +163,17 @@ balai clean --unattended --dry-run
 
 ## Schedule
 
-The schedule is off until you turn it on in `balai setup`. Setup suggests
+The schedule is off until you turn it on in `balai settings`. Settings suggests
 weekdays at 12:00. You can change the time, and choose weekdays or every day.
 
 Turning the schedule on writes and loads the LaunchAgent
 `~/Library/LaunchAgents/io.github.osrim.balai.plist`, which runs
-`balai clean --unattended` from the path you started setup with. The
+`balai clean --unattended` from the path you started Settings with. The
 LaunchAgent gets your current `PATH`, and `XDG_CONFIG_HOME` when you set it,
-and sends its errors to `~/Library/Logs/balai/balai.log`. Run setup again
+and sends its errors to `~/Library/Logs/balai/balai.log`. Run Settings again
 after you change your `PATH`, so the LaunchAgent gets the new one.
 
-The LaunchAgent is the only record of the schedule: setup reads the days and
+The LaunchAgent is the only record of the schedule: Settings reads the days and
 the time from it, and starts on them. Turning the schedule off unloads the
 LaunchAgent and removes it.
 
