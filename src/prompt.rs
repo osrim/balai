@@ -25,6 +25,11 @@ pub trait Prompt {
         let _ = deleting;
         self.confirm(DELETE_QUESTION)
     }
+    /// Takes a yes to `DELETE_QUESTION` about what `deleting` identifies, without asking it.
+    fn delete_unasked(&mut self, deleting: u64) -> Result<()> {
+        let _ = deleting;
+        Ok(())
+    }
     fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice>;
     /// Runs `read` to its end, showing `reading` while it runs where a screen shows it.
     fn read(&mut self, reading: &Reading, read: &mut (dyn FnMut() + Send)) -> Result<()> {
@@ -117,7 +122,7 @@ pub trait Ask {
     fn start_target(&mut self);
     fn review(&mut self, heading: &str, card: &dyn Reflow);
     fn note(&mut self, value: &dyn Reflow);
-    /// Takes an answer given before going back, without asking.
+    /// Takes an answer without asking: one given before going back, or an unasked Delete.
     fn replay(&mut self, question: Question, answer: Answer);
     /// Asks `question` with `selected` highlighted, or the safe answer when `None`; Backspace
     /// goes back only when `can_go_back`.
@@ -210,13 +215,19 @@ pub struct Quit;
 
 impl Conversation<'_> {
     fn confirm_answer(&mut self, question: Question, deleting: Option<u64>) -> Result<bool> {
-        match self.next(question, deleting)? {
+        match self.next(question, deleting, None)? {
             Answer::Confirmed(yes) => Ok(yes),
             Answer::Chosen(choice) => panic!("{choice:?} answers {question:?}"),
         }
     }
 
-    fn next(&mut self, question: Question, deleting: Option<u64>) -> Result<Answer> {
+    /// The answer to `question`: replayed, `unasked` when given, or asked.
+    fn next(
+        &mut self,
+        question: Question,
+        deleting: Option<u64>,
+        unasked: Option<Answer>,
+    ) -> Result<Answer> {
         let confirms_delete = deleting.is_some();
         let asked = Prompted {
             review: self.reviewing.clone(),
@@ -233,9 +244,15 @@ impl Conversation<'_> {
             self.selected = None;
         }
         loop {
-            let reply = self
-                .ask
-                .ask(question, self.selected.take(), !self.given.is_empty())?;
+            let reply = match unasked {
+                Some(answer) => {
+                    self.ask.replay(question, answer);
+                    Reply::Answered(answer)
+                }
+                None => self
+                    .ask
+                    .ask(question, self.selected.take(), !self.given.is_empty())?,
+            };
             let answer = match reply {
                 Reply::Answered(answer) => answer,
                 Reply::Back if self.given.is_empty() => continue,
@@ -295,8 +312,14 @@ impl Prompt for Conversation<'_> {
         self.confirm_answer(Question::ConfirmDelete(DELETE_QUESTION), Some(deleting))
     }
 
+    fn delete_unasked(&mut self, deleting: u64) -> Result<()> {
+        let question = Question::ConfirmDelete(DELETE_QUESTION);
+        self.next(question, Some(deleting), Some(Answer::Confirmed(true)))?;
+        Ok(())
+    }
+
     fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<Choice> {
-        match self.next(Question::Choose(question, choices), None)? {
+        match self.next(Question::Choose(question, choices), None, None)? {
             Answer::Chosen(choice) => Ok(choice),
             Answer::Confirmed(yes) => panic!("{yes} answers {question:?}"),
         }

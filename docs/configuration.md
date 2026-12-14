@@ -24,6 +24,7 @@ home = true
 
 [targets.worktrees]
 idle_days = 3
+confirm_delete = true
 unattended = true
 unattended_fetch = false
 
@@ -109,6 +110,12 @@ To change a built-in target, set only the keys you change, such as
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees
   whose files and git state haven't changed for this many days. Settings asks
   for it.
+- `targets.worktrees.confirm_delete` (default `true`): set it to `false` so
+  Delete on a review deletes the worktree without asking "Delete this
+  worktree?" again. balai still asks when deleting would lose something the
+  review didn't show: an uncommitted file the review doesn't list, submodules,
+  or anything that changed since the review read the worktree. Settings asks
+  for it. An automatic run keeps every review either way.
 - `targets.worktrees.unattended_fetch` (default `false`): set it to `true` so
   an automatic run fetches the default branch before the merge check, as an
   interactive run does. The fetch can then ask for an SSH passphrase, or an

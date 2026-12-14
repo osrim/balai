@@ -29,6 +29,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct Worktrees<'a> {
     scan_folders: &'a [ScanFolder],
     idle_days: u32,
+    confirm_delete: bool,
     fetches: bool,
     /// Looks up pull requests with gh; without it, judges from local Git state alone.
     looks_up_pull_requests: bool,
@@ -55,6 +56,7 @@ impl<'a> Worktrees<'a> {
         Self {
             scan_folders: &config.scan_folders,
             idle_days: worktrees.idle_days,
+            confirm_delete: worktrees.confirm_delete,
             fetches: match part {
                 Part::Asked => true,
                 Part::Unasked => worktrees.unattended_fetch,
@@ -126,7 +128,14 @@ impl Target for Worktrees<'_> {
     fn ask(&mut self, prompt: &mut dyn Prompt, launch: &mut dyn Launch) -> Result<()> {
         self.summary = Summary::for_plan(&self.plan);
         let asked = if self.part == Part::Asked {
-            ask(&self.plan, self.home, prompt, launch, &mut self.summary)
+            ask(
+                &self.plan,
+                self.home,
+                self.confirm_delete,
+                prompt,
+                launch,
+                &mut self.summary,
+            )
         } else {
             removal::ask(&self.plan, prompt, &mut self.summary).map(|remove_merged| Answers {
                 remove_merged,
@@ -224,12 +233,21 @@ pub struct Answers {
 pub fn ask(
     plan: &Plan,
     home: &Path,
+    confirm_delete: bool,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
     summary: &mut Summary,
 ) -> Result<Answers> {
     let remove_merged = removal::ask(plan, prompt, summary)?;
-    let reviews = review::ask_each(plan, remove_merged, home, prompt, launch, summary)?;
+    let reviews = review::ask_each(
+        plan,
+        remove_merged,
+        confirm_delete,
+        home,
+        prompt,
+        launch,
+        summary,
+    )?;
     Ok(Answers {
         remove_merged,
         reviews,
