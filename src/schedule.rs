@@ -418,10 +418,15 @@ fn runs(values: &BTreeSet<u8>) -> String {
 }
 
 impl Interval {
+    /// launchd starts a dict with both a day and a weekday when either matches.
     fn falls_on(self, month: u64, day: u64, weekday: u8) -> bool {
-        self.month.is_none_or(|wanted| u64::from(wanted) == month)
-            && self.day.is_none_or(|wanted| u64::from(wanted) == day)
-            && self.weekday.is_none_or(|wanted| wanted % 7 == weekday)
+        let on_day = self.day.map(|wanted| u64::from(wanted) == day);
+        let on_weekday = self.weekday.map(|wanted| wanted % 7 == weekday);
+        let on_either = match (on_day, on_weekday) {
+            (Some(on_day), Some(on_weekday)) => on_day || on_weekday,
+            (on_day, on_weekday) => on_day.or(on_weekday).unwrap_or(true),
+        };
+        self.month.is_none_or(|wanted| u64::from(wanted) == month) && on_either
     }
 
     fn minutes(&self) -> Vec<u16> {
@@ -1139,6 +1144,22 @@ mod tests {
             ("the 1st", tuesday_1_dec, vec![510, 1050]),
             ("the 15th", tuesday_15_dec, vec![510, 1050]),
             ("neither", MONDAY_14_DEC, vec![]),
+        ] {
+            assert_eq!(schedule.starts_on(day), minutes, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_dict_with_a_day_and_a_weekday_starts_runs_when_either_matches() {
+        let tuesday_1_dec = MONDAY_14_DEC - 13;
+        let schedule = Schedule::Custom(vec![Interval {
+            day: Some(1),
+            ..Interval::at(Some(1), 9, 0)
+        }]);
+        for (name, day, minutes) in [
+            ("a Monday", MONDAY_14_DEC, vec![540]),
+            ("the 1st", tuesday_1_dec, vec![540]),
+            ("neither", MONDAY_14_DEC + 1, vec![]),
         ] {
             assert_eq!(schedule.starts_on(day), minutes, "{name}");
         }
