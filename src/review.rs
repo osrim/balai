@@ -13,8 +13,8 @@ use crate::gh::{PullRequest, Unavailable};
 use crate::git;
 use crate::notice;
 use crate::plan::{Plan, Review, ReviewReason};
-use crate::progress::Phase;
-use crate::prompt::{Applying, Choice, Launch, LaunchError, Prompt};
+use crate::progress::{Phase, READING_LOSSES, READING_WORKTREE, Reading};
+use crate::prompt::{self, Applying, Choice, Launch, LaunchError, Prompt};
 use crate::removal::{self, Summary};
 use crate::screen::{Reflow, Render};
 use crate::size::Size;
@@ -88,7 +88,16 @@ pub fn ask_each(
             repository: display::repository(&review.candidate.identity.repo, &repositories, home),
             branch: display::branch(review.candidate.identity.lossy_branch().as_deref()).to_owned(),
         };
-        let card = match card(review, heading, &departing, home, prompt.width()) {
+        let reading = Reading {
+            activity: READING_WORKTREE,
+            count: Some((index + 1, total)),
+            current: display::folder(&review.candidate.identity.path, home),
+        };
+        let width = prompt.width();
+        let read = prompt::read(prompt, &reading, || {
+            card(review, heading, &departing, home, width)
+        })?;
+        let card = match read {
             Ok(card) => card,
             Err(error) => {
                 summary.review_unreadable(review, error);
@@ -280,7 +289,15 @@ fn open(target: &OsStr) -> Command {
 /// card showed it all; `None` when the answer is no, which goes back to the choices.
 fn delete(asking: &Asking, card: &Card, prompt: &mut dyn Prompt) -> Result<Option<Answer>> {
     let identity = &asking.review.candidate.identity;
-    let losses = match Losses::read(identity, asking.departing) {
+    let reading = Reading {
+        activity: READING_LOSSES,
+        count: None,
+        current: card.folder.clone(),
+    };
+    let read = prompt::read(prompt, &reading, || {
+        Losses::read(identity, asking.departing)
+    })?;
+    let losses = match read {
         Ok(losses) => losses,
         Err(error) => {
             prompt.note(&DeleteEnded {

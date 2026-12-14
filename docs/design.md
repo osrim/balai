@@ -114,8 +114,9 @@ screen, the run record, and every other target.
   folder or an invalid `never_suggest` entry, isn't a first run: balai stops with the setup error. `balai clean`
   never opens Settings. The home screen's Settings entry, `balai settings` and a first
   run open the same Settings screen.
-- Settings asks for the scan folders, then whether to ask again before
-  deleting a worktree (`confirm_delete`), then whether to turn the schedule on. Only
+- Settings asks for the scan folders, the idle period, whether to ask again
+  before deleting a worktree (`confirm_delete`), then whether to turn the
+  schedule on. Only
   while the schedule is on does it ask whether each target runs unattended and
   offer `unattended_fetch`. With the schedule off, it leaves those keys as
   they are. Settings doesn't ask about `enabled`: you turn a target off in the
@@ -134,8 +135,8 @@ screen, the run record, and every other target.
   ```
 
   It then writes a new config with `scan_folders`, which may be empty, and
-  only the `confirm_delete`, `unattended` and `unattended_fetch` answers that
-  differ from the defaults.
+  only the `idle_days`, `confirm_delete`, `unattended` and `unattended_fetch`
+  answers that differ from the defaults.
 - `balai completion <shell>` prints the completion script for `zsh`, `bash`
   or `fish`, and needs no terminal. The Homebrew formula installs the scripts
   from it. Any other shell is a usage error.
@@ -430,7 +431,8 @@ inferred and needs a source before it's built.
   the repositories balai misses there. When the scan of the
   home folder stops at 10 seconds, the heading says so: `Weekly check  3 new
   folders · home scan stopped at 10 s`. The choices are Yes (`y`), No (`n`)
-  and Never ask again (`x`), with No highlighted, and Esc answers No. Each
+  and Never ask again (`x`), with No highlighted. A letter moves the
+  highlight to its choice, only Enter answers, and Esc answers No. Each
   answer stays in the scrollback as one line with its question, and there is
   no going back to a question. A last line says how many answers balai saved
   and where. Ctrl-C at a question stops the run with exit code 130 and keeps
@@ -515,9 +517,9 @@ inferred and needs a source before it's built.
   answers given so far, prints the plan's failed steps, then
   `Nothing removed.`. Ctrl-C adds `Stopped.` and exits with 130. `q` exits
   with 0, or with 1 when a step failed.
-- Ctrl-C while balai plans, fetches, or removes ends the running `git` and
-  `gh` calls and command targets' commands, and then the signal itself ends
-  balai, with no summary. Your shell reports status 130. SIGTERM and SIGHUP
+- Ctrl-C while balai plans, fetches, removes, or reads a worktree in the plan
+  view ends the running `git` and `gh` calls and command targets' commands,
+  and then the signal itself ends balai, with no summary. Your shell reports status 130. SIGTERM and SIGHUP
   end balai the same way, on any screen. On the home screen and in the plan
   view, balai first shows the cursor, leaves the alternate screen, and
   restores the terminal mode, as it does when it panics. Sent to balai alone,
@@ -799,12 +801,23 @@ home screen, the plan view and the Settings screen. See
   or the commits in no branch the card read. The removal checks the losses
   read at Delete again, as after a yes. An automatic run keeps every review
   whatever `confirm_delete` says.
-- ↑↓ move the choice, a letter only moves it, and Enter chooses, so a stray
-  key never starts removal. ←→ scroll the body by a page. Page Up, Page Down,
-  Home and End scroll too, and stay out of the hint. No key scrolls by one
-  line. Esc chooses No on a question and Keep it on a review, and stays out
-  of the hint. `j` does nothing, and `k` is Keep it on a review. No choice
-  letter is `q`.
+- While balai reads a review's card, and while it reads what deleting loses
+  after you choose Delete, a live line in the [Copy](#copy) form takes the
+  footer's place, such as `⠹ Reading worktree, 4 of 12: ~/worktrees/app/fix`
+  or `⠹ Reading what deleting loses: ~/worktrees/app/feature (3 s)`. The read
+  runs off the screen's thread, so the spinner turns, and the seconds show
+  after 2 quiet seconds. The body keeps what it showed. A resize redraws at
+  once, and keys do nothing until the read ends, except Ctrl-C, which ends
+  the read and balai as it does while balai plans (see [Runs](#runs)).
+- ↑↓ move the choice, and Enter chooses it. A choice's letter chooses it at
+  once: `y` and `n` answer a yes/no question, and on a review `k` keeps the
+  worktree, `d` chooses Delete, and `p`, `b` and `f` open the pull request,
+  the branch or the folder. The view removes nothing until the last question
+  is answered, and Backspace goes back, so a stray letter costs one
+  Backspace. ←→ scroll the body by a page. Page Up, Page Down, Home and End
+  scroll too, and stay out of the hint. No key scrolls by one line. Esc
+  chooses No on a question and Keep it on a review, and stays out of the
+  hint. `j` does nothing. Choice letters are lowercase, and none is `q`.
 - Backspace goes back to the previous question with its earlier answer
   selected, and you can change it. From "Delete this worktree?", and from the question
   after a review, it goes back to the review's choices. On the first question
@@ -830,19 +843,21 @@ its prompt on the normal screen.
   tools' configs and scans the home folder, as the weekly check does. Then it
   opens the view.
 - The header shows `Settings`, with `first run` after two spaces when balai has
-  no config, and the step count on the right, such as `step 2 of 4`. The
-  steps are Where to look, Ask before deleting, Clean automatically, What to
-  clean and Fetch first.
-  The last two show only while the schedule is on. Until then, a dimmed line
+  no config, and the step count on the right, such as `step 2 of 6`. The
+  steps are Where to look, Idle period, Ask before deleting, Clean
+  automatically, What to clean and Fetch first. The last two show only while
+  the schedule is on. Until then, a dimmed line
   says they come once it's on.
 - The body lists the steps. An answered step folds to one green line with its
   answer, the current step has a cyan, bold `➤` and shows its content, and a
   later step is one dimmed line:
 
   ```
-  Settings  first run                                                  step 3 of 4
+  Settings  first run                                                  step 5 of 6
   ────────────────────────────────────────────────────────────────────────────────
   ✓ Where to look  3 folders: ~/.t3/worktrees and 2 more
+  ✓ Idle period  3 days
+  ✓ Ask before deleting  yes
   ✓ Clean automatically  weekdays at 12:00
   ➤ What to clean
     ➤ [x] Merged worktrees
@@ -871,6 +886,15 @@ its prompt on the normal screen.
   `? Folder: ~/`. Enter adds the folder, checked, when it follows the rules for scan folders.
   Otherwise the footer shows the label in red with a hint, and the field stays
   open.
+- Idle period asks `? Leave worktrees alone for how long after their last
+  change?` with `1  1 day`, `3  3 days`, `7  1 week` and `o  Other...`, and
+  starts on the config's `idle_days`, or on 3 days. A value that isn't one of
+  these shows as its own choice, such as `c  5 days`, in order of days.
+  Other opens a `Days:` field in the footer that takes a whole number of 1 or
+  more. Otherwise the footer shows the label in red with a hint, and the field
+  stays open. Settings asks it whether the schedule is on or off, and
+  writes `idle_days` only when the answer differs from the config's value, or
+  from 3 on a first run.
 - Ask before deleting shows, whether the schedule is on or off, that with No
   balai still asks when deleting would lose something the review card didn't
   show, and asks `? Ask again before deleting a worktree?` with Yes and No,
@@ -891,9 +915,9 @@ its prompt on the normal screen.
 - On Where to look, a folder's repository count is dimmed, and
   `+   Add a folder...` is dimmed until it has focus. The other colours are
   the questions' (see [`DESIGN.md`](../DESIGN.md#components)).
-- ↑↓ move, Space checks a box, a letter moves to its choice, and Enter chooses
-  or goes to the next step. Backspace goes back one step and keeps its
-  answers. On Where to look it does nothing. ←→, Page Up and Page Down scroll
+- ↑↓ move, Space checks a box, a choice's letter chooses it at once, and
+  Enter chooses or goes to the next step. Backspace goes back one step and
+  keeps its answers. On Where to look it does nothing. ←→, Page Up and Page Down scroll
   the body by a page. `q`, Esc and Ctrl-C leave Settings (see
   [Commands](#commands)). In a field, every key types, Backspace deletes, Esc
   closes the field, and Enter submits it.
@@ -904,14 +928,16 @@ its prompt on the normal screen.
   ```
   Settings
     Where to look        ~/.t3/worktrees, ~/code and 2 more
+    Idle period          3 days
+    Ask before deleting  yes
     Clean automatically  weekdays at 12:00
     What to clean        7 of 9
     Fetch first          no
   Saved to ~/.config/balai/config.toml
   ```
 
-  With the schedule off, the summary has only Where to look and Clean
-  automatically.
+  With the schedule off, the summary has only Where to look, Idle period, Ask
+  before deleting and Clean automatically.
 
 ### Safety
 
@@ -939,10 +965,11 @@ its prompt on the normal screen.
   has submodules becomes a review with the reason `has submodules`, because
   forcing its removal deletes commits that exist only in the submodule.
   Deleting a review asks a second question that names the folder and what is
-  lost, unless `confirm_delete` is off and the card showed every loss. balai forces the removal only when that question named uncommitted
+  lost, unless `confirm_delete` is off and the card showed every loss. balai
+  forces the removal only when the losses read at Delete held uncommitted
   files or submodules. It keeps the worktree when its uncommitted files, their
-  contents, its submodules, or its commits in no branch changed after the
-  question.
+  contents, its submodules, or its commits in no branch changed after
+  Delete.
 
 ### Copy
 

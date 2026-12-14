@@ -108,7 +108,8 @@ To change a built-in target, set only the keys you change, such as
 ### Worktrees
 
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees
-  whose files and git state haven't changed for this many days.
+  whose files and git state haven't changed for this many days. Settings asks
+  for it.
 - `targets.worktrees.confirm_delete` (default `true`): set it to `false` so
   Delete on a review deletes the worktree without asking "Delete this
   worktree?" again. balai still asks when deleting would lose something the

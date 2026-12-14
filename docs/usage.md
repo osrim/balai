@@ -14,7 +14,8 @@ worktrees folder, Settings suggests that one, and lists a settings file it can't
 read below the suggestions. A suggestion starts unchecked, and a scan folder
 too shallow for a tool's folder starts on the deeper depth.
 
-Then Settings asks whether to turn on the [schedule](#schedule). While the
+Then Settings asks how long to leave a worktree alone after its last change,
+and whether to turn on the [schedule](#schedule). While the
 schedule is on, it also asks which targets run unattended and whether
 automatic runs fetch. It writes the [config](configuration.md), and the
 LaunchAgent when the schedule is on.

@@ -1,0 +1,7 @@
+? Where are your repositories? 1 of 1
+? Leave worktrees alone for how long after their last change?
+  1  1 day
+➤ 3  3 days
+  7  1 week
+  o  Other...
+up/down to move, enter or a letter to choose, q to leave, ctrl-c to stop
