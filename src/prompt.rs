@@ -241,6 +241,13 @@ impl Conversation<'_> {
                 self.ask.replay(question, answer.clone());
                 return Ok(answer);
             }
+            if unasked.is_some() {
+                // The replayed Delete was given for other losses, so its review is asked again.
+                let delete = self.at - 1;
+                self.selected = Some(self.given[delete].answer.clone());
+                self.given.truncate(delete);
+                return Err(Back.into());
+            }
             self.given.truncate(self.at);
             self.selected = None;
         }
@@ -532,6 +539,8 @@ mod tests {
         losses_change: bool,
         /// The worktree turns unreadable after the first pass, so its review is skipped.
         review_fails_again: bool,
+        /// Delete takes its yes without asking, as with `confirm_delete = false`.
+        delete_unasked: bool,
         passes: u64,
     }
 
@@ -567,6 +576,11 @@ mod tests {
                 match prompt.choose(REVIEW, &REVIEW_CHOICES)? {
                     Choice::Delete => {
                         let deleting = if self.losses_change { self.passes } else { 0 };
+                        if self.delete_unasked {
+                            prompt.delete_unasked(deleting)?;
+                            self.answers.push("delete".to_owned());
+                            return Ok(());
+                        }
                         if prompt.confirm_delete(1, deleting)? {
                             self.answers.push("delete".to_owned());
                             return Ok(());
@@ -783,6 +797,42 @@ mod tests {
             script.questions
         );
         assert_eq!(script.selected[5], None);
+        assert!(script.is_done());
+    }
+
+    #[test]
+    fn going_back_past_an_unasked_delete_asks_its_review_again_when_its_losses_changed() {
+        let applied = Arc::default();
+        let mut targets: Vec<Box<dyn Target>> = vec![
+            Box::new(Asking {
+                losses_change: true,
+                delete_unasked: true,
+                applied: Arc::clone(&applied),
+                ..Asking::default()
+            }),
+            Box::new(Asking::default()),
+        ];
+        let replies = vec![
+            Replied::Yes,
+            Replied::Pick(Choice::Delete),
+            Replied::Yes,
+            Replied::Back,
+            Replied::Pick(Choice::Keep),
+            Replied::Yes,
+            Replied::Pick(Choice::Keep),
+        ];
+
+        let (script, asked) = answer_then_apply_all(&mut targets, replies);
+
+        assert_eq!(asked.unwrap(), Asked::Answered);
+        assert_eq!(
+            script.questions[3..],
+            [REVIEW, REVIEW, REMOVE, REVIEW],
+            "{:?}",
+            script.questions
+        );
+        assert_eq!(script.selected[4], Some(Answer::Chosen(Choice::Delete)));
+        assert_eq!(*applied.lock().unwrap(), ["remove true", "Keep it"]);
         assert!(script.is_done());
     }
 
