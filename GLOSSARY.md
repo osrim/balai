@@ -70,6 +70,11 @@ A worktree is idle when neither its files nor its git state changed within its
 idle period.
 _Avoid_: inactive, stale
 
+**Last change**:
+The newest change to an idle worktree's files or git state, the time the idle
+check reads. The review card dates it.
+_Avoid_: last modified, last activity
+
 **Stale record**:
 A repository's record of a worktree whose folder is gone. `git worktree prune`
 removes every stale record of a repository at once, and keeps the locked ones.
@@ -119,5 +124,6 @@ _Avoid_: picker, review screen
 
 **Review card**:
 What the plan view shows in place of the plan while it asks about one review:
-the worktree's folder, why it's here, and what deleting it would lose.
+the worktree's folder, why it's here, its last commit and last change, and what
+deleting it would lose.
 _Avoid_: review screen, details
