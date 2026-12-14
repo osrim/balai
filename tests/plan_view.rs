@@ -294,7 +294,6 @@ fn a_review_card_whose_checkout_changed_still_dates_the_last_change_the_plan_saw
     run(&mut git(&plan.review, &["switch", "-q", "-c", "other"]));
 
     session.press("y");
-    session.press(ENTER);
 
     let card = frame(&session);
     assert!(
