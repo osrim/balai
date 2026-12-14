@@ -1,4 +1,8 @@
 use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::thread;
+use std::time::Instant;
 
 use anyhow::Result;
 use console::{Key, measure_text_width, strip_ansi_codes, truncate_str};
@@ -6,6 +10,7 @@ use rustix::termios::{self, QueueSelector};
 
 use crate::display;
 use crate::keys::{self, ERASE_FROM_THE_TOP, Event, Keys, NARROWEST, Size, WIDEST};
+use crate::progress::{Reading, TICK};
 use crate::prompt::{Answer, Ask, Choice, Question, Reply};
 use crate::question::{self, Field, List, Pressed};
 use crate::screen::{Reflow, Styled};
@@ -566,6 +571,23 @@ impl Layout {
     /// The whole frame, at most as many lines as the terminal has rows.
     fn frame(&mut self, question: &str, choices: &List<Answer>) -> String {
         let footer = self.footer(question, choices);
+        self.frame_over(footer)
+    }
+
+    /// The rows the view needs while a live line stands in place of the question.
+    fn rows_needed_reading(&self) -> usize {
+        self.header().len() + 2 + 1 + 1
+    }
+
+    /// The frame with `line`, a live line, in place of the question, its choices and the hint.
+    fn reading_frame(&mut self, line: String) -> String {
+        self.frame_over(Footer {
+            scrolled: Vec::new(),
+            fixed: vec![line],
+        })
+    }
+
+    fn frame_over(&mut self, footer: Footer) -> String {
         let height = self.body_height(&footer);
         let mut body = self.outline.body(self.width(), self.expanded).lines;
         if !footer.scrolled.is_empty() {
@@ -685,6 +707,45 @@ impl Ask for PlanView {
             self.layout.outline.settle(question, answer);
         }
         Ok(reply)
+    }
+
+    /// Runs `read` on another thread and shows `reading` in the footer until it ends. Keys
+    /// do nothing then, except Ctrl-C, which ends the running `git` calls and balai.
+    fn read(&mut self, reading: &Reading, read: &mut (dyn FnMut() + Send)) -> Result<()> {
+        let began = Instant::now();
+        let (woken, wakes) = UnixStream::pair()?;
+        thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                read();
+                drop(wakes);
+            });
+            loop {
+                self.layout.size = Size::read();
+                let too_small = self
+                    .layout
+                    .size
+                    .too_small(self.layout.rows_needed_reading());
+                let drawn = match too_small {
+                    Some(line) => line,
+                    None => {
+                        let width = self.layout.width();
+                        let line = reading.line(began.elapsed(), width, self.layout.decision);
+                        self.layout.reading_frame(line)
+                    }
+                };
+                self.draw(&drawn)?;
+                match self.keys.next_within(woken.as_fd(), TICK)? {
+                    Some(Event::Key(Key::CtrlC)) => {
+                        keys::interrupt()?;
+                        loop {
+                            thread::park();
+                        }
+                    }
+                    None if worker.is_finished() => return Ok(()),
+                    _ => {}
+                }
+            }
+        })
     }
 }
 

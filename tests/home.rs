@@ -305,7 +305,7 @@ fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
         ),
     ] {
         let fixture = with_a_merged_worktree();
-        let mut session = clean_from_home_with(&fixture, &[("LANG", lang)], &["1", "y", ENTER]);
+        let mut session = clean_from_home_with(&fixture, &[("LANG", lang)], &["1", "y"]);
         assert_snapshot(
             before,
             &summary_on_screen(&(session.screen().lines().join("\n") + "\n")),
@@ -323,7 +323,7 @@ fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
 
 #[test]
 fn enter_after_v_shows_home() {
-    let mut session = clean_from_home(&with_a_merged_worktree(), &["1", "y", ENTER]);
+    let mut session = clean_from_home(&with_a_merged_worktree(), &["1", "y"]);
 
     session.press_until("v", WAIT_HINT);
     session.press_until(ENTER, HOME_HINT);
@@ -639,6 +639,7 @@ fn every_line_fits_80_columns_with_ascii_glyphs_and_no_colour() {
 
 const FOLDERS_QUESTION: &str = "? Where are your repositories?";
 const SCHEDULE_QUESTION: &str = "? Clean automatically?";
+const IDLE_QUESTION: &str = "? Leave worktrees alone for how long after their last change?";
 
 /// Opens the home screen without colour with `SSH_AUTH_SOCK` unset, and types each of `keys`
 /// until Settings asks its first question.
@@ -662,6 +663,8 @@ fn settings_started_from_home_returns_home_after_saving() {
     let fixture = Fixture::new();
     let mut session = settings_from_home(&fixture, &["2"]);
 
+    session.send(ENTER);
+    session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.press_until(ENTER, HOME_HINT);
