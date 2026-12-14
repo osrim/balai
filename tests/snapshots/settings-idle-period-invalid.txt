@@ -1,0 +1,7 @@
+? Where are your repositories? 1 of 1
+? Leave worktrees alone for how long after their last change? Other...
+? Days: 0
+0 isn't a number of days. Type a whole number of 1 or more, such as 14
+? Days: two
+two isn't a number of days. Type a whole number of 1 or more, such as 14
+? Days:

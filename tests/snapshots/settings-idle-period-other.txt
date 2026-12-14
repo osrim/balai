@@ -1,0 +1,3 @@
+? Where are your repositories? 1 of 1
+? Leave worktrees alone for how long after their last change? Other...
+? Days:

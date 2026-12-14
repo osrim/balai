@@ -820,18 +820,19 @@ its prompt on the normal screen.
   tools' configs and scans the home folder, as the weekly check does. Then it
   opens the view.
 - The header shows `Settings`, with `first run` after two spaces when balai has
-  no config, and the step count on the right, such as `step 2 of 4`. The
-  steps are Where to look, Clean automatically, What to clean and Fetch first.
-  The last two show only while the schedule is on. Until then, a dimmed line
+  no config, and the step count on the right, such as `step 2 of 5`. The
+  steps are Where to look, Idle period, Clean automatically, What to clean and
+  Fetch first. The last two show only while the schedule is on. Until then, a dimmed line
   says they come once it's on.
 - The body lists the steps. An answered step folds to one green line with its
   answer, the current step has a cyan, bold `➤` and shows its content, and a
   later step is one dimmed line:
 
   ```
-  Settings  first run                                                  step 3 of 4
+  Settings  first run                                                  step 4 of 5
   ────────────────────────────────────────────────────────────────────────────────
   ✓ Where to look  3 folders: ~/.t3/worktrees and 2 more
+  ✓ Idle period  3 days
   ✓ Clean automatically  weekdays at 12:00
   ➤ What to clean
     ➤ [x] Merged worktrees
@@ -860,6 +861,15 @@ its prompt on the normal screen.
   `? Folder: ~/`. Enter adds the folder, checked, when it follows the rules for scan folders.
   Otherwise the footer shows the label in red with a hint, and the field stays
   open.
+- Idle period asks `? Leave worktrees alone for how long after their last
+  change?` with `1  1 day`, `3  3 days`, `7  1 week` and `o  Other...`, and
+  starts on the config's `idle_days`, or on 3 days. A value that isn't one of
+  these shows as its own choice, such as `c  5 days`, in order of days.
+  Other opens a `Days:` field in the footer that takes a whole number of 1 or
+  more. Otherwise the footer shows the label in red with a hint, and the field
+  stays open. Settings asks it whether the schedule is on or off, and
+  writes `idle_days` only when the answer differs from the config's value, or
+  from 3 on a first run.
 - Clean automatically asks `? Clean automatically?` with `o  No, only when I run it`,
   `w  Weekdays at 12:00`, `e  Every day at 12:00` and
   `t  Pick another time...`, and starts on the current schedule, or on No.
@@ -889,14 +899,15 @@ its prompt on the normal screen.
   ```
   Settings
     Where to look        ~/.t3/worktrees, ~/code and 2 more
+    Idle period          3 days
     Clean automatically  weekdays at 12:00
     What to clean        7 of 9
     Fetch first          no
   Saved to ~/.config/balai/config.toml
   ```
 
-  With the schedule off, the summary has only Where to look and Clean
-  automatically.
+  With the schedule off, the summary has only Where to look, Idle period and
+  Clean automatically.
 
 ### Safety
 
