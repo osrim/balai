@@ -46,7 +46,7 @@ const SCHEDULE_EXPLANATION: &str = "Removes merged worktrees and old files on it
     that need your decision wait for you.";
 const CHOICE_KEYS: &str =
     "up/down to move, enter or a letter to choose, q to leave, ctrl-c to stop";
-const TIME_FIELD: &str = "Time (24-hour):";
+const CRON_FIELD: &str = "Cron expression:";
 const IDLE_QUESTION: &str = "Leave worktrees alone for how long after their last change?";
 const IDLE_PRESETS: [u32; 3] = [1, 3, 7];
 const DAYS_FIELD: &str = "Days:";
@@ -178,7 +178,7 @@ struct Unattended {
 enum ScheduleChoice<'a> {
     Off,
     On(&'a Schedule),
-    ChangeTime,
+    Custom,
 }
 
 impl Lettered for ScheduleChoice<'_> {
@@ -187,8 +187,9 @@ impl Lettered for ScheduleChoice<'_> {
             Self::Off => 'o',
             Self::On(Schedule::Weekdays(_)) => 'w',
             Self::On(Schedule::EveryDay(_)) => 'e',
+            Self::On(Schedule::Cron(_)) => 'r',
             Self::On(Schedule::Custom(_)) => 'l',
-            Self::ChangeTime => 't',
+            Self::Custom => 'c',
         }
     }
 }
@@ -198,7 +199,7 @@ impl std::fmt::Display for ScheduleChoice<'_> {
         match self {
             Self::Off => f.write_str("No, only when I run it"),
             Self::On(schedule) => write!(f, "{schedule}"),
-            Self::ChangeTime => f.write_str("Pick another time..."),
+            Self::Custom => f.write_str("Custom schedule..."),
         }
     }
 }
@@ -335,60 +336,54 @@ fn ask_days(terminal: &mut Terminal) -> Result<Option<u32>> {
 
 /// The schedule, starting on the current one, or `None` for off.
 fn ask_schedule(terminal: &mut Terminal, current: Option<&Schedule>) -> Result<Option<Schedule>> {
-    let mut time = match current {
+    let time = match current {
         Some(Schedule::Weekdays(time) | Schedule::EveryDay(time)) => *time,
-        Some(Schedule::Custom(_)) | None => Time::NOON,
+        Some(Schedule::Cron(_) | Schedule::Custom(_)) | None => Time::NOON,
     };
-    let custom = current.filter(|schedule| matches!(schedule, Schedule::Custom(_)));
-    let mut start = match current {
+    let custom =
+        current.filter(|schedule| matches!(schedule, Schedule::Cron(_) | Schedule::Custom(_)));
+    let start = match current {
         None => 0,
         Some(Schedule::Weekdays(_)) => 1,
         Some(Schedule::EveryDay(_)) => 2,
-        Some(Schedule::Custom(_)) => 3,
+        Some(Schedule::Cron(_) | Schedule::Custom(_)) => 3,
     };
     let lines = display::wrap(SCHEDULE_EXPLANATION, terminal.width()).join("\n");
     let decision = terminal.screen.decisions().1;
     let lines = painted(&lines, style::MUTED, decision);
     terminal.screen.show(&format!("\n{lines}\n"))?;
+    let presets = [Schedule::Weekdays(time), Schedule::EveryDay(time)];
+    let mut choices = vec![ScheduleChoice::Off];
+    choices.extend(presets.iter().chain(custom).map(ScheduleChoice::On));
+    choices.push(ScheduleChoice::Custom);
     loop {
-        let presets = [Schedule::Weekdays(time), Schedule::EveryDay(time)];
-        let mut choices = vec![ScheduleChoice::Off];
-        choices.extend(presets.iter().chain(custom).map(ScheduleChoice::On));
-        choices.push(ScheduleChoice::ChangeTime);
         let list = List::starting_on(&choices, start, CHOICE_KEYS);
         match terminal.ask(SCHEDULE_QUESTION, Leaving(list))? {
             ScheduleChoice::Off => return Ok(None),
             ScheduleChoice::On(schedule) => return Ok(Some(schedule.clone())),
-            ScheduleChoice::ChangeTime => {
-                if let Some(typed) = ask_time(terminal)? {
-                    time = typed;
-                    if !(1..=2).contains(&start) {
-                        start = 1;
-                    }
+            ScheduleChoice::Custom => {
+                if let Some(schedule) = ask_cron(terminal)? {
+                    return Ok(Some(schedule));
                 }
             }
         }
     }
 }
 
-/// A time the person types, asked again until it reads as `HH:MM`, or `None` when they close
-/// the field or leave it empty.
-fn ask_time(terminal: &mut Terminal) -> Result<Option<Time>> {
+/// The schedule of a cron expression the person types, asked again until balai can write it, or
+/// `None` when they close the field or leave it empty.
+fn ask_cron(terminal: &mut Terminal) -> Result<Option<Schedule>> {
     loop {
-        let Some(typed) = terminal.ask(TIME_FIELD, Typed::default())? else {
+        let Some(typed) = terminal.ask(CRON_FIELD, Typed::default())? else {
             return Ok(None);
         };
-        let typed = typed.trim();
-        if typed.is_empty() {
+        if typed.trim().is_empty() {
             return Ok(None);
         }
-        if let Some(time) = Time::parse(typed) {
-            return Ok(Some(time));
-        }
-        let refused = format!(
-            "{} isn't a time. Type it as HH:MM, such as 09:30",
-            display::escaped(typed)
-        );
+        let refused = match Schedule::cron(&typed) {
+            Ok(schedule) => return Ok(Some(schedule)),
+            Err(refused) => refused,
+        };
         let decision = terminal.screen.decisions().1;
         let refused = painted(&refused, style::WARN, decision);
         terminal.screen.show(&format!("{refused}\n"))?;

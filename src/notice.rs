@@ -129,6 +129,7 @@ pub fn status_of(
         Ok(None) => "off".to_owned(),
         Ok(Some(Schedule::Weekdays(time))) => format!("weekdays at {time}"),
         Ok(Some(Schedule::EveryDay(time))) => format!("every day at {time}"),
+        Ok(Some(Schedule::Cron(cron))) => format!("cron {cron}"),
         Ok(Some(Schedule::Custom(_))) => "custom launchd schedule".to_owned(),
     };
     Status {
@@ -335,8 +336,8 @@ mod tests {
         ))
     }
 
-    fn every(days: fn(Time) -> Schedule, time: &str) -> Schedule {
-        days(Time::parse(time).expect("a time"))
+    fn every(days: fn(Time) -> Schedule, hour: u8, minute: u8) -> Schedule {
+        days(Time::new(hour, minute))
     }
 
     const MISSED: &str = "Check it in Settings.";
@@ -486,7 +487,7 @@ mod tests {
         };
         let tuesday_noon = ago(3 * DAY - 2 * HOUR - 300);
         let wednesday_noon = ago(2 * DAY - 2 * HOUR - 300);
-        let noon = (every(Schedule::Weekdays, "12:00"), ago(30 * DAY));
+        let noon = (every(Schedule::Weekdays, 12, 0), ago(30 * DAY));
 
         let missed = notice_of(
             Some(&finished(Run::Unattended, tuesday_noon, left)),
@@ -513,7 +514,7 @@ mod tests {
 
         let notice = notice_of(
             Some(&last),
-            Some((every(Schedule::EveryDay, "09:00"), ago(60))),
+            Some((every(Schedule::EveryDay, 9, 0), ago(60))),
             None,
         );
 
@@ -529,7 +530,7 @@ mod tests {
             notice_at(
                 monday_morning,
                 Some(&last),
-                Some((every(days, "12:00"), ago(30 * DAY))),
+                Some((every(days, 12, 0), ago(30 * DAY))),
                 None,
             )
             .map(|notice| notice.text)
@@ -548,12 +549,8 @@ mod tests {
     #[test]
     fn with_no_record_missed_runs_count_from_when_the_launch_agent_changed() {
         let line = |changed| {
-            notice_of(
-                None,
-                Some((every(Schedule::EveryDay, "09:00"), changed)),
-                None,
-            )
-            .map(|notice| notice.text)
+            notice_of(None, Some((every(Schedule::EveryDay, 9, 0), changed)), None)
+                .map(|notice| notice.text)
         };
 
         assert_eq!(
@@ -586,12 +583,27 @@ mod tests {
     }
 
     #[test]
+    fn missed_runs_count_the_runs_a_cron_schedule_made_due_on_its_day_of_month_or_week() {
+        let wednesdays_and_the_10th = Schedule::cron("0 9 10 * 3").expect("a cron expression");
+        let line = |changed| {
+            notice_of(None, Some((wednesdays_and_the_10th.clone(), changed)), None)
+                .map(|notice| notice.text)
+        };
+
+        assert_eq!(
+            line(ago(3 * DAY)),
+            Some(format!("No automatic run since Tue 8 Dec. {MISSED}"))
+        );
+        assert_eq!(line(ago(2 * DAY)), None);
+    }
+
+    #[test]
     fn an_interactive_record_shows_no_notice_even_when_runs_were_missed() {
         let last = finished(Run::Interactive, ago(10 * DAY), LeftBehind::default());
 
         let notice = notice_of(
             Some(&last),
-            Some((every(Schedule::EveryDay, "09:00"), ago(30 * DAY))),
+            Some((every(Schedule::EveryDay, 9, 0), ago(30 * DAY))),
             None,
         );
 
@@ -639,7 +651,7 @@ mod tests {
         };
         let wednesday_30_dec = UNIX_EPOCH + Duration::from_secs(NOW + 19 * DAY);
         let a_week_before = ago(7 * DAY);
-        let scheduled = Some((every(Schedule::EveryDay, "09:00"), ago(30 * DAY)));
+        let scheduled = Some((every(Schedule::EveryDay, 9, 0), ago(30 * DAY)));
         for (last, scheduled) in [
             (finished(Run::Unattended, a_week_before, left(0)), scheduled),
             (stopped(a_week_before), None),
@@ -671,15 +683,23 @@ mod tests {
             (None, Ok(None), "never", "off"),
             (
                 Some(freed(ago(HOUR), gigabyte)),
-                Ok(Some(every(Schedule::Weekdays, "12:00"))),
+                Ok(Some(every(Schedule::Weekdays, 12, 0))),
                 "today, freed 1.2 GB",
                 "weekdays at 12:00",
             ),
             (
                 Some(freed(ago(DAY + 10 * HOUR + 1), Size::ZERO)),
-                Ok(Some(every(Schedule::EveryDay, "09:30"))),
+                Ok(Some(every(Schedule::EveryDay, 9, 30))),
                 "Wed 9 Dec, no space freed",
                 "every day at 09:30",
+            ),
+            (
+                None,
+                Ok(Some(
+                    Schedule::cron("0 9,17 * * 1-5").expect("a cron expression"),
+                )),
+                "never",
+                "cron 0 9,17 * * 1-5",
             ),
             (
                 None,

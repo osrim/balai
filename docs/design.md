@@ -391,11 +391,26 @@ inferred and needs a source before it's built.
 - The schedule is the LaunchAgent's `StartCalendarInterval` dicts, and no
   config key holds it. A preset is a set of dicts: weekdays at a time is one
   dict per weekday from Monday to Friday, and every day at a time is one dict
-  with no weekday. Reading the LaunchAgent back gives the preset whose dicts
-  it holds, in any order. Dicts that match no preset, such as a LaunchAgent
-  written by hand, read back as a custom launchd schedule. A
-  `StartCalendarInterval` with a key or value launchd doesn't take can't be
-  read.
+  with no weekday.
+- A custom schedule is a cron expression of 5 fields: minute, hour, day of
+  month, month and day of week. Each field takes `*`, a number, a list `a,b`,
+  a range `a-b`, or a step `*/n` or `a-b/n`. Day of week takes 0 to 7, with 0
+  and 7 both Sunday. Names, `@` macros and the `L`, `W`, `?` and `#`
+  extensions are refused with a hint. A field that holds every value it
+  takes, such as `0-7` for day of week, counts as `*`.
+- balai turns the expression into dicts: each restricted field becomes the
+  set of its values, the dicts are the product of the restricted fields, and
+  an unrestricted field is left out of every dict. When both day of month and
+  day of week are restricted, cron runs on either, so balai writes the union
+  of the two products. An expression that needs more than 100 dicts is
+  refused with the count.
+- Reading the LaunchAgent back gives the preset whose dicts it holds, in any
+  order. Otherwise it gives the cron expression that writes those dicts, in
+  normal form: each field as a list, with a range for 3 or more values in a
+  row, so `*/15` reads back as `0,15,30,45`. Dicts no cron expression writes,
+  such as a LaunchAgent written by hand, read back as a custom launchd
+  schedule. A `StartCalendarInterval` with a key or value launchd doesn't
+  take can't be read.
 - Once every 7 days, an interactive run checks for suggested scan folders
   after it takes the lock and before it builds the plan. It reads the configs
   of the tools it knows and scans the home folder for up to 10 seconds, as
@@ -675,7 +690,8 @@ home screen, the plan view and the Settings screen. See
   shows when the last run happened and what it did (`freed 84.9 MB`,
   `no space freed` or `stopped`), or `never`. When balai measured none of
   what the run freed, it shows only when, such as `today`. Automatic shows the schedule,
-  such as `weekdays at 12:00` or `custom launchd schedule`, or `off`. A file
+  such as `weekdays at 12:00`, `cron 0 9,17 * * 1-5` or `custom launchd
+  schedule`, or `off`. A file
   balai can't read shows `can't read`. The selected entry is
   cyan with `➤`, and the others are indented by two spaces. The hint line is
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes
@@ -910,12 +926,16 @@ its prompt on the normal screen.
   starting on `confirm_delete`.
 - Clean automatically asks `? Clean automatically?` with `o  No, only when I run it`,
   `w  Weekdays at 12:00`, `e  Every day at 12:00` and
-  `t  Pick another time...`, and starts on the current schedule, or on No.
-  Pick another time opens a `Time (24-hour):` field in the footer that takes
-  `HH:MM`, and the choices then show the new time. The presets show 12:00, or
-  the time of a preset schedule read back. A custom launchd schedule adds
-  `l  Custom launchd schedule` before Pick another time, and the question
-  starts on it. Choosing it leaves the LaunchAgent as it is.
+  `c  Custom schedule...`, and starts on the current schedule, or on No.
+  The presets show 12:00, or the time of a preset schedule read back. Custom
+  schedule opens a `Cron expression:` field in the footer (see
+  [Runs](#runs)). A valid expression turns the schedule on, as the preset
+  its dicts match when they match one. Otherwise the footer shows the label
+  in red with a hint, and the field stays open. A cron schedule read back
+  adds `r  Cron 0 9,17 * * 1-5` before Custom schedule, and a custom launchd
+  schedule adds `l  Custom launchd schedule` there. The question starts on
+  either. Choosing the custom launchd schedule leaves the LaunchAgent as it
+  is.
 - What to clean lists every target by its label with a box, checked when it
   runs unattended, by the config's value or the default.
 - Fetch first shows what `unattended_fetch` changes and its warnings in the
