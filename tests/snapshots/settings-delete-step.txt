@@ -1,0 +1,3 @@
+With No, balai still asks when deleting would lose something the review card
+didn't show.
+? Ask again before deleting a worktree? (Y/n)

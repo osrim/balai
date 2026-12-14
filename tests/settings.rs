@@ -11,12 +11,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fixture::{Fixture, assert_all_ended, init_repo, today};
-use pty::{Ended, Pty};
+use pty::{Ended, Pty, assert_snapshot};
 
 const FOLDERS_QUESTION: &str = "? Where are your repositories?";
 const TARGETS_QUESTION: &str = "? What should the automatic run clean?";
 const FETCH_QUESTION: &str = "? Fetch first, to catch work merged since your last fetch?";
 const SCHEDULE_QUESTION: &str = "? Clean automatically?";
+const DELETE_QUESTION: &str = "? Ask again before deleting a worktree?";
 const IDLE_QUESTION: &str = "? Leave worktrees alone for how long after their last change?";
 const DAYS_FIELD: &str = "? Days:";
 const SPACE: &str = " ";
@@ -97,6 +98,8 @@ fn settings_colours_its_welcome_explanations_and_what_it_saved() {
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
@@ -130,6 +133,8 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
     session.press_until(SPACE, FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
@@ -182,6 +187,8 @@ fn turning_the_schedule_on_writes_and_loads_a_launch_agent_that_runs_an_unattend
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("w");
@@ -268,6 +275,8 @@ fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_c
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
@@ -312,6 +321,8 @@ fn leave_at_the_fetch_question(fixture: &Fixture, keys: &str) -> Ended {
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("w");
@@ -410,6 +421,8 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
@@ -458,6 +471,8 @@ fn with_no_folder_to_suggest_an_empty_folder_goes_on_with_none() {
     session.wait_for_question(FOLDER_FIELD);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
@@ -521,6 +536,8 @@ fn fetch_step_with(ssh_auth_sock: &str) -> String {
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("w");
@@ -624,6 +641,8 @@ fn settings_starts_on_the_schedule_the_launch_agent_holds_and_refreshes_its_envi
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(TARGETS_QUESTION);
@@ -685,6 +704,8 @@ fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_u
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("o");
     let ended = session.finish();
@@ -724,6 +745,8 @@ fn a_changed_time_is_asked_again_until_it_reads_as_hh_mm_and_then_shows_in_the_c
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("t");
@@ -771,6 +794,8 @@ fn settings_keeps_a_custom_launchd_schedule_and_leaves_its_launch_agent_as_it_wa
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
@@ -839,6 +864,8 @@ fn a_launch_agent_launchd_refuses_fails_settings_with_launchctls_error() {
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
@@ -880,6 +907,8 @@ fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("e");
     session.wait_for_question(TARGETS_QUESTION);
@@ -920,6 +949,8 @@ fn a_config_edited_while_settings_is_open_is_kept_and_settings_saves_nothing() {
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send("w");
     session.wait_for_question(TARGETS_QUESTION);
@@ -958,6 +989,8 @@ fn a_tools_folder_starts_unchecked_and_saving_writes_the_date() {
     session.wait_for_question(FOLDERS_QUESTION);
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
@@ -999,6 +1032,8 @@ fn a_checked_tools_folder_is_written_with_its_depth() {
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
@@ -1030,6 +1065,8 @@ fn too_shallow_with(spaces: usize) -> (Ended, String) {
     }
     session.send(ENTER);
     session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
@@ -1201,6 +1238,8 @@ fn the_idle_period_starts_on_three_days_and_a_preset_is_written_to_the_worktrees
     session.wait_for_question(IDLE_QUESTION);
     pty::assert_snapshot("settings-idle-period.txt", &frame(&session));
     session.send("7");
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     pty::assert_snapshot("settings-idle-period-preset.txt", &frame(&session));
     session.send(ENTER);
@@ -1234,6 +1273,8 @@ fn the_idle_period_starts_on_the_configs_value_and_keeps_the_comment_on_its_line
     session.wait_for_question(IDLE_QUESTION);
     pty::assert_snapshot("settings-idle-period-configured.txt", &frame(&session));
     session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
@@ -1266,6 +1307,8 @@ fn other_asks_for_idle_days_until_it_reads_a_whole_number_of_1_or_more() {
     session.wait_for_question(DAYS_FIELD);
     pty::assert_snapshot("settings-idle-period-invalid.txt", &frame(&session));
     session.send("10\r");
+    session.wait_for_question(DELETE_QUESTION);
+    session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
@@ -1276,5 +1319,56 @@ fn other_asks_for_idle_days_until_it_reads_a_whole_number_of_1_or_more() {
     assert_eq!(
         fs::read_to_string(config_path(&fixture)).expect("the config"),
         "scan_folders = [\"~/code\"]\n\n[targets.worktrees]\nidle_days = 10\n"
+    );
+}
+
+/// Answers Where to look and Idle period as they stand, sends `key` at Ask before deleting, and leaves the
+/// schedule off; returns the screen at Ask before deleting, from its context line.
+fn answer_the_delete_step(fixture: &Fixture, key: &str) -> String {
+    let pty = Pty::open();
+    let command = settings_on(fixture, &pty);
+    let mut session = pty.spawn(command);
+    session.wait_for_question(FOLDERS_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
+    let lines = session.screen().lines();
+    let step = lines
+        .iter()
+        .position(|line| line.starts_with("With No,"))
+        .map(|at| lines[at..].join("\n"))
+        .unwrap_or_else(|| lines.join("\n"));
+    if !key.is_empty() {
+        session.press_until(key, DELETE_QUESTION);
+    }
+    session.send(ENTER);
+    session.wait_for_question(SCHEDULE_QUESTION);
+    session.send("o");
+    let ended = session.finish();
+    assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
+    step
+}
+
+#[test]
+fn the_delete_step_starts_on_the_config_and_writes_the_key_only_when_it_changed() {
+    let fixture = Fixture::new();
+    let text = fs::read_to_string(config_path(&fixture)).expect("the config");
+
+    let asked = answer_the_delete_step(&fixture, "n");
+
+    assert_snapshot("settings-delete-step.txt", &asked);
+    let turned_off = fs::read_to_string(config_path(&fixture)).expect("the config");
+    assert_eq!(turned_off, format!("{text}confirm_delete = false\n"));
+
+    let asked_again = answer_the_delete_step(&fixture, "");
+
+    assert!(
+        asked_again.ends_with(&format!("{DELETE_QUESTION} (y/N)")),
+        "{asked_again}"
+    );
+    assert_eq!(
+        fs::read_to_string(config_path(&fixture)).expect("the config"),
+        turned_off
     );
 }

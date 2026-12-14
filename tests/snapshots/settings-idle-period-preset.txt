@@ -1,6 +1,10 @@
 ? Where are your repositories? 1 of 1
 ? Leave worktrees alone for how long after their last change? 1 week
 
+With No, balai still asks when deleting would lose something the review card
+didn't show.
+? Ask again before deleting a worktree? yes
+
 Removes merged worktrees and old files on its own. Worktrees that need your
 decision wait for you.
 ? Clean automatically?

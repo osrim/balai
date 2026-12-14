@@ -305,6 +305,109 @@ fn a_review_card_whose_checkout_changed_still_dates_the_last_change_the_plan_saw
     ending_with(session, "q");
 }
 
+impl Plan {
+    /// Turns the second "Delete this worktree?" question off, and leaves the review with the
+    /// uncommitted `files` its card lists.
+    fn deleting_unasked(files: &[&str]) -> Self {
+        let plan = Self::new();
+        plan.fixture.write_config(&format!(
+            "scan_folders = [{:?}]\n\n[targets.worktrees]\nidle_days = 3\nconfirm_delete = false\n",
+            plan.fixture.projects()
+        ));
+        for file in files {
+            std::fs::write(plan.review.join(file), "unsaved\n").expect("an uncommitted file");
+        }
+        age_worktree(&plan.review);
+        plan
+    }
+
+    /// Answers the merged question, then Delete at the review.
+    fn delete_the_review(&self) -> Session {
+        let mut session = self.open(&[]);
+        session.press("y");
+        session.press("d");
+        session
+    }
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_nothing_when_the_card_showed_every_loss() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let mut session = plan.delete_the_review();
+
+    assert_snapshot("plan-view-08-deleted-unasked.txt", &frame(&session));
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
+    session.press(ENTER);
+    let next = frame(&session);
+    assert!(next.contains("question 3 of 3"), "{next}");
+    let ended = ending_with(session, ENTER);
+
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert!(!plan.review.exists());
+    assert!(plan.path.exists());
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_when_a_file_isnt_on_the_card() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let mut session = plan.open(&[]);
+    session.press("y");
+    std::fs::write(plan.review.join("new.txt"), "new\n").expect("a file the card didn't list");
+    session.press("d");
+
+    assert_snapshot("plan-view-09-delete-asks.txt", &frame(&session));
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    assert!(
+        back.contains("? What should happen to this worktree?"),
+        "{back}"
+    );
+    assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
+    ending_with(session, "q");
+    assert!(plan.review.exists());
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_when_a_listed_file_changed_state() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let mut session = plan.open(&[]);
+    session.press("y");
+    run(&mut git(&plan.review, &["add", "draft.txt"]));
+    session.press("d");
+
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete this worktree?"), "{asked}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_when_the_card_lists_only_some_files() {
+    let plan = Plan::deleting_unasked(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]);
+    let session = plan.delete_the_review();
+
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete this worktree?"), "{asked}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn a_worktree_whose_files_changed_after_an_unasked_delete_is_kept() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let session = plan.delete_the_review();
+    std::fs::write(plan.review.join("draft.txt"), "edited\n").expect("an edit after Delete");
+    let ended = ending_with(session, ENTER);
+
+    assert_eq!(ended.status.code(), Some(1), "{}", scrollback(&ended));
+    assert!(
+        scrollback(&ended).contains("its files changed after you confirmed, so it was kept"),
+        "{}",
+        scrollback(&ended)
+    );
+    assert!(plan.review.exists());
+}
+
 #[test]
 fn q_leaves_the_view_removes_nothing_and_exits_0() {
     let plan = Plan::new();
