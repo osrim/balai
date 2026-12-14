@@ -1,0 +1,10 @@
+Cleanup complete
+
+Worktrees  1 in 1 repository
+  · Kept 1 merged
+
+Worktrunk trash
+  · Kept 1
+
+Homebrew
+  ✓ Ran brew autoremove

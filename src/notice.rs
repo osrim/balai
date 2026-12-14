@@ -107,13 +107,20 @@ pub fn status_of(
             None => CANT_READ.to_owned(),
             Some(at) => {
                 let outcome = match last {
-                    Last::Stopped(_) => "stopped".to_owned(),
+                    Last::Stopped(_) => Some("stopped".to_owned()),
                     Last::Finished(record) if record.freed == Size::ZERO => {
-                        "no space freed".to_owned()
+                        Some("no space freed".to_owned())
                     }
-                    Last::Finished(record) => format!("freed {}", record.freed),
+                    Last::Finished(record) => record
+                        .freed
+                        .measured()
+                        .map(|freed| format!("freed {freed}")),
                 };
-                format!("{}, {outcome}", since(local(at), local(now)))
+                let since = since(local(at), local(now));
+                match outcome {
+                    Some(outcome) => format!("{since}, {outcome}"),
+                    None => since,
+                }
             }
         },
     };
