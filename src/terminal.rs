@@ -33,11 +33,11 @@ pub const HOME: Interactive = Interactive {
     dumb_terminal_hint: CLEAN.dumb_terminal_hint,
 };
 
-pub const SETUP: Interactive = Interactive {
-    command: "balai setup",
+pub const SETTINGS: Interactive = Interactive {
+    command: "balai settings",
     why: "asks about each setting",
-    no_terminal_hint: "run balai setup in a terminal",
-    dumb_terminal_hint: "run balai setup in a terminal that sets TERM",
+    no_terminal_hint: "run balai settings in a terminal",
+    dumb_terminal_hint: "run balai settings in a terminal that sets TERM",
 };
 
 pub fn require_terminal(

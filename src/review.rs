@@ -3,6 +3,7 @@ use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use console::measure_text_width;
@@ -10,6 +11,7 @@ use console::measure_text_width;
 use crate::display::{self, count};
 use crate::gh::{PullRequest, Unavailable};
 use crate::git;
+use crate::notice;
 use crate::plan::{Plan, Review};
 use crate::progress::{Phase, READING_LOSSES, READING_WORKTREE, Reading};
 use crate::prompt::{self, Applying, Choice, Launch, LaunchError, Prompt};
@@ -378,6 +380,7 @@ struct Card {
     reason: String,
     /// `None` for a branch with no commits.
     last_commit: Option<String>,
+    last_change: String,
     ahead: Option<(String, Vec<Commit>)>,
     pull_request: Option<String>,
     uncommitted: Vec<Change>,
@@ -416,6 +419,7 @@ fn card(
         folder: display::folder(worktree, home),
         reason: review.reason(),
         last_commit: None,
+        last_change: last_change(review.last_change),
         ahead: None,
         pull_request: review.pull_request.as_ref().map(pull_request),
         uncommitted: Vec::new(),
@@ -511,6 +515,7 @@ impl Render for Card {
             let last_commit = self.last_commit.as_deref().unwrap_or("no commits");
             details.push(("Last commit".to_owned(), last_commit.to_owned(), &[]));
         }
+        details.push(("Last change".to_owned(), self.last_change.clone(), &[]));
         if let Some((default_branch, ahead)) = &self.ahead {
             details.push((
                 format!("Not in {default_branch}"),
@@ -759,6 +764,16 @@ impl Render for OpenFailed<'_> {
     }
 }
 
+/// `at` on the Mac's clock, as `12 days ago (2026-12-02)`.
+fn last_change(at: SystemTime) -> String {
+    let at = notice::local(at);
+    let days = display::count(
+        usize::try_from(notice::local(SystemTime::now()).days_after(at)).unwrap_or(usize::MAX),
+        "day",
+    );
+    format!("{days} ago ({})", at.iso_date())
+}
+
 fn last_commit(worktree: &Path, tip: &str) -> Result<String> {
     let output = git::output(git::at(worktree).args([
         "log",
@@ -825,6 +840,7 @@ mod tests {
                 folder: "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35".to_owned(),
                 reason: "merged, uncommitted changes".to_owned(),
                 last_commit: Some("Wire the clean command (2026-12-06)".to_owned()),
+                last_change: "2 days ago (2026-12-12)".to_owned(),
                 ahead: None,
                 pull_request: None,
                 uncommitted: vec![
@@ -845,6 +861,7 @@ mod tests {
                 folder: "~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54".to_owned(),
                 reason: "pull request #67 open".to_owned(),
                 last_commit: Some("Bound the size walk (2026-12-08)".to_owned()),
+                last_change: "6 days ago (2026-12-08)".to_owned(),
                 ahead: Some((
                     "main".to_owned(),
                     vec![
@@ -871,6 +888,7 @@ mod tests {
                 folder: "~/.codex/worktrees/8c1e/webapp".to_owned(),
                 reason: "not in the default branch".to_owned(),
                 last_commit: Some("Try the new checkout flow (2026-12-04)".to_owned()),
+                last_change: "10 days ago (2026-12-04)".to_owned(),
                 ahead: Some((
                     "main".to_owned(),
                     vec![ahead("d4e8a17", "Try the new checkout flow")],
@@ -1328,6 +1346,12 @@ the branch.\n"
         summary
     }
 
+    /// Today's date on the Mac's clock, as `date` prints it.
+    fn today() -> String {
+        let output = Command::new("date").arg("+%F").output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     fn failure(summary: &Summary) -> String {
         format!("{:#}", summary.failures()[0].error)
     }
@@ -1346,10 +1370,11 @@ the branch.\n"
 
         let expected = format!(
             "\nWorktree 1 of 1  app feature\n  ~/worktrees/feature\n  Why it's here  not \
-merged\n  Last commit    second change ({})\n  Not in main    2 commits\n                   \
-{}  second change\n                   {}  first change\n  ! \
+merged\n  Last commit    second change ({})\n  Last change    0 days ago ({})\n  Not in main    \
+2 commits\n                   {}  second change\n                   {}  first change\n  ! \
 2 commits exist only in this worktree's branch\n",
             date.trim(),
+            today(),
             second.trim(),
             first.trim()
         );
@@ -2691,7 +2716,8 @@ lost:\n    untracked  late.txt\n"
 
         let expected = format!(
             "\nWorktree 1 of 1  app feature\n  ~/worktrees/feature\n  Why it's here  not \
-merged\n{CHANGED}"
+merged\n  Last change    0 days ago ({})\n{CHANGED}",
+            today()
         );
         assert_eq!(script.shown, expected);
         assert_eq!(script.offered, [[Choice::Keep, Choice::OpenFolder]]);

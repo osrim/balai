@@ -109,7 +109,7 @@ colours: many terminals draw them badly or not at all.
   from a footer.
 - **Order:** a screen reads top to bottom as header, body, then a footer of
   question, choices, one line about the row in focus, and the hint line last.
-- **Normal and alternate screen:** the plan view and setup use the alternate
+- **Normal and alternate screen:** the plan view and Settings use the alternate
   screen; progress rows, the dry run and summaries go to the normal screen so
   they stay in the scrollback.
 

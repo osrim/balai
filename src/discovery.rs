@@ -1177,7 +1177,7 @@ pub fn repositories(scan_folders: &[ScanFolder]) -> Vec<PathBuf> {
     found
 }
 
-/// Reads the git common folder from the files git writes, without running git, since setup
+/// Reads the git common folder from the files git writes, without running git, since Settings
 /// looks at many folders.
 fn common_dir(folder: &Path) -> Option<PathBuf> {
     let git_dir = match worktrees::gitfile_path(folder) {

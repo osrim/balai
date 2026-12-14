@@ -43,11 +43,11 @@ balai leaves these out:
 Built so far: the worktree, Worktrunk trash, git temporary files, path,
 command, and container targets, `balai clean`, with `--dry-run` (or `-n`), `--verbose` (or `-v`),
 `--repo` and `--unattended`, `unattended_fetch`, the automatic run's log,
-`balai setup` with the scan folders, the schedule, the unattended targets and
+`balai settings` with the scan folders, the schedule, the unattended targets and
 the fetch, asked at the prompt, scan folder depths, and the Homebrew tap. The
 other decisions on this page are settled and come later: the reviews of
 worktrees outside every scan folder, the weekly check for suggested scan
-folders, the known tools, the log, the home screen, the plan view, the setup
+folders, the known tools, the log, the home screen, the plan view, the Settings
 screen, the run record, and every other target.
 
 - **Language:** Rust, shipped as a single CLI binary.
@@ -61,8 +61,8 @@ screen, the run record, and every other target.
 
 ### Commands
 
-- `balai` with no command opens the home screen, which starts Clean or Setup
-  (see [Screens](#screens)), or setup on a first run (see below).
+- `balai` with no command opens the home screen, which starts Clean or Settings
+  (see [Screens](#screens)), or Settings on a first run (see below).
   Top-level help adds "Run balai with no command to open the menu."
   `--help` and `--version` print plain text and need no terminal. A flag with
   no command, such as `balai --dry-run`, is a usage error.
@@ -104,26 +104,26 @@ screen, the run record, and every other target.
   such as path, command and container targets, sit out, and the plan names
   them.
 - `balai clean --unattended` starts an automatic run. The schedule uses it.
-- `balai setup` configures the schedule, the targets, and other settings. It
+- `balai settings` configures the schedule, the targets, and other settings. It
   writes the config and the LaunchAgent only after its last question. When
   you leave it earlier, it writes nothing and prints `Nothing saved.`: Ctrl-C
   exits with 130, and `q` or Esc with 0.
 - On a first run, when balai has no config, `balai` with no command opens
-  setup in place of the home screen, and exits when setup ends. A config that
+  Settings in place of the home screen, and exits when Settings ends. A config that
   balai can't read or parse, or that has no `scan_folders`, an invalid scan
   folder or an invalid `never_suggest` entry, isn't a first run: balai stops with the setup error. `balai clean`
-  never opens setup. The home screen's Setup entry, `balai setup` and a first
-  run open the same setup.
-- Setup asks for the scan folders, then whether to turn the schedule on. Only
+  never opens Settings. The home screen's Settings entry, `balai settings` and a first
+  run open the same Settings screen.
+- Settings asks for the scan folders, then whether to turn the schedule on. Only
   while the schedule is on does it ask whether each target runs unattended and
   offer `unattended_fetch`. With the schedule off, it leaves those keys as
-  they are. Setup doesn't ask about `enabled`: you turn a target off in the
+  they are. Settings doesn't ask about `enabled`: you turn a target off in the
   config.
-- Setup ends with `Saved to <path>`, then
+- Settings ends with `Saved to <path>`, then
   `See what the automatic run would remove: balai clean --unattended --dry-run`
   when the schedule is on, or `See what Clean would remove: balai clean
   --dry-run` when it's off. It never starts a run.
-- When balai has no config, setup starts with these lines, whichever way you
+- When balai has no config, Settings starts with these lines, whichever way you
   opened it, with the config's own path:
 
   ```
@@ -143,7 +143,7 @@ A flag that removes more or skips a question never gets a short form, so a
 mistyped letter can't widen a run. Examples, hints and docs spell flags in full.
 
 The command and its flags set the mode: `balai` opens the home screen, or
-setup on a first run, `balai clean` starts an interactive run, and `--dry-run` and `--unattended`
+Settings on a first run, `balai clean` starts an interactive run, and `--dry-run` and `--unattended`
 change it. balai never picks a mode from whether a terminal is attached. A
 command that needs a terminal and has none stops with an error, so an
 automatic run never waits for input. Bare `balai` needs what `balai clean`
@@ -161,14 +161,14 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
 - The config lists the scan folders, the folders balai looks in for
   repositories and worktrees, such as a projects folder or a tool's worktrees
   folder. balai looks for git repositories up to each scan folder's depth
-  below it. Setup suggests scan folders by reading the configs of the
+  below it. Settings suggests scan folders by reading the configs of the
   developer tools it knows and by finding repositories under your home folder. A run reads only
   `config.toml`, apart from the weekly check (see [Runs](#runs)).
 - The `[discovery]` table controls the weekly check. `tools = false` stops it
   from reading the tools' configs, and `home = false` stops it from scanning
-  the home folder. Both default to `true`, and neither changes what setup
+  the home folder. Both default to `true`, and neither changes what Settings
   suggests.
-- `never_suggest` lists the folders that setup and the weekly check never
+- `never_suggest` lists the folders that Settings and the weekly check never
   suggest, such as `never_suggest = ["~/Desktop", "~/scratch/*"]`. Each entry
   is a pattern with the rules of a path target's `paths` (see
   [Targets](#targets)), and balai resolves symlinks before it compares. As in
@@ -221,7 +221,7 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
 
 ### Known tools
 
-- Setup and the weekly check suggest the folders of the known tools as scan
+- Settings and the weekly check suggest the folders of the known tools as scan
   folders. The list of known tools is part of balai's code: each tool names
   its repositories folder, its worktrees folder, or both, each with a default
   and a depth. When you use a tool balai doesn't know, add its folder as a
@@ -256,7 +256,7 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
     default used: ~/.t3/worktrees
   ```
 
-  Setup shows the same lines beside its suggestions. A failed read doesn't
+  Settings shows the same lines beside its suggestions. A failed read doesn't
   change the exit code, and the weekly check still counts as done.
 - A value relative to each repository, such as Orca's `workspaceDir =
   ".orca/worktrees"`, places worktrees the way that doesn't qualify, so balai
@@ -382,21 +382,21 @@ inferred and needs a source before it's built.
 
 ### Runs
 
-- Scheduling is off by default. Setup turns it on, writes a LaunchAgent, and
+- Scheduling is off by default. Settings turns it on, writes a LaunchAgent, and
   suggests weekdays at 12:00. For each target, you choose whether it runs
   unattended.
 - Once every 7 days, an interactive run checks for suggested scan folders
   after it takes the lock and before it builds the plan. It reads the configs
   of the tools it knows and scans the home folder for up to 10 seconds, as
-  setup does. A dry run, a `--repo` run and an automatic run never check.
+  Settings does. A dry run, a `--repo` run and an automatic run never check.
   balai stores the date of the last check in
   `~/Library/Application Support/balai/weekly-check.toml`, apart from the run
   record. The check is due when that date is 7 or more days old, or when the
   file is missing or unreadable. It writes the date when the check finishes:
   every question is answered, or there is none to ask. After Ctrl-C at a
-  question, the next interactive run checks again. Setup writes the date too
-  when it saves, so the next run doesn't ask again about the folders setup
-  listed. Leaving setup writes nothing.
+  question, the next interactive run checks again. Settings writes the date too
+  when it saves, so the next run doesn't ask again about the folders Settings
+  listed. Leaving Settings writes nothing.
 - A folder is a suggested scan folder unless `never_suggest` leaves it out or
   it holds only repositories that balai already finds through the scan
   folders. So a scan folder too shallow for a tool's folder comes back, for
@@ -423,7 +423,7 @@ inferred and needs a source before it's built.
   name it or `found in home folder`, and the number of repositories balai misses there. The list
   doesn't change as you answer. Then, before the live line of planning starts,
   the run asks each question with balai's one-question prompt on the normal
-  screen. Only the weekly check keeps that prompt: the plan view and the setup
+  screen. Only the weekly check keeps that prompt: the plan view and the Settings
   view replace it elsewhere. Under each question, a line names the sources and
   the repositories balai misses there. When the scan of the
   home folder stops at 10 seconds, the heading says so: `Weekly check  3 new
@@ -450,18 +450,18 @@ inferred and needs a source before it's built.
 
   Saved 2 answers to ~/.config/balai/config.toml
   ```
-- Setup lists the same suggested scan folders, and you pick any number of
+- Settings lists the same suggested scan folders, and you pick any number of
   them. It lists a folder inside another suggested scan folder too, because a
   repository two scan folders find counts once. Each suggested scan folder
   shows the weekly check's four columns: the folder, the change, the sources
   and the number of repositories. A new folder starts unpicked, on a first run
-  too. A folder you leave unpicked counts as No: setup writes nothing for it,
-  and the next weekly check can suggest it again. Setup has no Never ask
+  too. A folder you leave unpicked counts as No: Settings writes nothing for it,
+  and the next weekly check can suggest it again. Settings has no Never ask
   again. A scan folder in the config starts picked, and unpicking it removes
   it from `scan_folders` with its depth. A scan folder too shallow for a
   tool's folder, such as `~/worktrees  1 → 2 levels deep  T3 Code  2 repos`, starts
   on the new depth, and you can keep its depth instead, which counts as No, or
-  remove it. Setup never lowers a depth.
+  remove it. Settings never lowers a depth.
 - An interactive run lists the merged worktrees and asks once to remove all of
   them. Then it asks about each review.
 - After the worktree questions, an interactive run asks once for each other
@@ -484,7 +484,8 @@ inferred and needs a source before it's built.
   and each target's total. The plan ends with `Total` and the sum across
   targets. When a target removed or ran something, the summary ends with the
   space freed across targets, such as `Freed  1.2 GB`. When balai
-  can't measure a candidate, a total is a lower bound.
+  can't measure a candidate, the plan's sizes are a lower bound, and the
+  summary shows the part it measured.
   A command target's size is unknown: the plan says so, and the summary shows
   the command's output. The container target's size is unknown too, and the
   summary shows the space Docker reports as freed. A command that exits with
@@ -501,12 +502,12 @@ inferred and needs a source before it's built.
     with 1 when it stops before the plan on a setup error: no config, a config
     it can't read or parse, no `scan_folders`, an invalid scan folder, or an
     invalid `never_suggest` entry. With no config, the error's hint says to
-    run `balai setup`. Outside a dry run, a held lock (except in an
+    run `balai settings`. Outside a dry run, a held lock (except in an
     automatic run) or no terminal that can move the cursor also gives 1, and
     so does bare `balai` without a terminal.
   - `2`: the arguments are wrong, or a `--repo` value matches no repository.
     balai stops before any fetch.
-  - `130`: you pressed Ctrl-C on the home screen, in the plan view, in setup,
+  - `130`: you pressed Ctrl-C on the home screen, in the plan view, in Settings,
     or at a question of the weekly check. It takes precedence over 1.
 - Quitting the plan view removes nothing. balai leaves the view, drops the
   answers given so far, prints the plan's failed steps, then
@@ -574,11 +575,11 @@ inferred and needs a source before it's built.
 ### Screens
 
 balai draws three screens, as [Mole](https://github.com/tw93/Mole) does: the
-home screen, the plan view and the setup screen. See
+home screen, the plan view and the Settings screen. See
 [ADR 0005](adr/0005-draw-the-interface-by-hand.md).
 
 - The home screen and the plan view lay out at the terminal's width, from 40
-  to 80 columns, with ASCII glyphs and without colour too. The setup screen
+  to 80 columns, with ASCII glyphs and without colour too. The Settings screen
   doesn't yet. A wider terminal gets the 80-column
   layout. Below 80 columns, text that doesn't fit wraps: the home screen's
   tagline and status move to their own lines, and an entry's description
@@ -651,7 +652,7 @@ home screen, the plan view and the setup screen. See
   3 worktrees need your decision, since today.
 
   ➤ 1  Clean     Remove merged worktrees and leftovers
-    2  Setup     Choose where to look and when to clean
+    2  Settings  Change balai settings
 
   ↑↓  |  Enter  |  1-2  |  Q Quit
   ```
@@ -660,7 +661,8 @@ home screen, the plan view and the setup screen. See
   the left, and the tagline in green on the right, then a grey rule. The
   status line under it reads the run record and the LaunchAgent. Last clean
   shows when the last run happened and what it did (`freed 84.9 MB`,
-  `no space freed` or `stopped`), or `never`. Automatic shows the schedule,
+  `no space freed` or `stopped`), or `never`. When balai measured none of
+  what the run freed, it shows only when, such as `today`. Automatic shows the schedule,
   or `off`. A file balai can't read shows `can't read`. The selected entry is
   cyan with `➤`, and the others are indented by two spaces. The hint line is
   grey. With ASCII glyphs, `➤` becomes `>`, `─` becomes `-` and `↑↓` becomes
@@ -673,19 +675,19 @@ home screen, the plan view and the setup screen. See
   question in the plan view is answered, and `q` leaves it with nothing
   removed. `balai clean --dry-run` stays for scripts and the schedule.
 - Choosing an entry erases the home screen from the top and starts its
-  command. Clean is `balai clean` and Setup is `balai setup`. The command runs
+  command. Clean is `balai clean` and Settings is `balai settings`. The command runs
   as if you had typed it, then comes back to the home screen. A command typed
   directly exits when it ends. Ctrl-C exits everywhere.
 - After the removal rows and the summary, a Clean started from the home
   screen waits on `Enter Home  |  V Details  |  Q Quit`. Enter goes back to
   the home screen, `v` prints the full summary below, as `--verbose` lists it,
   and `q` exits. A plan view quit with `q` goes back to the home screen at
-  once, since nothing was removed. Setup goes back right after
+  once, since nothing was removed. Settings goes back right after
   `Saved to <path>`.
 - A notice line sits between the banner and the entries when there is
   something to do, and nothing shows on other days. It reads only the run
   record, the LaunchAgent `~/Library/LaunchAgents/io.github.osrim.balai.plist`
-  the way setup reads it back, and whether the log file exists: no `git`,
+  the way Settings reads it back, and whether the log file exists: no `git`,
   `gh`, `launchctl` or network. A missing or unreadable file shows no notice.
   Only a run record of an automatic run counts, because you saw the summary
   of an interactive run. Clean replaces the run record, so the notice clears.
@@ -700,7 +702,7 @@ home screen, the plan view and the setup screen. See
   The widest form of each:
 
   ```
-  No automatic run since Wed 10 Dec. Check it in Setup.
+  No automatic run since Wed 10 Dec. Check it in Settings.
   The automatic run on Wed 10 Dec stopped. Log: ~/Library/Logs/balai/balai.log
   12 steps failed on Wed 10 Dec. Log: ~/Library/Logs/balai/balai.log
   12 worktrees need your decision and 15 items wait, since Wed 10 Dec.
@@ -770,11 +772,17 @@ home screen, the plan view and the setup screen. See
 - The rules hold the count of hidden lines, `↑ 5 more` in the header's and
   `↓ 18 more` in the footer's. There is no scrollbar.
 - For a review, the review card replaces the body and scrolls in it. It shows
-  the worktree's folder, why it's here, the last commit, the pull request,
-  the commits not in the default branch, one per line
+  the worktree's folder, why it's here, the last commit, the last change, the
+  pull request, the commits not in the default branch, one per line
   (`4c1a9e2  Split the payment step`), the uncommitted files, and the warning
   (see [Worktree removal](#worktree-removal)). After the review, the body
   shows the plan again.
+- `Last change` dates the newest change to the worktree's files or git state,
+  the date the idle check uses, as `12 days ago (2026-12-02)` in the Mac's
+  local time. A worktree with fresh edits on an old commit shows the date of
+  the edits. A deleted file leaves no date. The card shows it even when the
+  checkout changed since the plan, with the date the plan saw. The plan and
+  `--verbose` don't show it.
 - The footer holds the question, then one choice per line with its letter. A
   yes/no question offers `y  Yes` and `n  No` and starts on No. A review
   offers Keep it, Keep it and the N after it, Open the pull request (or the
@@ -808,18 +816,18 @@ home screen, the plan view and the setup screen. See
   Without colour, the marker and the `✓` and `·` glyphs alone carry the
   meaning.
 
-#### Setup screen
+#### Settings screen
 
-Setup asks its questions in a view on the alternate screen, laid out like the
+Settings asks its questions in a view on the alternate screen, laid out like the
 plan view: a header, a body that scrolls, and a footer with the question. It
 uses the plan view's glyphs, colours and ASCII forms. The weekly check keeps
 its prompt on the normal screen.
 
-- On the normal screen, setup first prints the three lines for a missing
+- On the normal screen, Settings first prints the three lines for a missing
   config (see [Commands](#commands)), then a live line while it reads the
   tools' configs and scans the home folder, as the weekly check does. Then it
   opens the view.
-- The header shows `Setup`, with `first run` after two spaces when balai has
+- The header shows `Settings`, with `first run` after two spaces when balai has
   no config, and the step count on the right, such as `step 2 of 4`. The
   steps are Where to look, Clean automatically, What to clean and Fetch first.
   The last two show only while the schedule is on. Until then, a dimmed line
@@ -829,7 +837,7 @@ its prompt on the normal screen.
   later step is one dimmed line:
 
   ```
-  Setup  first run                                                     step 3 of 4
+  Settings  first run                                                  step 3 of 4
   ────────────────────────────────────────────────────────────────────────────────
   ✓ Where to look  3 folders: ~/.t3/worktrees and 2 more
   ✓ Clean automatically  weekdays at 12:00
@@ -853,7 +861,7 @@ its prompt on the normal screen.
   folder too shallow for a tool's folder is one row, and Space cycles its box
   through `[x]` (new depth), `[~]` (keep its depth) and `[ ]` (remove the scan
   folder). The line about the row says what the box leaves balai scanning,
-  with no sentence about the box itself. A tool config setup can't read adds
+  with no sentence about the box itself. A tool config Settings can't read adds
   its `tool config unreadable`
   lines (see [Known tools](#known-tools)) below the rows, dimmed, before the
   last row. The last row opens a field in the footer,
@@ -879,15 +887,15 @@ its prompt on the normal screen.
 - ↑↓ move, Space checks a box, a letter moves to its choice, and Enter chooses
   or goes to the next step. Backspace goes back one step and keeps its
   answers. On Where to look it does nothing. ←→, Page Up and Page Down scroll
-  the body by a page. `q`, Esc and Ctrl-C leave setup (see
+  the body by a page. `q`, Esc and Ctrl-C leave Settings (see
   [Commands](#commands)). In a field, every key types, Backspace deletes, Esc
   closes the field, and Enter submits it.
-- After the last step, setup writes the config and the LaunchAgent, closes
+- After the last step, Settings writes the config and the LaunchAgent, closes
   the view, and prints a summary on the normal screen, then `Saved to <path>`
   and its pointer to a dry run:
 
   ```
-  Setup
+  Settings
     Where to look        ~/.t3/worktrees, ~/code and 2 more
     Clean automatically  weekdays at 12:00
     What to clean        7 of 9
@@ -978,6 +986,11 @@ are documentation and follow the docs' style.
 - **Numbers:** digits, with the singular for 1: `1 repo`, `2 repos`.
   Durations read `24 s`, and sizes `44.9 MB`. A finished progress row is the
   exception: it reads `· 12s`.
+- **Sizes:** a plan's size that misses what balai couldn't measure reads
+  `at least 44.9 MB`, in the dry run, the plan view and its header, and
+  `Total`. An outcome shows the bytes measured alone, such as
+  `Removed 3 merged  44.6 MB` or `Freed  44.6 MB`, and no size when balai
+  measured none of it.
 - **Short forms:** `PR` and `repo` appear only in tags and columns. Headings,
   questions and sentences spell out `pull request` and `repository`.
 - **Paths:** start with `~/` for the home folder, never in quotes.
@@ -1052,8 +1065,8 @@ For each idle linked worktree, balai does one of these:
   (see [Config](#config)). An interactive run asks about each review. An
   automatic run keeps it.
 
-For a review, an interactive run shows the last commit, the commits ahead of
-the default branch, the commits that exist only in this branch, the pull
+For a review, an interactive run shows the last commit, the last change, the
+commits ahead of the default branch, the commits that exist only in this branch, the pull
 request state, and the uncommitted files. It reads the history at the commit
 the plan saw. It offers to keep the worktree, open the pull request or branch
 in the browser, open the folder, or delete the worktree. When the checkout's
@@ -1064,7 +1077,7 @@ recoverable.
 The merge check works like this:
 
 - An interactive run fetches the default branch first. An automatic run
-  fetches only when you turn that on in setup, because SSH agents that ask for
+  fetches only when you turn that on in Settings, because SSH agents that ask for
   approval could prompt with nobody present. See
   [ADR 0003](adr/0003-unattended-runs-do-not-fetch.md).
 - After a failed fetch, balai skips the default-branch comparison. Only

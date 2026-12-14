@@ -41,8 +41,8 @@ pub enum Command {
     /// Remove merged worktrees and old files, ask about the rest.
     #[command(after_long_help = clean_explanation())]
     Clean(CleanArgs),
-    /// Choose where to look and when to clean automatically.
-    Setup,
+    /// Change balai settings.
+    Settings,
     /// Print the completion script for a shell.
     Completion { shell: Shell },
 }

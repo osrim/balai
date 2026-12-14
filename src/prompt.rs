@@ -383,7 +383,7 @@ pub enum Choice {
 #[derive(Debug)]
 pub struct Interrupted;
 
-/// The person pressed `q` or Esc to leave setup.
+/// The person pressed `q` or Esc to leave Settings.
 #[derive(Debug)]
 pub struct Left;
 

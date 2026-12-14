@@ -583,12 +583,13 @@ impl Render for Completion {
     }
 }
 
-/// The line that ends the summary: the space every target freed; empty when none freed any.
+/// The line that ends the summary: the bytes every target freed; empty when none freed any or
+/// balai measured none of what they freed.
 pub struct FreedTotal(pub Option<Size>);
 
 impl Render for FreedTotal {
     fn render(&self, f: &mut fmt::Formatter<'_>, decision: Decision) -> fmt::Result {
-        let Some(size) = self.0 else {
+        let Some(size) = self.0.and_then(Size::measured) else {
             return Ok(());
         };
         let heading = decision.style(style::HEADING);
@@ -1016,17 +1017,15 @@ mod tests {
     }
 
     #[test]
-    fn a_target_without_a_size_makes_the_totals_a_lower_bound() {
+    fn a_target_without_a_size_makes_the_plan_total_a_lower_bound_and_the_freed_total_what_was_measured()
+     {
         let sizes = [Some(exact(44_900_000)), Some(Size::UNKNOWN)];
 
         assert_eq!(
             render(&PlanTotal(run_total(sizes))),
             "\nTotal  at least 44.9 MB\n"
         );
-        assert_eq!(
-            render(&FreedTotal(run_total(sizes))),
-            "\nFreed  at least 44.9 MB\n"
-        );
+        assert_eq!(render(&FreedTotal(run_total(sizes))), "\nFreed  44.9 MB\n");
     }
 
     #[test]
@@ -1045,12 +1044,12 @@ mod tests {
     }
 
     #[test]
-    fn targets_without_a_size_alone_give_a_lower_bound() {
+    fn targets_without_a_size_alone_give_a_lower_bound_and_no_freed_total() {
         let total = run_total([Some(Size::UNKNOWN), None, Some(Size::UNKNOWN)]);
 
         assert_eq!(total, Some(Size::UNKNOWN));
         assert_eq!(render(&PlanTotal(total)), "\nTotal  at least 0 B\n");
-        assert_eq!(render(&FreedTotal(total)), "\nFreed  at least 0 B\n");
+        assert_eq!(render(&FreedTotal(total)), "");
     }
 
     #[test]

@@ -930,7 +930,7 @@ fn a_scan_folder_without_repositories_says_so_under_the_worktrees_and_exits_0() 
         "Clean  dry run, nothing will be removed\n\
          \n\
          Worktrees\n  \
-         o No repositories found: run balai setup to choose where to look\n  \
+         o No repositories found: run balai settings to choose where to look\n  \
          - no repositories 1 level down: ~/empty\n    \
          hint: if repositories sit deeper, set a depth for it in the config\n\
          \n\

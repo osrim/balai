@@ -79,7 +79,7 @@ impl Field for YesNo {
     }
 }
 
-/// A setup question, which `q` and Esc leave.
+/// A Settings question, which `q` and Esc leave.
 pub struct Leaving<F>(pub F);
 
 impl<F: Field> Field for Leaving<F> {
@@ -973,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn q_and_escape_leave_a_setup_question_and_other_keys_reach_it() {
+    fn q_and_escape_leave_a_settings_question_and_other_keys_reach_it() {
         for key in [Key::Char('q'), Key::Escape] {
             assert_eq!(Leaving(checklist()).press(&key), Pressed::Left, "{key:?}");
         }
