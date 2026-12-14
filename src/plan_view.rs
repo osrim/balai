@@ -271,10 +271,10 @@ impl Outline {
     fn settle(&mut self, question: Question, answer: Answer) {
         self.pass.notes.clear();
         match (question, answer) {
-            (Question::ConfirmDelete(_), Answer::Confirmed(yes)) => {
+            (Question::ConfirmDelete(_, worktrees), Answer::Confirmed(yes)) => {
                 if yes {
-                    self.pass.deleting += 1;
-                    self.pass.answered += 1;
+                    self.pass.deleting += worktrees;
+                    self.pass.answered += worktrees;
                 }
             }
             (_, Answer::Confirmed(yes)) => {
@@ -651,10 +651,10 @@ impl Ask for PlanView {
         self.layout.outline.arrive(question);
         self.layout.expanded = false;
         let options: Vec<Answer> = match question {
-            Question::Confirm(_) | Question::ConfirmDelete(_) => {
+            Question::Confirm(_) | Question::ConfirmDelete(..) => {
                 vec![Answer::Confirmed(true), Answer::Confirmed(false)]
             }
-            Question::Choose(_, choices) => choices.iter().copied().map(Answer::Chosen).collect(),
+            Question::Choose(_, choices) => choices.iter().cloned().map(Answer::Chosen).collect(),
         };
         let safe = question.safe_answer();
         let at = |answer| options.iter().position(|option| *option == answer);
@@ -703,8 +703,8 @@ impl Ask for PlanView {
                 }
             }
         };
-        if let Reply::Answered(answer) = reply {
-            self.layout.outline.settle(question, answer);
+        if let Reply::Answered(answer) = &reply {
+            self.layout.outline.settle(question, answer.clone());
         }
         Ok(reply)
     }
@@ -1086,7 +1086,7 @@ mod tests {
         "What should happen to this worktree?",
         &[Choice::Keep, Choice::KeepWithNext(3), Choice::Delete],
     );
-    const DELETE: Question = Question::ConfirmDelete("Delete this worktree?");
+    const DELETE: Question = Question::ConfirmDelete("Delete this worktree?", 1);
 
     #[test]
     fn the_reviews_fold_to_how_many_are_deleted_and_kept_once_the_questions_move_on() {

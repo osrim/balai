@@ -330,7 +330,7 @@ impl Field for Typed {
 }
 
 /// A choice in a list, which its letter answers.
-pub trait Lettered: fmt::Display + Copy {
+pub trait Lettered: fmt::Display + Clone {
     /// Lowercase, as a split arrow key arrives as `[` and `A` to `D`.
     fn letter(&self) -> char;
 }
@@ -414,13 +414,13 @@ impl<C: Lettered> Field for List<'_, C> {
             Key::Char(letter) => {
                 if let Some(at) = self.choices.iter().position(|c| c.letter() == *letter) {
                     if self.letter_answers {
-                        return Pressed::Answered(self.choices[at]);
+                        return Pressed::Answered(self.choices[at].clone());
                     }
                     self.highlight = at;
                 }
             }
-            Key::Enter => return Pressed::Answered(self.choices[self.highlight]),
-            Key::Escape => return Pressed::Answered(self.choices[self.start]),
+            Key::Enter => return Pressed::Answered(self.choices[self.highlight].clone()),
+            Key::Escape => return Pressed::Answered(self.choices[self.start].clone()),
             Key::CtrlC => return Pressed::Stopped,
             _ => {}
         }

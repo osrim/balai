@@ -301,7 +301,7 @@ impl Heading {
             Heading::Plain | Heading::Skipped => false,
             Heading::Action(_) => matches!(question, Question::Confirm(_)),
             Heading::Reviews { .. } => {
-                matches!(question, Question::Choose(..) | Question::ConfirmDelete(_))
+                matches!(question, Question::Choose(..) | Question::ConfirmDelete(..))
             }
         }
     }

@@ -799,8 +799,8 @@ home screen, the plan view and the Settings screen. See
 - The footer holds the question, then one choice per line with its letter. A
   yes/no question offers `y  Yes` and `n  No` and starts on No. A review
   offers Keep it, Keep it and the N after it, Open the pull request (or the
-  branch), Open the folder, and Delete the worktree..., and starts on
-  `k  Keep it`. For "Delete this worktree?", the lines that say what deleting removes go
+  branch), Open the folder, Delete the worktree..., and Delete it and the
+  other N in <repository>..., and starts on `k  Keep it`. For "Delete this worktree?", the lines that say what deleting removes go
   in the footer above the question, so the card stays in view.
 - With `confirm_delete = false`, Delete reads what deleting loses and takes it
   as the answer without asking "Delete this worktree?", and the next question
@@ -810,6 +810,20 @@ home screen, the plan view and the Settings screen. See
   or the commits in no branch the card read. The removal checks the losses
   read at Delete again, as after a yes. An automatic run keeps every review
   whatever `confirm_delete` says.
+- `r  Delete it and the other N in <repository>...` names the repository as
+  the review's heading does. N counts the later unanswered reviews of the
+  same repository whose checkout didn't change since the plan. Reviews are
+  sorted by risk, not by repository, so they may come anywhere later. The
+  choice shows only when N is 1 or more and Delete is offered.
+- Delete it and the other N reads what deleting loses for every worktree it
+  covers, then asks `? Delete these N worktrees?`, N counting this one,
+  whatever `confirm_delete` says. The footer above the question lists each
+  worktree's folder and its losses, as for "Delete this worktree?", with
+  every uncommitted file of the worktrees the card didn't show. A worktree
+  whose losses can't be read gets a `failed` line instead, and a yes keeps it
+  and lists it under Failed. The question starts on No, and Esc chooses No.
+  A yes answers Delete for each covered review, with its own losses: their
+  turns are skipped, and the question count drops them.
 - While balai reads a review's card, and while it reads what deleting loses
   after you choose Delete, a live line in the [Copy](#copy) form takes the
   footer's place, such as `⠹ Reading worktree, 4 of 12: ~/worktrees/app/fix`
@@ -820,7 +834,8 @@ home screen, the plan view and the Settings screen. See
   the read and balai as it does while balai plans (see [Runs](#runs)).
 - ↑↓ move the choice, and Enter chooses it. A choice's letter chooses it at
   once: `y` and `n` answer a yes/no question, and on a review `k` keeps the
-  worktree, `d` chooses Delete, and `p`, `b` and `f` open the pull request,
+  worktree, `d` chooses Delete, `r` chooses Delete it and the other N, and
+  `p`, `b` and `f` open the pull request,
   the branch or the folder. The view removes nothing until the last question
   is answered, and Backspace goes back, so a stray letter costs one
   Backspace. ←→ scroll the body by a page. Page Up, Page Down, Home and End
@@ -829,7 +844,8 @@ home screen, the plan view and the Settings screen. See
   hint. `j` does nothing. Choice letters are lowercase, and none is `q`.
 - Backspace goes back to the previous question with its earlier answer
   selected, and you can change it. From "Delete this worktree?", and from the question
-  after a review, it goes back to the review's choices. On the first question
+  after a review, it goes back to the review's choices. After Delete it and
+  the other N, that undoes the answer for every review it covered. On the first question
   it does nothing.
 - `q` quits the view without asking, and Ctrl-C quits it too (see
   [Runs](#runs)).
@@ -977,7 +993,9 @@ its prompt on the normal screen.
   has submodules becomes a review with the reason `has submodules`, because
   forcing its removal deletes commits that exist only in the submodule.
   Deleting a review asks a second question that names the folder and what is
-  lost, unless `confirm_delete` is off and the card showed every loss. balai
+  lost, unless `confirm_delete` is off and the card showed every loss.
+  Deleting the rest of a repository always asks, naming each folder and what
+  it loses. balai
   forces the removal only when the losses read at Delete held uncommitted
   files or submodules. It keeps the worktree when its uncommitted files, their
   contents, its submodules, or its commits in no branch changed after

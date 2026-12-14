@@ -1,0 +1,24 @@
+Worktree 1 of 4  app one                                         question 2 of 5
+────────────────────────────────────────────────────────────────────────────────
+
+  ~/worktrees/one
+  Why it's here  not merged, uncommitted changes
+  Last commit    one.txt (<date>)
+  Last change    10 days ago (<date>)
+  Not in main    1 commit
+                   <hash>  one.txt
+  Uncommitted    1 file, lost if you delete
+                   untracked  draft.txt
+  ! 1 commit exists only in this worktree's branch
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? What should happen to this worktree?
+➤ k  Keep it
+  a  Keep it and the other 3
+  f  Open in Finder
+  d  Delete the worktree...
+  r  Delete it and the other 2 in app...
+↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

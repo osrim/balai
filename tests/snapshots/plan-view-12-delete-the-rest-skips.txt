@@ -1,0 +1,24 @@
+Worktree 2 of 4  lib other                                       question 5 of 5
+────────────────────────────────────────────────────────────────────────────────
+
+  ~/worktrees/other
+  Why it's here  not merged, uncommitted changes
+  Last commit    other.txt (<date>)
+  Last change    10 days ago (<date>)
+  Not in main    1 commit
+                   <hash>  other.txt
+  Uncommitted    1 file, lost if you delete
+                   untracked  draft.txt
+  ! 1 commit exists only in this worktree's branch
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? What should happen to this worktree?
+➤ k  Keep it
+  f  Open in Finder
+  d  Delete the worktree...
+↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

@@ -127,3 +127,9 @@ What the plan view shows in place of the plan while it asks about one review:
 the worktree's folder, why it's here, its last commit and last change, and what
 deleting it would lose.
 _Avoid_: review screen, details
+
+**Delete the rest**:
+The review choice that deletes the worktree under review and the later
+unanswered reviews of its repository whose checkout didn't change since the
+plan, after one question that lists each worktree and what it loses. The
+interface calls it "Delete it and the other N in <repository>...".
