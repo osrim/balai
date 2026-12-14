@@ -38,6 +38,9 @@ const SHELL_AGENT_WARNING: &str = "Automatic fetches won't use your shell's SSH 
     it, set IdentityAgent in ~/.ssh/config.";
 const ANOTHER_FOLDER: &str = "Add a folder...";
 const FOLDER_FIELD: &str = "Folder:";
+const DELETE_QUESTION: &str = "Ask again before deleting a worktree?";
+const DELETE_EXPLANATION: &str = "With No, balai still asks when deleting would lose something \
+    the review card didn't show.";
 const SCHEDULE_QUESTION: &str = "Clean automatically?";
 const SCHEDULE_EXPLANATION: &str = "Removes merged worktrees and old files on its own. Worktrees \
     that need your decision wait for you.";
@@ -139,6 +142,7 @@ fn read_text(path: &Path) -> Result<String> {
 
 struct Answers {
     scan_folders: ScanFolderAnswers,
+    confirm_delete: bool,
     /// `None` while the schedule is off.
     schedule: Option<Schedule>,
     /// Asked only while the schedule is on; `None` leaves the keys as they are.
@@ -223,6 +227,7 @@ fn ask(
 ) -> Result<Answers> {
     let (rows, failed_reads) = scan_folder_rows(terminal, config, document, home)?;
     let scan_folders = ask_scan_folders(terminal, rows, &failed_reads, home)?;
+    let confirm_delete = ask_confirm_delete(terminal, config)?;
     let schedule = ask_schedule(terminal, current_schedule)?;
     let unattended = match schedule {
         Some(_) => Some(Unattended {
@@ -233,6 +238,7 @@ fn ask(
     };
     Ok(Answers {
         scan_folders,
+        confirm_delete,
         schedule,
         unattended,
     })
@@ -411,6 +417,19 @@ fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(Strin
         .zip(checked.marks)
         .map(|(target, mark)| (target.name.to_owned(), mark == Mark::Checked))
         .collect())
+}
+
+fn ask_confirm_delete(terminal: &mut Terminal, config: &Config) -> Result<bool> {
+    let lines = display::wrap(DELETE_EXPLANATION, terminal.width()).join("\n");
+    let decision = terminal.screen.decisions().1;
+    let lines = painted(&lines, style::MUTED, decision);
+    terminal.screen.show(&format!("\n{lines}\n"))?;
+    let confirm_delete = if config.targets.worktrees.confirm_delete {
+        YesNo::yes_by_default()
+    } else {
+        YesNo::default()
+    };
+    terminal.ask(DELETE_QUESTION, Leaving(confirm_delete))
 }
 
 fn ask_fetch(terminal: &mut Terminal, config: &Config) -> Result<bool> {
@@ -701,6 +720,13 @@ impl Answers {
     /// Sets each key whose answer differs from the config, and leaves every other line as it is.
     fn write_to(&self, document: &mut DocumentMut, config: &Config) {
         self.scan_folders.write_to_document(document);
+        if self.confirm_delete != config.targets.worktrees.confirm_delete {
+            set(
+                target_table(document, config::WORKTREES),
+                "confirm_delete",
+                self.confirm_delete,
+            );
+        }
         let Some(unattended) = &self.unattended else {
             return;
         };
@@ -917,6 +943,17 @@ mod tests {
         unattended: &[bool],
         fetch: bool,
     ) -> String {
+        written_asking(text, (configured, added), None, unattended, fetch)
+    }
+
+    /// As `written`, with `confirm_delete` answered, or left as the config has it when `None`.
+    fn written_asking(
+        text: &str,
+        (configured, added): (&[Option<&str>], &[&str]),
+        confirm_delete: Option<bool>,
+        unattended: &[bool],
+        fetch: bool,
+    ) -> String {
         let home = Path::new(HOME);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -931,6 +968,7 @@ mod tests {
                     .collect(),
                 added: added.iter().map(|folder| folder.parse().unwrap()).collect(),
             },
+            confirm_delete: confirm_delete.unwrap_or(config.targets.worktrees.confirm_delete),
             schedule: Some(Schedule {
                 days: Days::Weekdays,
                 time: Time::NOON,
@@ -1168,6 +1206,25 @@ mod tests {
             ),
             "scan_folders = []\n\n[targets.containers]\nunattended = true # on purpose\n"
         );
+    }
+
+    #[test]
+    fn the_delete_answer_round_trips_through_the_config_and_writes_only_a_change() {
+        let text = "scan_folders = []\n\n# Worktrees\n[targets.worktrees]\nidle_days = 3 # three\n";
+        let asking = |text: &str, confirm_delete| {
+            written_asking(text, (&[], &[]), Some(confirm_delete), &ALL_ON, false)
+        };
+
+        let off = asking(text, false);
+        assert_eq!(off, format!("{text}confirm_delete = false\n"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, &off).unwrap();
+        let read = config::read(&path, Path::new(HOME)).unwrap();
+        assert!(!read.targets.worktrees.confirm_delete);
+        assert_eq!(asking(&off, false), off);
+        assert_eq!(asking(text, true), text);
+        assert_eq!(asking(&off, true), format!("{text}confirm_delete = true\n"));
     }
 
     #[test]

@@ -45,6 +45,28 @@ fn removes_the_merged_worktrees_and_keeps_every_review_without_a_terminal() {
 }
 
 #[test]
+fn keeps_every_review_with_the_second_delete_question_off() {
+    let fixture = Fixture::new();
+    fixture.write_config(&format!(
+        "scan_folders = [{:?}]\n\n[targets.worktrees]\nconfirm_delete = false\n",
+        fixture.projects()
+    ));
+    let (_, review) = merged_and_review(&fixture);
+
+    let output = unattended(&fixture, &[]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(review.exists(), "{stdout}");
+    assert!(stdout.contains("\n  - Kept 1 undecided\n"), "{stdout}");
+}
+
+#[test]
 fn compares_with_the_last_fetched_default_branch_and_never_fetches() {
     let fixture = Fixture::new();
     let (merged, _) = merged_and_review(&fixture);

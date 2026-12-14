@@ -90,7 +90,9 @@ lose, uncommitted changes first, and asks about each one. You can:
 - Keep it and the rest, without more questions.
 - Open its pull request in your browser, its branch on GitHub, or its folder
   in Finder.
-- Delete only the worktree, after a second question.
+- Delete only the worktree, after a second question. With
+  [`confirm_delete = false`](configuration.md#worktrees), balai asks it only
+  when deleting would lose something the review didn't show.
 
 ### Selected repositories
 

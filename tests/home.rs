@@ -639,6 +639,7 @@ fn every_line_fits_80_columns_with_ascii_glyphs_and_no_colour() {
 
 const FOLDERS_QUESTION: &str = "? Where are your repositories?";
 const SCHEDULE_QUESTION: &str = "? Clean automatically?";
+const DELETE_QUESTION: &str = "? Ask again before deleting a worktree?";
 
 /// Opens the home screen without colour with `SSH_AUTH_SOCK` unset, and types each of `keys`
 /// until Settings asks its first question.
@@ -662,6 +663,8 @@ fn settings_started_from_home_returns_home_after_saving() {
     let fixture = Fixture::new();
     let mut session = settings_from_home(&fixture, &["2"]);
 
+    session.send(ENTER);
+    session.wait_for_question(DELETE_QUESTION);
     session.send(ENTER);
     session.wait_for_question(SCHEDULE_QUESTION);
     session.press_until(ENTER, HOME_HINT);

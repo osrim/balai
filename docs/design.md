@@ -114,7 +114,8 @@ screen, the run record, and every other target.
   folder or an invalid `never_suggest` entry, isn't a first run: balai stops with the setup error. `balai clean`
   never opens Settings. The home screen's Settings entry, `balai settings` and a first
   run open the same Settings screen.
-- Settings asks for the scan folders, then whether to turn the schedule on. Only
+- Settings asks for the scan folders, then whether to ask again before
+  deleting a worktree (`confirm_delete`), then whether to turn the schedule on. Only
   while the schedule is on does it ask whether each target runs unattended and
   offer `unattended_fetch`. With the schedule off, it leaves those keys as
   they are. Settings doesn't ask about `enabled`: you turn a target off in the
@@ -133,8 +134,8 @@ screen, the run record, and every other target.
   ```
 
   It then writes a new config with `scan_folders`, which may be empty, and
-  only the `unattended` and `unattended_fetch` answers that differ from the
-  defaults.
+  only the `confirm_delete`, `unattended` and `unattended_fetch` answers that
+  differ from the defaults.
 - `balai completion <shell>` prints the completion script for `zsh`, `bash`
   or `fish`, and needs no terminal. The Homebrew formula installs the scripts
   from it. Any other shell is a usage error.
@@ -205,8 +206,9 @@ the plan view off: `--dry-run` and `--unattended` are the plain-text modes.
   `[targets.worktrunk-trash]`. Every table takes `unattended`, which defaults
   to `true` for the built-in targets except `containers` and `tmp`, and to
   `false` for `containers`, `tmp` and every target a user adds. An unattended
-  run runs only the targets where it is `true`. The worktrees table also takes `idle_days`
-  and `unattended_fetch`, which defaults to `false`, and the Worktrunk trash,
+  run runs only the targets where it is `true`. The worktrees table also takes `idle_days`,
+  `confirm_delete`, which defaults to `true`, and `unattended_fetch`, which
+  defaults to `false`, and the Worktrunk trash,
   git temporary files and container tables also take `enabled`. A user's table for a built-in target overrides
   only the keys it sets. Path targets add `paths`, `older_than` and `type`, and
   command targets add `command`, `requires` and `dry_run`. A table with any
@@ -789,6 +791,14 @@ home screen, the plan view and the Settings screen. See
   branch), Open the folder, and Delete the worktree..., and starts on
   `k  Keep it`. For "Delete this worktree?", the lines that say what deleting removes go
   in the footer above the question, so the card stays in view.
+- With `confirm_delete = false`, Delete reads what deleting loses and takes it
+  as the answer without asking "Delete this worktree?", and the next question
+  comes. It still asks when the losses hold something the card didn't show:
+  an uncommitted file past the ones the card lists, submodules when the card's
+  reason isn't `has submodules`, or any difference from the uncommitted files
+  or the commits in no branch the card read. The removal checks the losses
+  read at Delete again, as after a yes. An automatic run keeps every review
+  whatever `confirm_delete` says.
 - ↑↓ move the choice, a letter only moves it, and Enter chooses, so a stray
   key never starts removal. ←→ scroll the body by a page. Page Up, Page Down,
   Home and End scroll too, and stay out of the hint. No key scrolls by one
@@ -821,7 +831,8 @@ its prompt on the normal screen.
   opens the view.
 - The header shows `Settings`, with `first run` after two spaces when balai has
   no config, and the step count on the right, such as `step 2 of 4`. The
-  steps are Where to look, Clean automatically, What to clean and Fetch first.
+  steps are Where to look, Ask before deleting, Clean automatically, What to
+  clean and Fetch first.
   The last two show only while the schedule is on. Until then, a dimmed line
   says they come once it's on.
 - The body lists the steps. An answered step folds to one green line with its
@@ -860,6 +871,10 @@ its prompt on the normal screen.
   `? Folder: ~/`. Enter adds the folder, checked, when it follows the rules for scan folders.
   Otherwise the footer shows the label in red with a hint, and the field stays
   open.
+- Ask before deleting shows, whether the schedule is on or off, that with No
+  balai still asks when deleting would lose something the review card didn't
+  show, and asks `? Ask again before deleting a worktree?` with Yes and No,
+  starting on `confirm_delete`.
 - Clean automatically asks `? Clean automatically?` with `o  No, only when I run it`,
   `w  Weekdays at 12:00`, `e  Every day at 12:00` and
   `t  Pick another time...`, and starts on the current schedule, or on No.
@@ -924,7 +939,7 @@ its prompt on the normal screen.
   has submodules becomes a review with the reason `has submodules`, because
   forcing its removal deletes commits that exist only in the submodule.
   Deleting a review asks a second question that names the folder and what is
-  lost. balai forces the removal only when that question named uncommitted
+  lost, unless `confirm_delete` is off and the card showed every loss. balai forces the removal only when that question named uncommitted
   files or submodules. It keeps the worktree when its uncommitted files, their
   contents, its submodules, or its commits in no branch changed after the
   question.

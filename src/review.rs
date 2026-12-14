@@ -12,7 +12,7 @@ use crate::display::{self, count};
 use crate::gh::{PullRequest, Unavailable};
 use crate::git;
 use crate::notice;
-use crate::plan::{Plan, Review};
+use crate::plan::{Plan, Review, ReviewReason};
 use crate::progress::Phase;
 use crate::prompt::{Applying, Choice, Launch, LaunchError, Prompt};
 use crate::removal::{self, Summary};
@@ -41,7 +41,7 @@ impl Answers {
     }
 }
 
-/// A review answered Delete, with what the person confirmed deleting discards.
+/// A review answered Delete, with what deleting discarded when the person chose it.
 struct Deletion {
     review: usize,
     losses: Losses,
@@ -54,7 +54,7 @@ enum Answer {
     Keep,
     /// Keeps this review and every one after it.
     KeepRest,
-    /// Confirmed, with what deleting discards.
+    /// With what deleting discards.
     Delete(Losses),
     /// Reading what deleting discards failed, so the review stays, listed under Failed.
     Failed(anyhow::Error),
@@ -62,9 +62,11 @@ enum Answer {
 
 /// Asks about each review in plan order, removing nothing; opens what the person asks to see.
 /// A yes to `remove_merged` counts commits as if the merged branches were already deleted.
+/// Without `confirm_delete`, Delete asks again only for a loss the card didn't show.
 pub fn ask_each(
     plan: &Plan,
     remove_merged: bool,
+    confirm_delete: bool,
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
@@ -98,6 +100,7 @@ pub fn ask_each(
         let asking = Asking {
             review,
             departing: &departing,
+            confirm_delete,
         };
         match ask(&asking, &card, &choices, home, prompt, launch)? {
             Answer::Keep => answers.kept.push(review.candidate.identity.path.clone()),
@@ -165,6 +168,7 @@ pub fn apply(
 struct Asking<'a> {
     review: &'a Review,
     departing: &'a [&'a [u8]],
+    confirm_delete: bool,
 }
 
 /// Asks about one review until it is answered.
@@ -272,8 +276,8 @@ fn open(target: &OsStr) -> Command {
     command
 }
 
-/// Shows what deleting discards and asks to confirm; `None` when the answer is no, which goes
-/// back to the choices.
+/// Shows what deleting discards and asks to confirm, unless the person turned that off and the
+/// card showed it all; `None` when the answer is no, which goes back to the choices.
 fn delete(asking: &Asking, card: &Card, prompt: &mut dyn Prompt) -> Result<Option<Answer>> {
     let identity = &asking.review.candidate.identity;
     let losses = match Losses::read(identity, asking.departing) {
@@ -289,6 +293,13 @@ fn delete(asking: &Asking, card: &Card, prompt: &mut dyn Prompt) -> Result<Optio
             )));
         }
     };
+    let mut deleting = DefaultHasher::new();
+    (&identity.path, &losses).hash(&mut deleting);
+    let deleting = deleting.finish();
+    if !asking.confirm_delete && card.shows_every_loss(&losses, asking.review) {
+        prompt.delete_unasked(deleting)?;
+        return Ok(Some(Answer::Delete(losses)));
+    }
     let uncommitted = changes(losses.status());
     prompt.note(&Deleting {
         folder: &card.folder,
@@ -307,9 +318,7 @@ fn delete(asking: &Asking, card: &Card, prompt: &mut dyn Prompt) -> Result<Optio
         branch: identity.lossy_branch().as_deref(),
         width: prompt.width(),
     });
-    let mut deleting = DefaultHasher::new();
-    (&identity.path, &losses).hash(&mut deleting);
-    if !prompt.confirm_delete(deleting.finish())? {
+    if !prompt.confirm_delete(deleting)? {
         return Ok(None);
     }
     Ok(Some(Answer::Delete(losses)))
@@ -366,6 +375,8 @@ struct Card {
     last_change: String,
     ahead: Option<(String, Vec<Commit>)>,
     pull_request: Option<String>,
+    /// The `git status` the card read, which `uncommitted` lists.
+    status: Vec<u8>,
     uncommitted: Vec<Change>,
     only_here: usize,
     detached: bool,
@@ -375,6 +386,14 @@ struct Card {
 }
 
 impl Card {
+    /// Whether `losses` are what the card read, with every uncommitted file in its rows.
+    fn shows_every_loss(&self, losses: &Losses, review: &Review) -> bool {
+        losses.status() == self.status
+            && self.uncommitted.len() <= SHOWN_FILES
+            && (!self.detached || losses.in_no_branch() == self.only_here)
+            && (!losses.submodules() || review.reasons.contains(&ReviewReason::Submodules))
+    }
+
     fn warning(&self) -> Option<String> {
         match (self.only_here, self.detached) {
             (0, _) => None,
@@ -405,6 +424,7 @@ fn card(
         last_change: last_change(review.last_change),
         ahead: None,
         pull_request: review.pull_request.as_ref().map(pull_request),
+        status: Vec::new(),
         uncommitted: Vec::new(),
         only_here: 0,
         detached: identity.branch_bytes().is_none(),
@@ -414,7 +434,8 @@ fn card(
     if card.changed {
         return Ok(card);
     }
-    card.uncommitted = changes(&worktree_removal::status(worktree)?);
+    card.status = worktree_removal::status(worktree)?;
+    card.uncommitted = changes(&card.status);
     if let Some(tip) = &identity.head {
         card.last_commit = Some(last_commit(worktree, tip)?);
         if let Some(default_branch) = &review.default_branch {
@@ -826,6 +847,7 @@ mod tests {
                 last_change: "2 days ago (2026-12-12)".to_owned(),
                 ahead: None,
                 pull_request: None,
+                status: Vec::new(),
                 uncommitted: vec![
                     change("modified", "src/main.rs"),
                     change("modified", "src/plan.rs"),
@@ -857,6 +879,7 @@ mod tests {
                     head: String::new(),
                     url: "https://github.com/acme/balai/pull/67".to_owned(),
                 })),
+                status: Vec::new(),
                 uncommitted: Vec::new(),
                 only_here: 2,
                 detached: false,
@@ -877,6 +900,7 @@ mod tests {
                     vec![ahead("d4e8a17", "Try the new checkout flow")],
                 )),
                 pull_request: None,
+                status: Vec::new(),
                 uncommitted: Vec::new(),
                 only_here: 1,
                 detached: true,
@@ -1300,7 +1324,7 @@ the branch.\n"
         launch: &mut dyn Launch,
     ) -> Result<Summary> {
         let mut summary = Summary::for_plan(plan);
-        match worktrees::ask(plan, home, prompt, launch, &mut summary) {
+        match worktrees::ask(plan, home, true, prompt, launch, &mut summary) {
             Ok(answers) => worktrees::remove(plan, home, answers, prompt, &mut summary),
             Err(error) if error.is::<Interrupted>() => {}
             Err(error) => return Err(error),
