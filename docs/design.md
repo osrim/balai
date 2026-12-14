@@ -428,7 +428,8 @@ inferred and needs a source before it's built.
   the repositories balai misses there. When the scan of the
   home folder stops at 10 seconds, the heading says so: `Weekly check  3 new
   folders · home scan stopped at 10 s`. The choices are Yes (`y`), No (`n`)
-  and Never ask again (`x`), with No highlighted, and Esc answers No. Each
+  and Never ask again (`x`), with No highlighted. A letter moves the
+  highlight to its choice, only Enter answers, and Esc answers No. Each
   answer stays in the scrollback as one line with its question, and there is
   no going back to a question. A last line says how many answers balai saved
   and where. Ctrl-C at a question stops the run with exit code 130 and keeps
@@ -789,12 +790,15 @@ home screen, the plan view and the Settings screen. See
   branch), Open the folder, and Delete the worktree..., and starts on
   `k  Keep it`. For "Delete this worktree?", the lines that say what deleting removes go
   in the footer above the question, so the card stays in view.
-- ↑↓ move the choice, a letter only moves it, and Enter chooses, so a stray
-  key never starts removal. ←→ scroll the body by a page. Page Up, Page Down,
-  Home and End scroll too, and stay out of the hint. No key scrolls by one
-  line. Esc chooses No on a question and Keep it on a review, and stays out
-  of the hint. `j` does nothing, and `k` is Keep it on a review. No choice
-  letter is `q`.
+- ↑↓ move the choice, and Enter chooses it. A choice's letter chooses it at
+  once: `y` and `n` answer a yes/no question, and on a review `k` keeps the
+  worktree, `d` chooses Delete, and `p`, `b` and `f` open the pull request,
+  the branch or the folder. The view removes nothing until the last question
+  is answered, and Backspace goes back, so a stray letter costs one
+  Backspace. ←→ scroll the body by a page. Page Up, Page Down, Home and End
+  scroll too, and stay out of the hint. No key scrolls by one line. Esc
+  chooses No on a question and Keep it on a review, and stays out of the
+  hint. `j` does nothing. Choice letters are lowercase, and none is `q`.
 - Backspace goes back to the previous question with its earlier answer
   selected, and you can change it. From "Delete this worktree?", and from the question
   after a review, it goes back to the review's choices. On the first question
@@ -876,9 +880,9 @@ its prompt on the normal screen.
 - On Where to look, a folder's repository count is dimmed, and
   `+   Add a folder...` is dimmed until it has focus. The other colours are
   the questions' (see [`DESIGN.md`](../DESIGN.md#components)).
-- ↑↓ move, Space checks a box, a letter moves to its choice, and Enter chooses
-  or goes to the next step. Backspace goes back one step and keeps its
-  answers. On Where to look it does nothing. ←→, Page Up and Page Down scroll
+- ↑↓ move, Space checks a box, a choice's letter chooses it at once, and
+  Enter chooses or goes to the next step. Backspace goes back one step and
+  keeps its answers. On Where to look it does nothing. ←→, Page Up and Page Down scroll
   the body by a page. `q`, Esc and Ctrl-C leave Settings (see
   [Commands](#commands)). In a field, every key types, Backspace deletes, Esc
   closes the field, and Enter submits it.

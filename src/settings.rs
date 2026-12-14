@@ -42,7 +42,7 @@ const SCHEDULE_QUESTION: &str = "Clean automatically?";
 const SCHEDULE_EXPLANATION: &str = "Removes merged worktrees and old files on its own. Worktrees \
     that need your decision wait for you.";
 const SCHEDULE_KEYS: &str =
-    "up/down or a letter to move, enter to choose, q to leave, ctrl-c to stop";
+    "up/down to move, enter or a letter to choose, q to leave, ctrl-c to stop";
 const TIME_FIELD: &str = "Time (24-hour):";
 
 /// Asks about the settings, then writes the config and the LaunchAgent, or nothing when the
