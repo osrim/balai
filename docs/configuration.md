@@ -107,7 +107,8 @@ To change a built-in target, set only the keys you change, such as
 ### Worktrees
 
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees
-  whose files and git state haven't changed for this many days.
+  whose files and git state haven't changed for this many days. Settings asks
+  for it.
 - `targets.worktrees.unattended_fetch` (default `false`): set it to `true` so
   an automatic run fetches the default branch before the merge check, as an
   interactive run does. The fetch can then ask for an SSH passphrase, or an

@@ -41,9 +41,12 @@ const FOLDER_FIELD: &str = "Folder:";
 const SCHEDULE_QUESTION: &str = "Clean automatically?";
 const SCHEDULE_EXPLANATION: &str = "Removes merged worktrees and old files on its own. Worktrees \
     that need your decision wait for you.";
-const SCHEDULE_KEYS: &str =
+const CHOICE_KEYS: &str =
     "up/down to move, enter or a letter to choose, q to leave, ctrl-c to stop";
 const TIME_FIELD: &str = "Time (24-hour):";
+const IDLE_QUESTION: &str = "Leave worktrees alone for how long after their last change?";
+const IDLE_PRESETS: [u32; 3] = [1, 3, 7];
+const DAYS_FIELD: &str = "Days:";
 
 /// Asks about the settings, then writes the config and the LaunchAgent, or nothing when the
 /// person leaves early.
@@ -139,6 +142,7 @@ fn read_text(path: &Path) -> Result<String> {
 
 struct Answers {
     scan_folders: ScanFolderAnswers,
+    idle_days: u32,
     /// `None` while the schedule is off.
     schedule: Option<Schedule>,
     /// Asked only while the schedule is on; `None` leaves the keys as they are.
@@ -193,6 +197,36 @@ impl std::fmt::Display for ScheduleChoice {
     }
 }
 
+/// A row of the idle period question.
+#[derive(Clone, Copy)]
+enum IdleChoice {
+    Days(u32),
+    Other,
+}
+
+impl Lettered for IdleChoice {
+    fn letter(&self) -> char {
+        match self {
+            Self::Days(1) => '1',
+            Self::Days(3) => '3',
+            Self::Days(7) => '7',
+            // shortcut: a value the config holds that is not a preset has no digit of its own.
+            Self::Days(_) => 'c',
+            Self::Other => 'o',
+        }
+    }
+}
+
+impl std::fmt::Display for IdleChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Days(7) => f.write_str("1 week"),
+            Self::Days(days) => f.write_str(&display::count(*days as usize, "day")),
+            Self::Other => f.write_str("Other..."),
+        }
+    }
+}
+
 /// A scan folder Settings offers.
 struct Row {
     path: PathBuf,
@@ -223,6 +257,7 @@ fn ask(
 ) -> Result<Answers> {
     let (rows, failed_reads) = scan_folder_rows(terminal, config, document, home)?;
     let scan_folders = ask_scan_folders(terminal, rows, &failed_reads, home)?;
+    let idle_days = ask_idle_days(terminal, config.targets.worktrees.idle_days)?;
     let schedule = ask_schedule(terminal, current_schedule)?;
     let unattended = match schedule {
         Some(_) => Some(Unattended {
@@ -233,9 +268,61 @@ fn ask(
     };
     Ok(Answers {
         scan_folders,
+        idle_days,
         schedule,
         unattended,
     })
+}
+
+/// The idle period in days, starting on `current`, which the list holds even when it isn't a
+/// preset.
+fn ask_idle_days(terminal: &mut Terminal, current: u32) -> Result<u32> {
+    let mut days = IDLE_PRESETS.to_vec();
+    if !days.contains(&current) {
+        days.push(current);
+        days.sort_unstable();
+    }
+    let start = days.iter().position(|days| *days == current).unwrap_or(0);
+    let choices: Vec<IdleChoice> = days
+        .into_iter()
+        .map(IdleChoice::Days)
+        .chain([IdleChoice::Other])
+        .collect();
+    loop {
+        let list = List::starting_on(&choices, start, CHOICE_KEYS);
+        match terminal.ask(IDLE_QUESTION, Leaving(list))? {
+            IdleChoice::Days(days) => return Ok(days),
+            IdleChoice::Other => {
+                if let Some(days) = ask_days(terminal)? {
+                    return Ok(days);
+                }
+            }
+        }
+    }
+}
+
+/// A number of days the person types, asked again until it is a whole number of 1 or more, or
+/// `None` when they close the field or leave it empty.
+fn ask_days(terminal: &mut Terminal) -> Result<Option<u32>> {
+    loop {
+        let Some(typed) = terminal.ask(DAYS_FIELD, Typed::default())? else {
+            return Ok(None);
+        };
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return Ok(None);
+        }
+        if let Ok(days) = typed.parse::<NonZeroU32>() {
+            return Ok(Some(days.get()));
+        }
+        let refused = format!(
+            "{} isn't a number of days. Type a whole number of 1 or more, such as 14",
+            display::escaped(typed)
+        );
+        let decision = terminal.screen.decisions().1;
+        let refused = painted(&refused, style::WARN, decision);
+        terminal.screen.show(&format!("{refused}\n"))?;
+    }
 }
 
 /// The schedule, starting on the current one, or `None` for off.
@@ -259,7 +346,7 @@ fn ask_schedule(terminal: &mut Terminal, current: Option<Schedule>) -> Result<Op
             Some(Days::Weekdays) => 1,
             Some(Days::EveryDay) => 2,
         };
-        let list = List::starting_on(&choices, start, SCHEDULE_KEYS);
+        let list = List::starting_on(&choices, start, CHOICE_KEYS);
         match terminal.ask(SCHEDULE_QUESTION, Leaving(list))? {
             ScheduleChoice::Off => return Ok(None),
             ScheduleChoice::On(schedule) => return Ok(Some(schedule)),
@@ -701,6 +788,13 @@ impl Answers {
     /// Sets each key whose answer differs from the config, and leaves every other line as it is.
     fn write_to(&self, document: &mut DocumentMut, config: &Config) {
         self.scan_folders.write_to_document(document);
+        if self.idle_days != config.targets.worktrees.idle_days {
+            set(
+                target_table(document, config::WORKTREES),
+                "idle_days",
+                i64::from(self.idle_days),
+            );
+        }
         let Some(unattended) = &self.unattended else {
             return;
         };
@@ -876,11 +970,11 @@ fn raw(text: &toml_edit::RawString) -> String {
 }
 
 /// Sets `key` to `answer`, keeping the comment on its line.
-fn set(table: &mut dyn toml_edit::TableLike, key: &str, answer: bool) {
+fn set(table: &mut dyn toml_edit::TableLike, key: &str, answer: impl Into<Value>) {
     match table.get_mut(key).and_then(Item::as_value_mut) {
         Some(old) => replace_keeping_decor(old, answer.into()),
         None => {
-            table.insert(key, value(answer));
+            table.insert(key, value(answer.into()));
         }
     }
 }
@@ -931,6 +1025,7 @@ mod tests {
                     .collect(),
                 added: added.iter().map(|folder| folder.parse().unwrap()).collect(),
             },
+            idle_days: config.targets.worktrees.idle_days,
             schedule: Some(Schedule {
                 days: Days::Weekdays,
                 time: Time::NOON,
@@ -1178,6 +1273,67 @@ mod tests {
             written(text, (&[], &[]), &ALL_ON, false),
             "scan_folders = []\n\n[targets.containers]\nunattended = false\n"
         );
+    }
+
+    /// `text` after Settings writes `idle_days` with the schedule off and the scan folders as
+    /// they are, and the `idle_days` the config then reads.
+    fn with_idle_days(text: &str, idle_days: u32) -> (String, u32) {
+        let home = Path::new(HOME);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, text).unwrap();
+        let config = config::read(&path, home).unwrap();
+        let mut document: DocumentMut = text.parse().unwrap();
+        let answers = Answers {
+            scan_folders: ScanFolderAnswers {
+                configured: written_scan_folders(&document)
+                    .into_iter()
+                    .map(Some)
+                    .collect(),
+                added: Vec::new(),
+            },
+            idle_days,
+            schedule: None,
+            unattended: None,
+        };
+        answers.write_to(&mut document, &config);
+        fs::write(&path, document.to_string()).unwrap();
+        let read = config::read(&path, home)
+            .unwrap()
+            .targets
+            .worktrees
+            .idle_days;
+        (document.to_string(), read)
+    }
+
+    #[test]
+    fn a_changed_idle_period_keeps_the_comment_on_its_line_and_the_key_order() {
+        let text = "scan_folders = []\n\n[targets.worktrees]\nidle_days = 5 # a working week\n\
+                    unattended_fetch = true\n";
+
+        assert_eq!(
+            with_idle_days(text, 14),
+            (
+                "scan_folders = []\n\n[targets.worktrees]\nidle_days = 14 # a working week\n\
+                 unattended_fetch = true\n"
+                    .to_owned(),
+                14
+            )
+        );
+    }
+
+    #[test]
+    fn an_idle_period_other_than_the_default_joins_a_config_without_it() {
+        let text = "scan_folders = [] # none yet\n";
+
+        assert_eq!(
+            with_idle_days(text, 1),
+            (
+                "scan_folders = [] # none yet\n\n[targets.worktrees]\nidle_days = 1\n".to_owned(),
+                1
+            )
+        );
+        assert_eq!(with_idle_days(text, 3), (text.to_owned(), 3));
     }
 
     fn depth(depth: u32) -> NonZeroU32 {
