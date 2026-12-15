@@ -1,7 +1,24 @@
-? Where are your repositories? 1 of 1
-? Leave worktrees alone for how long after their last change? Other...
-? Days: 0
-0 isn't a number of days. Type a whole number of 1 or more, such as 14
-? Days: two
-two isn't a number of days. Type a whole number of 1 or more, such as 14
+Settings                                                             step 2 of 4
+────────────────────────────────────────────────────────────────────────────────
+✓ Where to look  1 folder: ~/code
+➤ Idle period
+· Ask before deleting
+· Clean automatically
+· What to clean and Fetch first come once the schedule is on
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
 ? Days:
+two isn't a number of days. Type a whole number of 1 or more, such as 14
+Enter  |  Esc Close

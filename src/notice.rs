@@ -126,11 +126,7 @@ pub fn status_of(
     };
     let automatic = match scheduled {
         Err(_) => CANT_READ.to_owned(),
-        Ok(None) => "off".to_owned(),
-        Ok(Some(Schedule::Weekdays(time))) => format!("weekdays at {time}"),
-        Ok(Some(Schedule::EveryDay(time))) => format!("every day at {time}"),
-        Ok(Some(Schedule::Cron(cron))) => format!("cron {cron}"),
-        Ok(Some(Schedule::Custom(_))) => "custom launchd schedule".to_owned(),
+        Ok(scheduled) => schedule::label(scheduled.as_ref()),
     };
     Status {
         last_clean,

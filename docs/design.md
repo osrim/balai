@@ -931,15 +931,15 @@ its prompt on the normal screen.
   lines (see [Known tools](#known-tools)) below the rows, dimmed, before the
   last row. The last row opens a field in the footer,
   `? Folder: ~/`. Enter adds the folder, checked, when it follows the rules for scan folders.
-  Otherwise the footer shows the label in red with a hint, and the field stays
-  open.
+  Otherwise the footer shows why under the field, in the warning colour, and
+  the field stays open.
 - Idle period asks `? Leave worktrees alone for how long after their last
   change?` with `1  1 day`, `3  3 days`, `7  1 week` and `o  Other...`, and
   starts on the config's `idle_days`, or on 3 days. A value that isn't one of
   these shows as its own choice, such as `c  5 days`, in order of days.
   Other opens a `Days:` field in the footer that takes a whole number of 1 or
-  more. Otherwise the footer shows the label in red with a hint, and the field
-  stays open. Settings asks it whether the schedule is on or off, and
+  more. Otherwise the footer shows why under the field, in the warning colour,
+  and the field stays open. Settings asks it whether the schedule is on or off, and
   writes `idle_days` only when the answer differs from the config's value, or
   from 3 on a first run.
 - Ask before deleting shows, whether the schedule is on or off, that with No
@@ -952,8 +952,8 @@ its prompt on the normal screen.
   The presets show 12:00, or the time of a preset schedule read back. Custom
   schedule opens a `Cron expression:` field in the footer (see
   [Runs](#runs)). A valid expression turns the schedule on, as the preset
-  its dicts match when they match one. Otherwise the footer shows the label
-  in red with a hint, and the field stays open. A cron schedule read back
+  its dicts match when they match one. Otherwise the footer shows why under
+  the field, in the warning colour, and the field stays open. A cron schedule read back
   adds `r  Cron 0 9,17 * * 1-5` before Custom schedule, and a custom launchd
   schedule adds `l  Custom launchd schedule` there. The question starts on
   either. Choosing the custom launchd schedule leaves the LaunchAgent as it
@@ -965,19 +965,22 @@ its prompt on the normal screen.
   with Yes and No, starting on the config's value.
 - The footer holds the question, the choices, a line about the row in focus,
   such as `~/.t3/worktrees: used by T3 Code, 14 repos, looks 2 levels deep.`,
-  and the hint line.
+  and the hint line. The rows with a box, on Where to look and What to clean,
+  stay in the body under their step, and the body scrolls to keep the row in
+  focus in sight. A field shows `Enter  |  Esc Close` as its hint.
 - On Where to look, a folder's repository count is dimmed, and
   `+   Add a folder...` is dimmed until it has focus. The other colours are
   the questions' (see [`DESIGN.md`](../DESIGN.md#components)).
 - ↑↓ move, Space checks a box, a choice's letter chooses it at once, and
   Enter chooses or goes to the next step. Backspace goes back one step and
-  keeps its answers. On Where to look it does nothing. ←→, Page Up and Page Down scroll
-  the body by a page. `q`, Esc and Ctrl-C leave Settings (see
+  keeps its answers. On Where to look it does nothing, and the hint leaves it
+  out. ←→, Page Up and Page Down scroll the body by a page, and Home and End
+  scroll to either end; they stay out of the hint. `q`, Esc and Ctrl-C leave Settings (see
   [Commands](#commands)). In a field, every key types, Backspace deletes, Esc
   closes the field, and Enter submits it.
-- After the last step, Settings writes the config and the LaunchAgent, closes
-  the view, and prints a summary on the normal screen, then `Saved to <path>`
-  and its pointer to a dry run:
+- After the last step, Settings closes the view, writes the config, and prints
+  a summary on the normal screen, then `Saved to <path>`. It then writes the
+  LaunchAgent and prints its pointer to a dry run:
 
   ```
   Settings

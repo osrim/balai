@@ -1,0 +1,24 @@
+Settings                                                             step 5 of 6
+────────────────────────────────────────────────────────────────────────────────
+✓ Where to look  1 folder: ~/code
+✓ Idle period  1 week
+✓ Ask before deleting  yes
+✓ Clean automatically  weekdays at 12:00
+➤ What to clean
+  ➤ [x] Merged worktrees
+    [x] Worktrunk's removed worktrees
+    [x] Leftover git fetch files
+    [x] Codex temporary checkouts
+    [x] T3 Code logs
+    [ ] Old temporary files
+    [x] Homebrew packages nothing needs
+    [x] Unused mise tool versions
+    [ ] Stopped containers and unused images
+· Fetch first
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? What should the automatic run clean?
+↑↓  |  Space Check  |  Enter Next  |  ⌫ Back  |  Q Quit
