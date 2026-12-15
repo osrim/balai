@@ -492,6 +492,17 @@ impl fmt::Display for Schedule {
     }
 }
 
+/// The schedule in a sentence, such as `weekdays at 12:00`, or `off`.
+pub fn label(schedule: Option<&Schedule>) -> String {
+    match schedule {
+        None => "off".to_owned(),
+        Some(Schedule::Weekdays(time)) => format!("weekdays at {time}"),
+        Some(Schedule::EveryDay(time)) => format!("every day at {time}"),
+        Some(Schedule::Cron(cron)) => format!("cron {cron}"),
+        Some(Schedule::Custom(_)) => "custom launchd schedule".to_owned(),
+    }
+}
+
 /// The schedule the LaunchAgent records, or `None` when it's off.
 pub fn read(home: &Path) -> Result<Option<Schedule>> {
     let path = path(home);

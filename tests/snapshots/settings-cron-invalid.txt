@@ -1,15 +1,24 @@
-? Where are your repositories? 1 of 1
-? Leave worktrees alone for how long after their last change? 3 days
+Settings                                                             step 4 of 4
+────────────────────────────────────────────────────────────────────────────────
+✓ Where to look  1 folder: ~/code
+✓ Idle period  3 days
+✓ Ask before deleting  yes
+➤ Clean automatically
+  Removes merged worktrees and old files on its own. Worktrees that need your
+  decision wait for you.
+· What to clean and Fetch first come once the schedule is on
 
-With No, balai still asks when deleting would lose something the review card
-didn't show.
-? Ask again before deleting a worktree? yes
 
-Removes merged worktrees and old files on its own. Worktrees that need your
-decision wait for you.
-? Clean automatically? Custom schedule...
-? Cron expression: 0 9 * * MON
-MON holds a name. Type numbers, such as 1-5 for Monday to Friday
-? Cron expression: */5 */2 * * *
-*/5 */2 * * * needs 144 launchd intervals. Type one that needs 100 or fewer
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
 ? Cron expression:
+*/5 */2 * * * needs 144 launchd intervals. Type one that needs 100 or fewer
+Enter  |  Esc Close

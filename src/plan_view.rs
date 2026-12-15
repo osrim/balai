@@ -26,11 +26,11 @@ const SHORTEST_WORKTREE: usize = 12;
 
 const GAP: &str = "  ";
 
-const HIDDEN_ABOVE: Glyph = Glyph {
+pub const HIDDEN_ABOVE: Glyph = Glyph {
     unicode: "↑",
     ascii: "^",
 };
-const HIDDEN_BELOW: Glyph = Glyph {
+pub const HIDDEN_BELOW: Glyph = Glyph {
     unicode: "↓",
     ascii: "v",
 };
@@ -42,7 +42,7 @@ const ELLIPSIS: Glyph = Glyph {
     unicode: "…",
     ascii: "...",
 };
-const BACK_KEY: Glyph = Glyph {
+pub const BACK_KEY: Glyph = Glyph {
     unicode: "⌫",
     ascii: "Bksp",
 };
@@ -522,22 +522,9 @@ impl Layout {
         vec![format!("{left}{:padding$}{right}", "")]
     }
 
-    fn rule(&self, hidden: usize, glyph: Glyph) -> String {
-        let hint = self.decision.style(style::HINT);
-        let count = if hidden > 0 {
-            format!(" {} {hidden} more", self.decision.glyph(glyph))
-        } else {
-            String::new()
-        };
-        let length = self.width().saturating_sub(measure_text_width(&count));
-        let rule = self.decision.glyph(style::RULE).repeat(length);
-        format!("{hint}{rule}{count}{hint:#}")
-    }
-
     /// The keys, on as many rows as the width needs.
     fn hint(&self) -> Vec<String> {
         let decision = self.decision;
-        let hint = decision.style(style::HINT);
         let in_review = self.outline.pass.review.is_some();
         let details = (!in_review).then(|| "V Details".to_owned());
         let keys = [
@@ -551,21 +538,7 @@ impl Layout {
             format!("{} Back", decision.glyph(BACK_KEY)),
             "Q Quit".to_owned(),
         ]);
-        let mut rows: Vec<String> = Vec::new();
-        for key in keys {
-            match rows.last_mut() {
-                Some(row)
-                    if measure_text_width(row) + 5 + measure_text_width(&key) <= self.width() =>
-                {
-                    row.push_str("  |  ");
-                    row.push_str(&key);
-                }
-                _ => rows.push(key),
-            }
-        }
-        rows.into_iter()
-            .map(|row| format!("{hint}{row}{hint:#}"))
-            .collect()
+        hint_rows(keys, self.width(), decision)
     }
 
     /// The whole frame, at most as many lines as the terminal has rows.
@@ -594,27 +567,103 @@ impl Layout {
             body.push(String::new());
             body.extend(footer.scrolled);
         }
-        self.top = self.top.min(body.len().saturating_sub(height));
-        let below = body.len().saturating_sub(self.top + height);
-        let mut lines = self.header();
-        lines.push(self.rule(self.top, HIDDEN_ABOVE));
-        let above = lines.len();
-        lines.extend(body.into_iter().skip(self.top).take(height));
-        lines.resize(above + height, String::new());
-        lines.push(self.rule(below, HIDDEN_BELOW));
-        lines.extend(footer.fixed);
-        lines.join("\n")
+        let width = self.width();
+        let header = self.header();
+        framed(
+            Frame {
+                header,
+                body,
+                footer: footer.fixed,
+            },
+            &mut self.top,
+            height,
+            width,
+            self.decision,
+        )
     }
 
     fn scroll(&mut self, key: &Key, footer: &Footer) {
-        let page = self.body_height(footer).max(1);
-        self.top = match key {
-            Key::ArrowLeft | Key::PageUp => self.top.saturating_sub(page),
-            Key::ArrowRight | Key::PageDown => self.top + page,
-            Key::Home => 0,
-            _ => usize::MAX,
-        };
+        self.top = scrolled(self.top, key, self.body_height(footer));
     }
+}
+
+/// A screen's lines: the header, a body that scrolls between two rules, and the footer.
+pub struct Frame {
+    pub header: Vec<String>,
+    pub body: Vec<String>,
+    pub footer: Vec<String>,
+}
+
+/// `frame` with `height` body rows from `top`, which it brings back within the body, and the
+/// rules counting the lines out of sight.
+pub fn framed(
+    frame: Frame,
+    top: &mut usize,
+    height: usize,
+    width: usize,
+    decision: Decision,
+) -> String {
+    let Frame {
+        header,
+        body,
+        footer,
+    } = frame;
+    *top = (*top).min(body.len().saturating_sub(height));
+    let below = body.len().saturating_sub(*top + height);
+    let mut lines = header;
+    lines.push(rule(width, decision, *top, HIDDEN_ABOVE));
+    let above = lines.len();
+    lines.extend(body.into_iter().skip(*top).take(height));
+    lines.resize(above + height, String::new());
+    lines.push(rule(width, decision, below, HIDDEN_BELOW));
+    lines.extend(footer);
+    lines.join("\n")
+}
+
+/// The first body line in sight after `key` scrolls a body of `height` rows by a page.
+pub fn scrolled(top: usize, key: &Key, height: usize) -> usize {
+    let page = height.max(1);
+    match key {
+        Key::ArrowLeft | Key::PageUp => top.saturating_sub(page),
+        Key::ArrowRight | Key::PageDown => top + page,
+        Key::Home => 0,
+        _ => usize::MAX,
+    }
+}
+
+/// A rule `width` columns wide, ending with the count of lines it hides, if any.
+fn rule(width: usize, decision: Decision, hidden: usize, glyph: Glyph) -> String {
+    let hint = decision.style(style::HINT);
+    let count = if hidden > 0 {
+        format!(" {} {hidden} more", decision.glyph(glyph))
+    } else {
+        String::new()
+    };
+    let length = width.saturating_sub(measure_text_width(&count));
+    let rule = decision.glyph(style::RULE).repeat(length);
+    format!("{hint}{rule}{count}{hint:#}")
+}
+
+/// `keys` separated by bars, on as many grey rows of `width` columns as they need.
+pub fn hint_rows(
+    keys: impl IntoIterator<Item = String>,
+    width: usize,
+    decision: Decision,
+) -> Vec<String> {
+    let hint = decision.style(style::HINT);
+    let mut rows: Vec<String> = Vec::new();
+    for key in keys {
+        match rows.last_mut() {
+            Some(row) if measure_text_width(row) + 5 + measure_text_width(&key) <= width => {
+                row.push_str("  |  ");
+                row.push_str(&key);
+            }
+            _ => rows.push(key),
+        }
+    }
+    rows.into_iter()
+        .map(|row| format!("{hint}{row}{hint:#}"))
+        .collect()
 }
 
 impl Ask for PlanView {
@@ -801,7 +850,7 @@ fn section_rows(section: &Section, view: View, marked: bool, decision: Decision)
 
 /// The lines of `text` as the frame's rows at `width` columns: a line wider than that loses its
 /// styling to break where the terminal would wrap it.
-fn rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
+pub fn rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
     text.lines().flat_map(move |line| {
         if measure_text_width(line) <= width {
             vec![line.to_owned()]
@@ -812,7 +861,7 @@ fn rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The question's lines as the frame's rows at `width` columns, with a wider word broken.
-fn question_rows(question: &str, width: usize, decision: Decision) -> Vec<String> {
+pub fn question_rows(question: &str, width: usize, decision: Decision) -> Vec<String> {
     question::asked_lines(question, width, decision)
         .iter()
         .flat_map(|line| rows(line, width))

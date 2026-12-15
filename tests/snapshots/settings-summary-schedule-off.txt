@@ -1,0 +1,11 @@
+Welcome to balai
+A few questions, then you're set. Nothing is removed here.
+Answers are saved to ~/.config/balai/config.toml
+
+Settings
+  Where to look        ~/code
+  Idle period          3 days
+  Ask before deleting  yes
+  Clean automatically  off
+Saved to ~/.config/balai/config.toml
+See what Clean would remove: balai clean --dry-run

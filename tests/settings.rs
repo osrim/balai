@@ -87,6 +87,28 @@ fn plain(ended: &Ended) -> String {
 }
 
 #[test]
+fn settings_opens_a_view_that_lists_the_steps_and_asks_the_first_in_the_footer() {
+    let fixture = first_run();
+    init_repo(&fixture.root.join("home/code/app"));
+    let pty = Pty::with_size(80, 24);
+    let mut command = settings_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+
+    session.wait_for_frame(FOLDERS_QUESTION);
+
+    assert!(session.screen().alternate);
+    assert_snapshot("settings-view-where-to-look.txt", &frame(&session));
+    session.send("q");
+    let ended = session.finish();
+    assert!(
+        screen(&ended).ends_with("Nothing saved."),
+        "{}",
+        screen(&ended)
+    );
+}
+
+#[test]
 fn settings_colours_its_welcome_explanations_and_what_it_saved() {
     let fixture = first_run();
     init_repo(&fixture.root.join("home/code/app"));
@@ -94,13 +116,13 @@ fn settings_colours_its_welcome_explanations_and_what_it_saved() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -129,27 +151,19 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.press_until(SPACE, FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
     let screen = screen(&ended);
     assert_eq!(ended.status.code(), Some(0), "{screen}");
-    assert!(
-        screen.contains(
-            "Welcome to balai\n\
-             A few questions, then you're set. Nothing is removed here.\n\
-             Answers are saved to ~/.config/balai/config.toml"
-        ),
-        "{screen}"
-    );
     assert!(
         plain(&ended).contains("~/code  new  found in home folder  2 repos"),
         "{:?}",
@@ -159,20 +173,9 @@ fn a_first_run_suggests_the_folders_that_hold_repositories_and_writes_only_the_p
         fs::read_to_string(config_path(&fixture)).expect("the config"),
         "scan_folders = [\"~/code\"]\n"
     );
-    assert!(
-        screen.contains("? Clean automatically? No, only when I run it\n"),
-        "{screen}"
-    );
-    assert!(!screen.contains(TARGETS_QUESTION), "{screen}");
     assert!(!launch_agent(&fixture).exists());
     assert_eq!(launchctl_calls(&fixture), "");
-    assert!(
-        screen.contains(
-            "Saved to ~/.config/balai/config.toml\n\
-             See what Clean would remove: balai clean --dry-run"
-        ),
-        "{screen}"
-    );
+    assert_snapshot("settings-summary-schedule-off.txt", &format!("{screen}\n"));
 }
 
 const DOWN: &str = "\x1b[B";
@@ -184,17 +187,17 @@ fn turning_the_schedule_on_writes_and_loads_a_launch_agent_that_runs_an_unattend
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("w");
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -247,7 +250,7 @@ fn turning_the_schedule_on_writes_and_loads_a_launch_agent_that_runs_an_unattend
          bootstrap gui/<uid> <root>/home/Library/LaunchAgents/io.github.osrim.balai.plist\n"
     );
     assert!(
-        screen.contains("? Clean automatically? Weekdays at 12:00"),
+        screen.contains("  Clean automatically  weekdays at 12:00\n"),
         "{screen}"
     );
 }
@@ -271,25 +274,24 @@ fn an_existing_config_changes_only_the_keys_whose_answers_differ_and_keeps_its_c
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("w");
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.press_until(DOWN, TARGETS_QUESTION);
     session.press_until(SPACE, TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
-    session.press_until("y", FETCH_QUESTION);
-    session.send(ENTER);
+    session.wait_for_frame(FETCH_QUESTION);
+    session.send("y");
     let ended = session.finish();
 
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
-    assert!(!screen(&ended).contains("first run"), "{}", screen(&ended));
+    assert!(!ended.output.contains("first run"), "{:?}", ended.output);
     assert_eq!(
         fs::read_to_string(config_path(&fixture)).expect("the config"),
         "# My balai config\n\
@@ -318,18 +320,18 @@ fn leave_at_the_fetch_question(fixture: &Fixture, keys: &str) -> Ended {
     let pty = Pty::open();
     let command = settings_on(fixture, &pty);
     let mut session = pty.spawn(command);
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("w");
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.press_until(SPACE, TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(keys);
     session.finish()
 }
@@ -410,20 +412,20 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.press_until(DOWN, FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FOLDER_FIELD);
+    session.wait_for_frame(FOLDER_FIELD);
     session.send("projects\r");
-    session.wait_for_question(FOLDER_FIELD);
+    session.wait_for_frame("projects isn't a full path. Start it with / or ~/");
     session.send("~/elsewhere\r");
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -433,10 +435,6 @@ fn a_typed_folder_that_breaks_the_scan_folder_rules_is_asked_again_then_added_ch
         ended.output.contains("+   Add a folder..."),
         "{:?}",
         ended.output
-    );
-    assert!(
-        screen.contains("projects isn't a full path. Start it with / or ~/"),
-        "{screen}"
     );
     assert_eq!(
         fs::read_to_string(config_path(&fixture)).expect("the config"),
@@ -451,7 +449,7 @@ fn with_no_folder_to_suggest_settings_asks_for_one_and_escape_leaves_with_nothin
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDER_FIELD);
+    session.wait_for_frame(FOLDER_FIELD);
     session.send(ESCAPE);
     let ended = session.finish();
 
@@ -468,13 +466,13 @@ fn with_no_folder_to_suggest_an_empty_folder_goes_on_with_none() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDER_FIELD);
+    session.wait_for_frame(FOLDER_FIELD);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -503,7 +501,7 @@ fn the_home_scan_never_suggests_a_folder_never_suggest_leaves_out() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ESCAPE);
     let ended = session.finish();
 
@@ -526,27 +524,28 @@ fn the_home_scan_never_suggests_a_folder_never_suggest_leaves_out() {
     assert!(!ended.output.contains("~/archive"), "{:?}", ended.output);
 }
 
-/// The screen when Settings reaches the fetch question with `ssh_auth_sock` in its environment.
+/// The screen, its spaces collapsed, when Settings reaches the fetch question with `ssh_auth_sock` in its environment.
 fn fetch_step_with(ssh_auth_sock: &str) -> String {
     let fixture = Fixture::new();
     let pty = Pty::open();
     let mut command = settings_on(&fixture, &pty);
     command.env("SSH_AUTH_SOCK", ssh_auth_sock);
     let mut session = pty.spawn(command);
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("w");
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
+    let step = session.screen().lines().join(" ");
     session.send("q");
-    let ended = session.finish();
-    ended.screen.lines().join(" ")
+    session.finish();
+    step.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[test]
@@ -637,17 +636,17 @@ fn settings_starts_on_the_schedule_the_launch_agent_holds_and_refreshes_its_envi
     command.env("XDG_CONFIG_HOME", fixture.root.join("home/.config"));
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -700,13 +699,13 @@ fn turning_the_schedule_off_unloads_and_removes_the_launch_agent_and_keeps_the_u
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("o");
     let ended = session.finish();
 
@@ -738,29 +737,31 @@ const CRON_FIELD: &str = "? Cron expression:";
 #[test]
 fn a_custom_schedule_is_asked_until_it_reads_as_a_cron_expression_and_writes_its_dicts() {
     let fixture = Fixture::new();
+    init_repo(&fixture.root.join("home/code/app"));
+    fixture.write_config("scan_folders = [\"~/code\"]\n");
     let pty = Pty::with_size(80, 24);
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("c");
-    session.wait_for_question(CRON_FIELD);
+    session.wait_for_frame(CRON_FIELD);
     pty::assert_snapshot("settings-cron-field.txt", &frame(&session));
     session.send("0 9 * * MON\r");
-    session.wait_for_question(CRON_FIELD);
+    session.wait_for_frame("MON holds a name. Type numbers, such as 1-5 for Monday to Friday");
     session.send("*/5 */2 * * *\r");
-    session.wait_for_question(CRON_FIELD);
+    session.wait_for_frame("needs 144 launchd intervals");
     pty::assert_snapshot("settings-cron-invalid.txt", &frame(&session));
     session.send("0 9,17 1 * 1-5\r");
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -801,17 +802,17 @@ fn settings_starts_on_the_cron_expression_of_the_launch_agents_dicts_and_keeps_i
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -826,7 +827,7 @@ fn settings_starts_on_the_cron_expression_of_the_launch_agents_dicts_and_keeps_i
         assert!(plain.contains(row), "{row} in {plain:?}");
     }
     assert!(
-        screen.contains("? Clean automatically? Cron 0 9,17 * * 1,2"),
+        screen.contains("  Clean automatically  cron 0 9,17 * * 1,2\n"),
         "{screen}"
     );
     let plist = fs::read_to_string(launch_agent(&fixture)).expect("the LaunchAgent");
@@ -842,17 +843,17 @@ fn settings_keeps_a_custom_launchd_schedule_and_leaves_its_launch_agent_as_it_wa
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -867,7 +868,7 @@ fn settings_keeps_a_custom_launchd_schedule_and_leaves_its_launch_agent_as_it_wa
         assert!(plain.contains(row), "{row} in {plain:?}");
     }
     assert!(
-        screen.contains("? Clean automatically? Custom launchd schedule"),
+        screen.contains("  Clean automatically  custom launchd schedule\n"),
         "{screen}"
     );
     assert_eq!(
@@ -911,17 +912,17 @@ fn a_launch_agent_launchd_refuses_fails_settings_with_launchctls_error() {
     );
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("w");
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -954,17 +955,17 @@ fn a_replacement_launchd_refuses_puts_the_previous_launch_agent_back_and_reloads
     );
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("e");
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -994,19 +995,19 @@ fn a_config_edited_while_settings_is_open_is_kept_and_settings_saves_nothing() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDER_FIELD);
+    session.wait_for_frame(FOLDER_FIELD);
     let edited = "scan_folders = []\n\n[targets.worktrees]\nidle_days = 14\n";
     fixture.write_config(edited);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("w");
-    session.wait_for_question(TARGETS_QUESTION);
+    session.wait_for_frame(TARGETS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(FETCH_QUESTION);
+    session.wait_for_frame(FETCH_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -1037,13 +1038,13 @@ fn a_tools_folder_starts_unchecked_and_saving_writes_the_date() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -1078,14 +1079,14 @@ fn a_checked_tools_folder_is_written_with_its_depth() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.press_until(SPACE, FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -1110,16 +1111,16 @@ fn too_shallow_with(spaces: usize) -> (Ended, String) {
     let pty = Pty::with_size(120, 24);
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     for _ in 0..spaces {
         session.press_until(SPACE, FOLDERS_QUESTION);
     }
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
     let config = fs::read_to_string(config_path(&fixture)).expect("the config");
@@ -1193,7 +1194,7 @@ fn a_tool_config_settings_cant_read_shows_dimmed_below_the_scan_folder_rows() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ESCAPE);
     let ended = session.finish();
 
@@ -1225,7 +1226,7 @@ fn a_tool_cli_that_runs_past_2_seconds_falls_back_to_the_tools_config() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ESCAPE);
     let ended = session.finish();
 
@@ -1250,7 +1251,7 @@ fn a_tool_config_settings_cant_read_shows_dimmed_above_the_folder_field_with_no_
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDER_FIELD);
+    session.wait_for_frame(FOLDER_FIELD);
     session.send(ESCAPE);
     let ended = session.finish();
 
@@ -1284,14 +1285,14 @@ fn the_idle_period_starts_on_three_days_and_a_preset_is_written_to_the_worktrees
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     pty::assert_snapshot("settings-idle-period.txt", &frame(&session));
     session.send("7");
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     pty::assert_snapshot("settings-idle-period-preset.txt", &frame(&session));
     session.send(ENTER);
     let ended = session.finish();
@@ -1299,7 +1300,7 @@ fn the_idle_period_starts_on_three_days_and_a_preset_is_written_to_the_worktrees
     let screen = screen(&ended);
     assert_eq!(ended.status.code(), Some(0), "{screen}");
     assert!(
-        screen.contains("? Leave worktrees alone for how long after their last change? 1 week\n"),
+        screen.contains("  Idle period          1 week\n"),
         "{screen}"
     );
     assert_eq!(
@@ -1319,14 +1320,14 @@ fn the_idle_period_starts_on_the_configs_value_and_keeps_the_comment_on_its_line
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     pty::assert_snapshot("settings-idle-period-configured.txt", &frame(&session));
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
@@ -1346,55 +1347,51 @@ fn other_asks_for_idle_days_until_it_reads_a_whole_number_of_1_or_more() {
     let command = settings_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send("o");
-    session.wait_for_question(DAYS_FIELD);
+    session.wait_for_frame(DAYS_FIELD);
     pty::assert_snapshot("settings-idle-period-other.txt", &frame(&session));
     session.send("0\r");
-    session.wait_for_question(DAYS_FIELD);
+    session.wait_for_frame("0 isn't a number of days");
     session.send("two\r");
-    session.wait_for_question(DAYS_FIELD);
+    session.wait_for_frame("two isn't a number of days");
     pty::assert_snapshot("settings-idle-period-invalid.txt", &frame(&session));
     session.send("10\r");
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send(ENTER);
     let ended = session.finish();
 
     let screen = screen(&ended);
     assert_eq!(ended.status.code(), Some(0), "{screen}");
-    assert!(screen.contains("? Days: 10\n"), "{screen}");
+    assert!(
+        screen.contains("  Idle period          10 days\n"),
+        "{screen}"
+    );
     assert_eq!(
         fs::read_to_string(config_path(&fixture)).expect("the config"),
         "scan_folders = [\"~/code\"]\n\n[targets.worktrees]\nidle_days = 10\n"
     );
 }
 
-/// Answers Where to look and Idle period as they stand, sends `key` at Ask before deleting, and leaves the
-/// schedule off; returns the screen at Ask before deleting, from its context line.
+/// Answers Where to look and Idle period as they stand, answers Ask before deleting with `key`,
+/// and leaves the schedule off; returns the frame at Ask before deleting.
 fn answer_the_delete_step(fixture: &Fixture, key: &str) -> String {
-    let pty = Pty::open();
-    let command = settings_on(fixture, &pty);
+    let pty = Pty::with_size(80, 24);
+    let mut command = settings_on(fixture, &pty);
+    command.env("NO_COLOR", "1");
     let mut session = pty.spawn(command);
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
-    let lines = session.screen().lines();
-    let step = lines
-        .iter()
-        .position(|line| line.starts_with("With No,"))
-        .map(|at| lines[at..].join("\n"))
-        .unwrap_or_else(|| lines.join("\n"));
-    if !key.is_empty() {
-        session.press_until(key, DELETE_QUESTION);
-    }
-    session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
+    let step = frame(&session);
+    session.send(key);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.send("o");
     let ended = session.finish();
     assert_eq!(ended.status.code(), Some(0), "{}", screen(&ended));
@@ -1404,22 +1401,86 @@ fn answer_the_delete_step(fixture: &Fixture, key: &str) -> String {
 #[test]
 fn the_delete_step_starts_on_the_config_and_writes_the_key_only_when_it_changed() {
     let fixture = Fixture::new();
-    let text = fs::read_to_string(config_path(&fixture)).expect("the config");
+    init_repo(&fixture.root.join("home/code/app"));
+    fixture.write_config("scan_folders = [\"~/code\"]\n");
 
     let asked = answer_the_delete_step(&fixture, "n");
 
     assert_snapshot("settings-delete-step.txt", &asked);
     let turned_off = fs::read_to_string(config_path(&fixture)).expect("the config");
-    assert_eq!(turned_off, format!("{text}confirm_delete = false\n"));
-
-    let asked_again = answer_the_delete_step(&fixture, "");
-
-    assert!(
-        asked_again.ends_with(&format!("{DELETE_QUESTION} (y/N)")),
-        "{asked_again}"
+    assert_eq!(
+        turned_off,
+        "scan_folders = [\"~/code\"]\n\n[targets.worktrees]\nconfirm_delete = false\n"
     );
+
+    let asked_again = answer_the_delete_step(&fixture, ENTER);
+
+    assert!(asked_again.contains("\n➤ n  No\n"), "{asked_again}");
     assert_eq!(
         fs::read_to_string(config_path(&fixture)).expect("the config"),
         turned_off
+    );
+}
+
+const BACKSPACE: &str = "\x7f";
+
+#[test]
+fn backspace_goes_back_one_step_with_its_answer_and_the_step_count_follows_the_schedule() {
+    let fixture = Fixture::new();
+    init_repo(&fixture.root.join("home/code/app"));
+    fixture.write_config("scan_folders = [\"~/code\"]\n");
+    let pty = Pty::with_size(80, 24);
+    let mut command = settings_on(&fixture, &pty);
+    command.env("NO_COLOR", "1");
+    let mut session = pty.spawn(command);
+
+    session.wait_for_frame(FOLDERS_QUESTION);
+    session.press_until(BACKSPACE, FOLDERS_QUESTION);
+    assert!(
+        frame(&session).contains("step 1 of 4"),
+        "{}",
+        frame(&session)
+    );
+    session.send(ENTER);
+    session.wait_for_frame(IDLE_QUESTION);
+    session.send("7");
+    session.wait_for_frame(DELETE_QUESTION);
+    session.send(BACKSPACE);
+    session.wait_for_frame(IDLE_QUESTION);
+    assert_snapshot("settings-view-back.txt", &frame(&session));
+    session.send(ENTER);
+    session.wait_for_frame(DELETE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_frame(SCHEDULE_QUESTION);
+    session.send("w");
+    session.wait_for_frame(TARGETS_QUESTION);
+    assert_snapshot("settings-view-folded.txt", &frame(&session));
+    session.send(BACKSPACE);
+    session.wait_for_frame(SCHEDULE_QUESTION);
+    assert!(
+        frame(&session).contains("step 4 of 6"),
+        "{}",
+        frame(&session)
+    );
+    session.send("o");
+    let ended = session.finish();
+
+    let screen = screen(&ended);
+    assert_eq!(ended.status.code(), Some(0), "{screen}");
+    assert!(
+        screen.ends_with(
+            "Settings\n\
+             \x20 Where to look        ~/code\n\
+             \x20 Idle period          1 week\n\
+             \x20 Ask before deleting  yes\n\
+             \x20 Clean automatically  off\n\
+             Saved to ~/.config/balai/config.toml\n\
+             See what Clean would remove: balai clean --dry-run"
+        ),
+        "{screen}"
+    );
+    assert_eq!(
+        fs::read_to_string(config_path(&fixture)).expect("the config"),
+        "scan_folders = [\"~/code\"]\n\n[targets.worktrees]\nidle_days = 7\n"
     );
 }

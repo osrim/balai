@@ -31,6 +31,7 @@ mod schedule;
 mod scope;
 mod screen;
 mod settings;
+mod settings_view;
 mod size;
 mod style;
 mod target;

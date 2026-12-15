@@ -396,7 +396,7 @@ fn a_first_run_opens_settings_in_place_of_the_home_screen() {
     let command = home_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question("Folder");
+    session.wait_for_frame("Folder");
     session.send(ESCAPE);
     let ended = session.finish();
 
@@ -655,7 +655,7 @@ fn settings_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
         session.press(key);
     }
     session.send(last);
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session
 }
 
@@ -665,11 +665,11 @@ fn settings_started_from_home_returns_home_after_saving() {
     let mut session = settings_from_home(&fixture, &["2"]);
 
     session.send(ENTER);
-    session.wait_for_question(IDLE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(DELETE_QUESTION);
+    session.wait_for_frame(DELETE_QUESTION);
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.press_until(ENTER, HOME_HINT);
     session.send("q");
     let ended = session.finish();
@@ -728,7 +728,7 @@ fn ctrl_c_in_settings_started_from_home_exits_with_130_as_typed() {
             .stdout(pty.stdio())
             .stderr(pty.stdio());
         let mut session = pty.spawn(command);
-        session.wait_for_question(FOLDERS_QUESTION);
+        session.wait_for_frame(FOLDERS_QUESTION);
         session.send(CTRL_C);
         session.finish()
     };

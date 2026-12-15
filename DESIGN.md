@@ -168,8 +168,8 @@ question or row.
   asked about has `➤`.
 - **Total:** after the groups, a bold `Total` in the plan or `Freed` in the
   summary, then the size dim after two spaces.
-- **Header:** in the plan view, the screen's name in bold, its state after
-  two spaces, and a count on the right, then a rule.
+- **Header:** in the plan view and Settings, the screen's name in bold, its
+  state after two spaces, and a count on the right, then a rule.
 - **Message:** an explanation is dim, a warning yellow, an error red, and a
   confirmation such as `Saved to <path>` green.
 
