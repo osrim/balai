@@ -305,7 +305,7 @@ fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
         ),
     ] {
         let fixture = with_a_merged_worktree();
-        let mut session = clean_from_home_with(&fixture, &[("LANG", lang)], &["1", "y", ENTER]);
+        let mut session = clean_from_home_with(&fixture, &[("LANG", lang)], &["1", "y"]);
         assert_snapshot(
             before,
             &summary_on_screen(&(session.screen().lines().join("\n") + "\n")),
@@ -323,7 +323,7 @@ fn v_on_the_wait_prints_the_full_summary_once_below_the_short_one() {
 
 #[test]
 fn enter_after_v_shows_home() {
-    let mut session = clean_from_home(&with_a_merged_worktree(), &["1", "y", ENTER]);
+    let mut session = clean_from_home(&with_a_merged_worktree(), &["1", "y"]);
 
     session.press_until("v", WAIT_HINT);
     session.press_until(ENTER, HOME_HINT);
@@ -389,14 +389,14 @@ fn ctrl_c_in_the_plan_view_started_from_home_exits_with_130() {
 }
 
 #[test]
-fn a_first_run_opens_setup_in_place_of_the_home_screen() {
+fn a_first_run_opens_settings_in_place_of_the_home_screen() {
     let fixture = Fixture::new();
     fs::remove_file(fixture.config_path()).expect("remove the config");
     let pty = Pty::open();
     let command = home_on(&fixture, &pty);
     let mut session = pty.spawn(command);
 
-    session.wait_for_question("Folder");
+    session.wait_for_frame("Folder");
     session.send(ESCAPE);
     let ended = session.finish();
 
@@ -473,17 +473,17 @@ fn clean_typed_directly_starts_at_the_cursor_and_clears_nothing() {
     assert!(!ended.output.contains("\x1b[H"), "{:?}", ended.output);
 }
 
-const TOO_SMALL: &str = "Make the window at least 52x10 (now 52x9).  Q Quit";
+const TOO_SMALL: &str = "Make the window at least 52x9 (now 52x8).  Q Quit";
 
-/// Opens the home screen without colour, shrinks the terminal to 52x9, where the screen wraps
-/// to 10 rows, and waits for the line that asks for a bigger window.
+/// Opens the home screen without colour, shrinks the terminal to 52x8, one row short of
+/// the screen, and waits for the line that asks for a bigger window.
 fn shrunk_home(fixture: &Fixture, vars: &[(&str, &str)]) -> pty::Session {
     let pty = Pty::open();
     let mut command = home_on(fixture, &pty);
     command.env("NO_COLOR", "1").envs(vars.iter().copied());
     let mut session = pty.spawn(command);
     session.wait_for_frame(QUIT_HINT);
-    session.set_size(52, 9);
+    session.set_size(52, 8);
     session.wait_for_frame(TOO_SMALL);
     session
 }
@@ -516,7 +516,7 @@ fn narrower_than_40_columns_the_short_line_names_the_rows_the_screen_needs_at_40
     session.wait_for_frame(QUIT_HINT);
 
     session.set_columns(36);
-    session.wait_for_frame("Need 40x12 (now 36x24).  Q Quit");
+    session.wait_for_frame("Need 40x11 (now 36x24).  Q Quit");
     session.send("q");
     let ended = session.finish();
 
@@ -547,7 +547,7 @@ fn the_too_small_line_is_ascii_without_colour_at_the_top_left() {
         let mut session = pty.spawn(command);
         session.wait_for_frame(QUIT_HINT);
         let before = session.written();
-        session.set_size(52, 9);
+        session.set_size(52, 8);
         session.wait_for_frame(TOO_SMALL);
         let drawn = session.output_since(before);
         session.send("q");
@@ -639,10 +639,12 @@ fn every_line_fits_80_columns_with_ascii_glyphs_and_no_colour() {
 
 const FOLDERS_QUESTION: &str = "? Where are your repositories?";
 const SCHEDULE_QUESTION: &str = "? Clean automatically?";
+const DELETE_QUESTION: &str = "? Ask again before deleting a worktree?";
+const IDLE_QUESTION: &str = "? Leave worktrees alone for how long after their last change?";
 
 /// Opens the home screen without colour with `SSH_AUTH_SOCK` unset, and types each of `keys`
-/// until setup asks its first question.
-fn setup_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
+/// until Settings asks its first question.
+fn settings_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
     let pty = Pty::open();
     let mut command = home_on(fixture, &pty);
     command.env("NO_COLOR", "1").env_remove("SSH_AUTH_SOCK");
@@ -653,17 +655,21 @@ fn setup_from_home(fixture: &Fixture, keys: &[&str]) -> pty::Session {
         session.press(key);
     }
     session.send(last);
-    session.wait_for_question(FOLDERS_QUESTION);
+    session.wait_for_frame(FOLDERS_QUESTION);
     session
 }
 
 #[test]
-fn setup_started_from_home_returns_home_after_saving() {
+fn settings_started_from_home_returns_home_after_saving() {
     let fixture = Fixture::new();
-    let mut session = setup_from_home(&fixture, &["2"]);
+    let mut session = settings_from_home(&fixture, &["2"]);
 
     session.send(ENTER);
-    session.wait_for_question(SCHEDULE_QUESTION);
+    session.wait_for_frame(IDLE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_frame(DELETE_QUESTION);
+    session.send(ENTER);
+    session.wait_for_frame(SCHEDULE_QUESTION);
     session.press_until(ENTER, HOME_HINT);
     session.send("q");
     let ended = session.finish();
@@ -675,7 +681,7 @@ fn setup_started_from_home_returns_home_after_saving() {
 #[test]
 fn up_on_the_first_entry_selects_the_last() {
     let fixture = Fixture::new();
-    let mut session = setup_from_home(&fixture, &[UP, ENTER]);
+    let mut session = settings_from_home(&fixture, &[UP, ENTER]);
 
     session.press_until("q", HOME_HINT);
     session.send("q");
@@ -685,10 +691,10 @@ fn up_on_the_first_entry_selects_the_last() {
 }
 
 #[test]
-fn setup_started_from_home_returns_home_when_left_with_q_or_escape() {
+fn settings_started_from_home_returns_home_when_left_with_q_or_escape() {
     let fixture = Fixture::new();
     for leave in ["q", ESCAPE] {
-        let mut session = setup_from_home(&fixture, &[DOWN, ENTER]);
+        let mut session = settings_from_home(&fixture, &[DOWN, ENTER]);
 
         session.press_until(leave, HOME_HINT);
         session.send("q");
@@ -705,11 +711,11 @@ fn setup_started_from_home_returns_home_when_left_with_q_or_escape() {
 }
 
 #[test]
-fn ctrl_c_in_setup_started_from_home_exits_with_130_as_typed() {
+fn ctrl_c_in_settings_started_from_home_exits_with_130_as_typed() {
     let fixture = Fixture::new();
     let typed = {
         let pty = Pty::open();
-        let mut command = fixture.command(&["setup"]);
+        let mut command = fixture.command(&["settings"]);
         command
             .env("NO_COLOR", "1")
             .env("TERM", "xterm-256color")
@@ -722,13 +728,13 @@ fn ctrl_c_in_setup_started_from_home_exits_with_130_as_typed() {
             .stdout(pty.stdio())
             .stderr(pty.stdio());
         let mut session = pty.spawn(command);
-        session.wait_for_question(FOLDERS_QUESTION);
+        session.wait_for_frame(FOLDERS_QUESTION);
         session.send(CTRL_C);
         session.finish()
     };
 
     for keys in [&["2"][..], &[DOWN, ENTER]] {
-        let mut session = setup_from_home(&fixture, keys);
+        let mut session = settings_from_home(&fixture, keys);
         session.send(CTRL_C);
         let ended = session.finish();
 
@@ -740,4 +746,35 @@ fn ctrl_c_in_setup_started_from_home_exits_with_130_as_typed() {
         );
         assert_eq!(ended.screen.lines(), typed.screen.lines(), "{keys:?}");
     }
+}
+
+/// The home screen after a run whose record says it freed `freed`, a lower bound.
+fn home_after_freeing_at_least(bytes: i64) -> String {
+    let fixture = Fixture::new();
+    let run = fixture
+        .command(&["clean", "--unattended"])
+        .output()
+        .expect("balai runs");
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let mut record = fixture.read_run_record();
+    let mut freed = toml::Table::new();
+    freed.insert("bytes".to_owned(), bytes.into());
+    freed.insert("is_lower_bound".to_owned(), true.into());
+    record.insert("freed".to_owned(), freed.into());
+    fs::write(fixture.run_record(), record.to_string()).expect("the run record");
+
+    screen(&press_on_home(&fixture, &[("NO_COLOR", "1")], &["q"]))
+}
+
+#[test]
+fn last_clean_shows_what_a_run_freed_without_at_least() {
+    assert_snapshot(
+        "home-34-freed-lower-bound.txt",
+        &home_after_freeing_at_least(44_900_000),
+    );
+}
+
+#[test]
+fn last_clean_shows_only_when_a_run_that_measured_nothing_of_what_it_freed_happened() {
+    assert_snapshot("home-34-freed-unknown.txt", &home_after_freeing_at_least(0));
 }

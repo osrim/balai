@@ -1,0 +1,24 @@
+Clean  <size> to free in 2 cleanups                             question 3 of 3
+────────────────────────────────────────────────────────────────────────────────
+
+Worktrees  2 in 1 repository
+  ✓ Will remove 1 merged  <size>
+  ✓ Decided on 1: deleting 1, keeping 0
+
+Codex temporary checkouts
+  ➤ Remove 1  <size>
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? Remove 1 Codex temporary checkout (<size>)?
+  y  Yes
+➤ n  No
+↑↓  |  Enter  |  V Details  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

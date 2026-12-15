@@ -13,7 +13,7 @@ use crate::keys::{ERASE_FROM_THE_TOP, Event, Keys, Size};
 use crate::notice::{self, Notice, Status};
 use crate::run::{self, Cleaned};
 use crate::screen::Screen;
-use crate::setup;
+use crate::settings;
 use crate::style;
 use crate::term::{self, Decision};
 use crate::terminal::{self, HOME};
@@ -28,7 +28,7 @@ struct Entry {
 
 enum Starts {
     Clean,
-    Setup,
+    Settings,
 }
 
 const ENTRIES: [Entry; 2] = [
@@ -38,13 +38,13 @@ const ENTRIES: [Entry; 2] = [
         starts: Starts::Clean,
     },
     Entry {
-        name: "Setup",
-        description: "Choose where to look and when to clean",
-        starts: Starts::Setup,
+        name: "Settings",
+        description: "Change balai settings",
+        starts: Starts::Settings,
     },
 ];
 
-/// Opens setup on a first run, stops on a config balai can't use, and otherwise opens the home
+/// Opens Settings on a first run, stops on a config balai can't use, and otherwise opens the home
 /// screen at the top of the normal screen and runs the entries chosen, coming back after each,
 /// until the person quits, a run ends with Ctrl-C, or `q` leaves a finished Clean.
 pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
@@ -57,7 +57,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     let home = env::home_dir().context("can't find your home folder")?;
     let config_path = config::path(env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
     if !config_path.exists() {
-        return setup::run(env, screen);
+        return settings::run(env, screen);
     }
     config::read(&config_path, &home)?;
     let decision = screen.decisions().1;
@@ -88,8 +88,8 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
                 },
                 Cleaned::Ended(code) => return Ok(code),
             },
-            Starts::Setup => {
-                if setup::run(env, screen)? == STOPPED_BY_CTRL_C {
+            Starts::Settings => {
+                if settings::run(env, screen)? == STOPPED_BY_CTRL_C {
                     return Ok(STOPPED_BY_CTRL_C);
                 }
             }
@@ -327,7 +327,7 @@ mod tests {
     fn every_row_fits_the_width_from_40_to_80_columns() {
         let notice = Notice {
             text: "The last automatic clean stopped: balai couldn't read its config file, so \
-                   nothing was removed. Open Setup to fix it."
+                   nothing was removed. Open Settings to fix it."
                 .to_owned(),
             warning: true,
         };
@@ -353,13 +353,13 @@ mod tests {
 
         let entries: Vec<&String> = frame
             .iter()
-            .filter(|row| row.contains("  Setup ") || row.contains("  Clean "))
+            .filter(|row| row.contains("  Settings ") || row.contains("  Clean "))
             .collect();
         assert_eq!(
             entries,
             [
                 "  1  Clean     Remove merged worktrees and leftovers",
-                "> 2  Setup     Choose where to look and when to clean",
+                "> 2  Settings  Change balai settings",
             ]
         );
     }

@@ -1,0 +1,24 @@
+Worktree 1 of 4  app one                                         question 2 of 5
+────────────────────────────────────────────────────────────────────────────────
+
+  ~/worktrees/one
+  Why it's here  not merged, uncommitted changes
+  Last commit    one.txt (<date>)
+  Last change    10 days ago (<date>)
+  Not in main    1 commit
+                   <hash>  one.txt
+  Uncommitted    1 file, lost if you delete
+                   untracked  draft.txt
+  ! 1 commit exists only in this worktree's branch
+
+────────────────────────────────────────────────────────────────────────────────
+  Deletes ~/worktrees/one
+  and its 1 uncommitted file, for good. Keeps the branch.
+  Deletes ~/worktrees/second
+  Keeps the branch second, so its commits stay.
+  Deletes ~/worktrees/third
+  Keeps the branch third, so its commits stay.
+? Delete these 3 worktrees?
+  y  Yes
+➤ n  No
+↑↓  |  Enter  |  ←→ Scroll  |  ⌫ Back  |  Q Quit

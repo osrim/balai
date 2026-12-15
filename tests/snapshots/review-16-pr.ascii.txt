@@ -1,6 +1,7 @@
   ~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54
   Why it's here  pull request #67 open
   Last commit    Bound the size walk (2026-12-08)
+  Last change    6 days ago (2026-12-08)
   Not in main    2 commits
                    b81f0d4  Bound the size walk
                    3a7c92e  Count sizes as a lower bound

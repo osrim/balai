@@ -6,7 +6,7 @@ use rustix::termios::{self, QueueSelector};
 
 use crate::error::Hinted;
 use crate::progress::{Phase, Progress};
-use crate::prompt::{Applying, Interrupted, Left};
+use crate::prompt::{Applying, Interrupted};
 use crate::question::{self, Field, Pressed};
 use crate::screen::{Render, Screen};
 use crate::term::{self, Decision};
@@ -33,11 +33,11 @@ pub const HOME: Interactive = Interactive {
     dumb_terminal_hint: CLEAN.dumb_terminal_hint,
 };
 
-pub const SETUP: Interactive = Interactive {
-    command: "balai setup",
+pub const SETTINGS: Interactive = Interactive {
+    command: "balai settings",
     why: "asks about each setting",
-    no_terminal_hint: "run balai setup in a terminal",
-    dumb_terminal_hint: "run balai setup in a terminal that sets TERM",
+    no_terminal_hint: "run balai settings in a terminal",
+    dumb_terminal_hint: "run balai settings in a terminal that sets TERM",
 };
 
 pub fn require_terminal(
@@ -115,12 +115,10 @@ impl Terminal<'_> {
                 Pressed::Waiting => {}
                 Pressed::Answered(answer) => break Ok(answer),
                 Pressed::Stopped => break Err(anyhow::Error::new(Interrupted)),
-                Pressed::Left => break Err(anyhow::Error::new(Left)),
             }
         };
         let label = match &answer {
             Ok(answer) => F::label(answer),
-            Err(error) if error.is::<Left>() => "left".to_owned(),
             Err(_) => "stopped".to_owned(),
         };
         let lines = question::answered(question, &label, self.width(), decision);

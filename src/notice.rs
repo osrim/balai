@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::display;
 use crate::run_log;
 use crate::run_record::{Last, Run};
-use crate::schedule::{self, Days, Schedule};
+use crate::schedule::{self, Schedule};
 use crate::size::Size;
 
 /// What the notice line reads: the last run record, the schedule with when its LaunchAgent last
@@ -49,6 +49,17 @@ impl Moment {
             day: local / 86_400,
             minute: u16::try_from(local % 86_400 / 60).expect("a day has fewer than 65536 minutes"),
         }
+    }
+
+    /// The calendar days from `earlier` to this moment, 0 when `earlier` is later.
+    pub fn days_after(self, earlier: Self) -> u64 {
+        self.day.saturating_sub(earlier.day)
+    }
+
+    /// The date, as `2026-12-02`.
+    pub fn iso_date(self) -> String {
+        let (year, month, day) = run_log::civil_from_days(self.day);
+        format!("{year:04}-{month:02}-{day:02}")
     }
 }
 
@@ -96,26 +107,26 @@ pub fn status_of(
             None => CANT_READ.to_owned(),
             Some(at) => {
                 let outcome = match last {
-                    Last::Stopped(_) => "stopped".to_owned(),
+                    Last::Stopped(_) => Some("stopped".to_owned()),
                     Last::Finished(record) if record.freed == Size::ZERO => {
-                        "no space freed".to_owned()
+                        Some("no space freed".to_owned())
                     }
-                    Last::Finished(record) => format!("freed {}", record.freed),
+                    Last::Finished(record) => record
+                        .freed
+                        .measured()
+                        .map(|freed| format!("freed {freed}")),
                 };
-                format!("{}, {outcome}", since(local(at), local(now)))
+                let since = since(local(at), local(now));
+                match outcome {
+                    Some(outcome) => format!("{since}, {outcome}"),
+                    None => since,
+                }
             }
         },
     };
     let automatic = match scheduled {
         Err(_) => CANT_READ.to_owned(),
-        Ok(None) => "off".to_owned(),
-        Ok(Some(schedule)) => {
-            let days = match schedule.days {
-                Days::Weekdays => "weekdays",
-                Days::EveryDay => "every day",
-            };
-            format!("{days} at {}", schedule.time)
-        }
+        Ok(scheduled) => schedule::label(scheduled.as_ref()),
     };
     Status {
         last_clean,
@@ -125,7 +136,7 @@ pub fn status_of(
 
 /// `at` on the Mac's clock.
 // shortcut: a time the C library can't convert reads as UTC.
-fn local(at: SystemTime) -> Moment {
+pub fn local(at: SystemTime) -> Moment {
     let seconds = at
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -144,15 +155,15 @@ pub fn notice(facts: &Facts, local: impl Fn(SystemTime) -> Moment) -> Option<Not
     if facts.last.is_some_and(|last| last.run() != Run::Unattended) {
         return None;
     }
-    if let Some((schedule, changed)) = facts.scheduled {
+    if let Some((schedule, changed)) = &facts.scheduled {
         let from = local(match facts.last {
-            Some(last) => last.at()?.max(changed),
-            None => changed,
+            Some(last) => last.at()?.max(*changed),
+            None => *changed,
         });
         if missed_two(schedule, from, now) {
             return Some(Notice {
                 text: format!(
-                    "No automatic run since {}. Check it in Setup.",
+                    "No automatic run since {}. Check it in Settings.",
                     since(from, now)
                 ),
                 warning: true,
@@ -188,11 +199,14 @@ pub fn notice(facts: &Facts, local: impl Fn(SystemTime) -> Moment) -> Option<Not
 }
 
 /// Whether two of the schedule's runs were due after `from`, by `now`.
-fn missed_two(schedule: Schedule, from: Moment, now: Moment) -> bool {
-    let minute = schedule.time.minute_of_day();
+fn missed_two(schedule: &Schedule, from: Moment, now: Moment) -> bool {
     (from.day..=now.day)
-        .filter(|&day| schedule.runs_on(weekday(day)))
-        .map(|day| Moment { day, minute })
+        .flat_map(|day| {
+            schedule
+                .starts_on(day)
+                .into_iter()
+                .map(move |minute| Moment { day, minute })
+        })
         .filter(|&start| from < start && start <= now)
         .nth(1)
         .is_some()
@@ -246,14 +260,9 @@ fn on(at: Moment, now: Moment) -> String {
     relative(at, now).map_or_else(|| format!("on {}", date(at)), str::to_owned)
 }
 
-/// The weekday of a day since 1970-01-01, a Thursday, from 0 for Sunday.
-fn weekday(day: u64) -> u8 {
-    u8::try_from((day + 4) % 7).expect("a weekday is below 7")
-}
-
 fn date(at: Moment) -> String {
     let (_, month, day) = run_log::civil_from_days(at.day);
-    let weekday = WEEKDAYS[usize::from(weekday(at.day))];
+    let weekday = WEEKDAYS[usize::from(run_log::weekday(at.day))];
     let month = MONTHS[usize::try_from(month - 1).expect("a month index")];
     format!("{weekday} {day} {month}")
 }
@@ -264,7 +273,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use crate::run_record::{Held, LeftBehind, Record, Run, SetupError};
-    use crate::schedule::{Days, Time};
+    use crate::schedule::{Interval, Time};
     use crate::size::Size;
 
     const HOUR: u64 = 3_600;
@@ -323,14 +332,11 @@ mod tests {
         ))
     }
 
-    fn every(days: Days, time: &str) -> Schedule {
-        Schedule {
-            days,
-            time: Time::parse(time).expect("a time"),
-        }
+    fn every(days: fn(Time) -> Schedule, hour: u8, minute: u8) -> Schedule {
+        days(Time::new(hour, minute))
     }
 
-    const MISSED: &str = "Check it in Setup.";
+    const MISSED: &str = "Check it in Settings.";
 
     fn line(last: Option<&Last>) -> Option<String> {
         notice_of(last, None, None).map(|notice| notice.text)
@@ -477,11 +483,11 @@ mod tests {
         };
         let tuesday_noon = ago(3 * DAY - 2 * HOUR - 300);
         let wednesday_noon = ago(2 * DAY - 2 * HOUR - 300);
-        let noon = (every(Days::Weekdays, "12:00"), ago(30 * DAY));
+        let noon = (every(Schedule::Weekdays, 12, 0), ago(30 * DAY));
 
         let missed = notice_of(
             Some(&finished(Run::Unattended, tuesday_noon, left)),
-            Some(noon),
+            Some(noon.clone()),
             Some(LOG),
         )
         .expect("a notice");
@@ -504,7 +510,7 @@ mod tests {
 
         let notice = notice_of(
             Some(&last),
-            Some((every(Days::EveryDay, "09:00"), ago(60))),
+            Some((every(Schedule::EveryDay, 9, 0), ago(60))),
             None,
         );
 
@@ -516,22 +522,22 @@ mod tests {
         let monday_morning = ago(4 * DAY);
         let friday_after_noon = ago(7 * DAY - 2 * HOUR - 300);
         let last = stopped(friday_after_noon);
-        let line = |days| {
+        let line = |days: fn(Time) -> Schedule| {
             notice_at(
                 monday_morning,
                 Some(&last),
-                Some((every(days, "12:00"), ago(30 * DAY))),
+                Some((every(days, 12, 0), ago(30 * DAY))),
                 None,
             )
             .map(|notice| notice.text)
         };
 
         assert_eq!(
-            line(Days::EveryDay),
+            line(Schedule::EveryDay),
             Some(format!("No automatic run since Fri 4 Dec. {MISSED}"))
         );
         assert_eq!(
-            line(Days::Weekdays),
+            line(Schedule::Weekdays),
             Some("The automatic run on Fri 4 Dec stopped.".to_owned())
         );
     }
@@ -539,7 +545,7 @@ mod tests {
     #[test]
     fn with_no_record_missed_runs_count_from_when_the_launch_agent_changed() {
         let line = |changed| {
-            notice_of(None, Some((every(Days::EveryDay, "09:00"), changed)), None)
+            notice_of(None, Some((every(Schedule::EveryDay, 9, 0), changed)), None)
                 .map(|notice| notice.text)
         };
 
@@ -555,12 +561,45 @@ mod tests {
     }
 
     #[test]
+    fn missed_runs_count_the_runs_a_custom_schedule_made_due() {
+        let mondays_and_thursdays = Schedule::Custom(vec![
+            Interval::at(Some(1), 9, 0),
+            Interval::at(Some(4), 17, 30),
+        ]);
+        let line = |changed| {
+            notice_of(None, Some((mondays_and_thursdays.clone(), changed)), None)
+                .map(|notice| notice.text)
+        };
+
+        assert_eq!(
+            line(ago(8 * DAY)),
+            Some(format!("No automatic run since Thu 3 Dec. {MISSED}"))
+        );
+        assert_eq!(line(ago(4 * DAY)), None);
+    }
+
+    #[test]
+    fn missed_runs_count_the_runs_a_cron_schedule_made_due_on_its_day_of_month_or_week() {
+        let wednesdays_and_the_10th = Schedule::cron("0 9 10 * 3").expect("a cron expression");
+        let line = |changed| {
+            notice_of(None, Some((wednesdays_and_the_10th.clone(), changed)), None)
+                .map(|notice| notice.text)
+        };
+
+        assert_eq!(
+            line(ago(3 * DAY)),
+            Some(format!("No automatic run since Tue 8 Dec. {MISSED}"))
+        );
+        assert_eq!(line(ago(2 * DAY)), None);
+    }
+
+    #[test]
     fn an_interactive_record_shows_no_notice_even_when_runs_were_missed() {
         let last = finished(Run::Interactive, ago(10 * DAY), LeftBehind::default());
 
         let notice = notice_of(
             Some(&last),
-            Some((every(Days::EveryDay, "09:00"), ago(30 * DAY))),
+            Some((every(Schedule::EveryDay, 9, 0), ago(30 * DAY))),
             None,
         );
 
@@ -608,7 +647,7 @@ mod tests {
         };
         let wednesday_30_dec = UNIX_EPOCH + Duration::from_secs(NOW + 19 * DAY);
         let a_week_before = ago(7 * DAY);
-        let scheduled = Some((every(Days::EveryDay, "09:00"), ago(30 * DAY)));
+        let scheduled = Some((every(Schedule::EveryDay, 9, 0), ago(30 * DAY)));
         for (last, scheduled) in [
             (finished(Run::Unattended, a_week_before, left(0)), scheduled),
             (stopped(a_week_before), None),
@@ -640,15 +679,29 @@ mod tests {
             (None, Ok(None), "never", "off"),
             (
                 Some(freed(ago(HOUR), gigabyte)),
-                Ok(Some(every(Days::Weekdays, "12:00"))),
+                Ok(Some(every(Schedule::Weekdays, 12, 0))),
                 "today, freed 1.2 GB",
                 "weekdays at 12:00",
             ),
             (
                 Some(freed(ago(DAY + 10 * HOUR + 1), Size::ZERO)),
-                Ok(Some(every(Days::EveryDay, "09:30"))),
+                Ok(Some(every(Schedule::EveryDay, 9, 30))),
                 "Wed 9 Dec, no space freed",
                 "every day at 09:30",
+            ),
+            (
+                None,
+                Ok(Some(
+                    Schedule::cron("0 9,17 * * 1-5").expect("a cron expression"),
+                )),
+                "never",
+                "cron 0 9,17 * * 1-5",
+            ),
+            (
+                None,
+                Ok(Some(Schedule::Custom(vec![Interval::at(Some(1), 9, 0)]))),
+                "never",
+                "custom launchd schedule",
             ),
             (
                 Some(stopped(ago(DAY))),

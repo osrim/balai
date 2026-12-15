@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use console::measure_text_width;
@@ -10,9 +12,11 @@ use console::measure_text_width;
 use crate::display::{self, count};
 use crate::gh::{PullRequest, Unavailable};
 use crate::git;
-use crate::plan::{Plan, Review};
-use crate::progress::Phase;
-use crate::prompt::{Applying, Choice, Launch, LaunchError, Prompt};
+use crate::identity::Identity;
+use crate::notice;
+use crate::plan::{Plan, Review, ReviewReason};
+use crate::progress::{Phase, READING_LOSSES, READING_WORKTREE, Reading};
+use crate::prompt::{self, Applying, Choice, Launch, LaunchError, Prompt};
 use crate::removal::{self, Summary};
 use crate::screen::{Reflow, Render};
 use crate::size::Size;
@@ -39,7 +43,7 @@ impl Answers {
     }
 }
 
-/// A review answered Delete, with what the person confirmed deleting discards.
+/// A review answered Delete, with what deleting discarded when the person chose it.
 struct Deletion {
     review: usize,
     losses: Losses,
@@ -52,17 +56,26 @@ enum Answer {
     Keep,
     /// Keeps this review and every one after it.
     KeepRest,
-    /// Confirmed, with what deleting discards.
-    Delete(Losses),
+    /// With what deleting discards, and the later reviews of the repository deleted with it.
+    Delete(Losses, Vec<Covered>),
     /// Reading what deleting discards failed, so the review stays, listed under Failed.
     Failed(anyhow::Error),
 }
 
+/// A later review answered Delete with an earlier one, which its turn skips.
+struct Covered {
+    review: usize,
+    /// What deleting discards; reading it failed for a review that stays, listed under Failed.
+    losses: Result<Losses>,
+}
+
 /// Asks about each review in plan order, removing nothing; opens what the person asks to see.
 /// A yes to `remove_merged` counts commits as if the merged branches were already deleted.
+/// Without `confirm_delete`, Delete asks again only for a loss the card didn't show.
 pub fn ask_each(
     plan: &Plan,
     remove_merged: bool,
+    confirm_delete: bool,
     home: &Path,
     prompt: &mut dyn Prompt,
     launch: &mut dyn Launch,
@@ -71,7 +84,12 @@ pub fn ask_each(
     let repositories = plan.repositories();
     let total = plan.reviews.len();
     let mut answers = Answers::default();
+    let mut covered: Vec<usize> = Vec::new();
+    let mut as_planned: Vec<Option<bool>> = vec![None; total];
     for (index, review) in plan.reviews.iter().enumerate() {
+        if covered.contains(&index) {
+            continue;
+        }
         summary.question_asked();
         let departing = if remove_merged {
             plan.merged_branches_in(&review.candidate.identity.repo)
@@ -82,20 +100,37 @@ pub fn ask_each(
             number: index + 1,
             total,
             repository: display::repository(&review.candidate.identity.repo, &repositories, home),
-            branch: display::branch(review.candidate.identity.lossy_branch().as_deref()).to_owned(),
+            branch: branch(review),
         };
-        let card = match card(review, heading, &departing, home, prompt.width()) {
-            Ok(card) => card,
+        let reading = Reading {
+            activity: READING_WORKTREE,
+            count: Some((index + 1, total)),
+            current: display::folder(&review.candidate.identity.path, home),
+        };
+        let width = prompt.width();
+        let read = prompt::read(prompt, &reading, || {
+            let card = card(review, heading, &departing, confirm_delete, home, width)?;
+            let rest = match card.changed {
+                true => Vec::new(),
+                false => rest_of_repository(plan, index, &covered, &mut as_planned),
+            };
+            anyhow::Ok((card, rest))
+        })?;
+        let (card, rest) = match read {
+            Ok(read) => read,
             Err(error) => {
                 summary.review_unreadable(review, error);
                 continue;
             }
         };
         prompt.review(&card.heading.to_string(), &card);
-        let choices = choices(review, &card, total - index - 1, plan.gh_answer);
+        let unanswered = total - index - 1 - covered.iter().filter(|&&at| at > index).count();
+        let choices = choices(review, &card, unanswered, rest.len(), plan.gh_answer);
         let asking = Asking {
             review,
             departing: &departing,
+            confirm_delete,
+            rest: &rest,
         };
         match ask(&asking, &card, &choices, home, prompt, launch)? {
             Answer::Keep => answers.kept.push(review.candidate.identity.path.clone()),
@@ -103,16 +138,59 @@ pub fn ask_each(
                 answers.kept.push(review.candidate.identity.path.clone());
                 break;
             }
-            Answer::Delete(losses) => answers.deletions.push(Deletion {
-                review: index,
-                losses,
-                repository: card.heading.repository,
-                branch: card.heading.branch,
-            }),
+            Answer::Delete(losses, others) => {
+                for other in others {
+                    covered.push(other.review);
+                    let review = &plan.reviews[other.review];
+                    match other.losses {
+                        Ok(losses) => answers.deletions.push(Deletion {
+                            review: other.review,
+                            losses,
+                            repository: card.heading.repository.clone(),
+                            branch: branch(review),
+                        }),
+                        Err(error) => summary.review_unreadable(review, error),
+                    }
+                }
+                answers.deletions.push(Deletion {
+                    review: index,
+                    losses,
+                    repository: card.heading.repository,
+                    branch: card.heading.branch,
+                });
+            }
             Answer::Failed(error) => summary.review_unreadable(review, error),
         }
     }
+    answers.deletions.sort_by_key(|deletion| deletion.review);
     Ok(answers)
+}
+
+/// The later reviews of the repository of the review at `index` that are still to be asked,
+/// whose checkout was as planned when first checked, which `as_planned` keeps by plan index.
+fn rest_of_repository<'a>(
+    plan: &'a Plan,
+    index: usize,
+    covered: &[usize],
+    as_planned: &mut [Option<bool>],
+) -> Vec<(usize, &'a Review)> {
+    let repo = &plan.reviews[index].candidate.identity.repo;
+    plan.reviews
+        .iter()
+        .enumerate()
+        .skip(index + 1)
+        .filter(|(later, review)| {
+            let identity = &review.candidate.identity;
+            !covered.contains(later)
+                && identity.repo == *repo
+                && *as_planned[*later]
+                    .get_or_insert_with(|| matches!(identity.change_at(&identity.path), Ok(None)))
+        })
+        .collect()
+}
+
+fn branch(review: &Review) -> String {
+    display::branch(review.candidate.identity.lossy_branch().as_deref()).to_owned()
 }
 
 /// Deletes the reviews answered Delete, each only if it still holds what the person confirmed.
@@ -163,6 +241,9 @@ pub fn apply(
 struct Asking<'a> {
     review: &'a Review,
     departing: &'a [&'a [u8]],
+    confirm_delete: bool,
+    /// The later reviews of its repository that Delete the rest deletes with it, by plan index.
+    rest: &'a [(usize, &'a Review)],
 }
 
 /// Asks about one review until it is answered.
@@ -176,17 +257,14 @@ fn ask(
 ) -> Result<Answer> {
     let review = asking.review;
     loop {
-        match prompt.choose(QUESTION, choices)? {
+        let answer = match prompt.choose(QUESTION, choices)? {
             Choice::Keep => return Ok(Answer::Keep),
             Choice::KeepWithNext(_) => return Ok(Answer::KeepRest),
-            Choice::Delete => {
-                if let Some(answer) = delete(asking, card, prompt)? {
-                    return Ok(answer);
-                }
-            }
+            Choice::Delete => delete(asking, card, &[], home, prompt)?,
+            Choice::DeleteRest { .. } => delete(asking, card, asking.rest, home, prompt)?,
             choice => {
-                if let Some(command) = opener(review, choice) {
-                    let target = target(review, choice, home);
+                if let Some(command) = opener(review, &choice) {
+                    let target = target(review, &choice, home);
                     match launch.launch(command) {
                         Ok(()) => prompt.note(&format!("  Opened {target}\n")),
                         Err(error) => prompt.note(&OpenFailed {
@@ -195,16 +273,22 @@ fn ask(
                         }),
                     }
                 }
+                None
             }
+        };
+        if let Some(answer) = answer {
+            return Ok(answer);
         }
     }
 }
 
-/// Offers the branch page only when gh confirmed a login, as `gh browse` needs one.
+/// Offers the branch page only when gh confirmed a login, as `gh browse` needs one, and Delete
+/// the rest only beside Delete, when `rest` later reviews of the repository are unanswered.
 fn choices(
     review: &Review,
     card: &Card,
     after: usize,
+    rest: usize,
     gh_answer: Option<Result<(), Unavailable>>,
 ) -> Vec<Choice> {
     [
@@ -214,19 +298,24 @@ fn choices(
         Choice::OpenBranch,
         Choice::OpenFolder,
         Choice::Delete,
+        Choice::DeleteRest {
+            others: rest,
+            repository: card.heading.repository.clone(),
+        },
     ]
     .into_iter()
     .filter(|choice| match choice {
         Choice::Keep => true,
         Choice::KeepWithNext(after) => *after > 0,
         Choice::Delete => !card.changed,
-        Choice::OpenBranch => gh_answer == Some(Ok(())) && opener(review, *choice).is_some(),
-        _ => opener(review, *choice).is_some(),
+        Choice::DeleteRest { others, .. } => !card.changed && *others > 0,
+        Choice::OpenBranch => gh_answer == Some(Ok(())) && opener(review, choice).is_some(),
+        _ => opener(review, choice).is_some(),
     })
     .collect()
 }
 
-fn opener(review: &Review, choice: Choice) -> Option<Command> {
+fn opener(review: &Review, choice: &Choice) -> Option<Command> {
     match choice {
         Choice::OpenPullRequest => review
             .pull_request
@@ -245,12 +334,12 @@ fn opener(review: &Review, choice: Choice) -> Option<Command> {
             Some(command)
         }
         Choice::OpenFolder => Some(open(review.candidate.identity.path.as_ref())),
-        Choice::Delete | Choice::Keep | Choice::KeepWithNext(_) => None,
+        Choice::Delete | Choice::DeleteRest { .. } | Choice::Keep | Choice::KeepWithNext(_) => None,
     }
 }
 
 /// What an open showed: gh computes the branch page's address, so it is named, not quoted.
-fn target(review: &Review, choice: Choice, home: &Path) -> String {
+fn target(review: &Review, choice: &Choice, home: &Path) -> String {
     let identity = &review.candidate.identity;
     match (choice, &review.pull_request) {
         (Choice::OpenPullRequest, Some(pull_request)) => pull_request.url.clone(),
@@ -270,11 +359,41 @@ fn open(target: &OsStr) -> Command {
     command
 }
 
-/// Shows what deleting discards and asks to confirm; `None` when the answer is no, which goes
-/// back to the choices.
-fn delete(asking: &Asking, card: &Card, prompt: &mut dyn Prompt) -> Result<Option<Answer>> {
+/// Shows what deleting this review and the `rest` of its repository discards, and asks to
+/// confirm, unless the person turned that off, the card showed it all and there is no `rest`;
+/// `None` when the answer is no, which goes back to the choices.
+fn delete(
+    asking: &Asking,
+    card: &Card,
+    rest: &[(usize, &Review)],
+    home: &Path,
+    prompt: &mut dyn Prompt,
+) -> Result<Option<Answer>> {
     let identity = &asking.review.candidate.identity;
-    let losses = match Losses::read(identity, asking.departing) {
+    let reading = Reading {
+        activity: READING_LOSSES,
+        count: None,
+        current: card.folder.clone(),
+    };
+    let (read, others) = prompt::read(prompt, &reading, || {
+        let read = |identity| {
+            Losses::read(identity, asking.departing)
+                .map_err(|error| error.context(format!("{CANT_READ_LOSSES}, so it was kept")))
+        };
+        let others: Vec<(&Review, Covered)> = rest
+            .iter()
+            .filter(|(_, other)| {
+                let identity = &other.candidate.identity;
+                !matches!(identity.change_at(&identity.path), Ok(Some(_)))
+            })
+            .map(|&(review, other)| {
+                let losses = read(&other.candidate.identity);
+                (other, Covered { review, losses })
+            })
+            .collect();
+        (read(identity), others)
+    })?;
+    let losses = match read {
         Ok(losses) => losses,
         Err(error) => {
             prompt.note(&DeleteEnded {
@@ -282,35 +401,55 @@ fn delete(asking: &Asking, card: &Card, prompt: &mut dyn Prompt) -> Result<Optio
                 branch: &card.heading.branch,
                 result: Err(CANT_READ_LOSSES.to_owned()),
             });
-            return Ok(Some(Answer::Failed(
-                error.context(format!("{CANT_READ_LOSSES}, so it was kept")),
-            )));
+            return Ok(Some(Answer::Failed(error)));
         }
     };
-    let uncommitted = changes(losses.status());
-    prompt.note(&Deleting {
-        folder: &card.folder,
-        uncommitted: uncommitted.len(),
-        not_on_card: uncommitted
-            .iter()
-            .filter(|change| {
-                !card
-                    .uncommitted
-                    .iter()
-                    .any(|shown| shown.path == change.path)
-            })
-            .collect(),
-        in_no_branch: losses.in_no_branch(),
-        submodules: losses.submodules(),
-        branch: identity.lossy_branch().as_deref(),
-        width: prompt.width(),
-    });
     let mut deleting = DefaultHasher::new();
     (&identity.path, &losses).hash(&mut deleting);
-    if !prompt.confirm_delete(deleting.finish())? {
+    if rest.is_empty() && !asking.confirm_delete && card.shows_every_loss(&losses, asking.review) {
+        prompt.delete_unasked(deleting.finish())?;
+        return Ok(Some(Answer::Delete(losses, Vec::new())));
+    }
+    let width = prompt.width();
+    let mut deletings = vec![Deleting::of(
+        identity,
+        card.folder.clone(),
+        &losses,
+        &card.uncommitted,
+        width,
+    )];
+    for (other, covered) in &others {
+        let other = &other.candidate.identity;
+        other.path.hash(&mut deleting);
+        match &covered.losses {
+            Ok(losses) => {
+                losses.hash(&mut deleting);
+                let folder = display::folder(&other.path, home);
+                deletings.push(Deleting::of(other, folder, losses, &[], width));
+            }
+            Err(_) => prompt.note(&DeleteEnded {
+                repository: &card.heading.repository,
+                branch: display::branch(other.lossy_branch().as_deref()),
+                result: Err(CANT_READ_LOSSES.to_owned()),
+            }),
+        }
+    }
+    for deleting in &deletings {
+        prompt.note(deleting);
+    }
+    if !prompt.confirm_delete(deletings.len(), deleting.finish())? {
         return Ok(None);
     }
-    Ok(Some(Answer::Delete(losses)))
+    let others = others.into_iter().map(|(_, covered)| covered).collect();
+    Ok(Some(Answer::Delete(losses, others)))
+}
+
+/// The question that asks to delete `worktrees` worktrees.
+pub fn delete_question(worktrees: usize) -> String {
+    match worktrees {
+        1 => DELETE_QUESTION.to_owned(),
+        n => format!("Delete these {n} worktrees?"),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -361,8 +500,13 @@ struct Card {
     reason: String,
     /// `None` for a branch with no commits.
     last_commit: Option<String>,
+    last_change: String,
     ahead: Option<(String, Vec<Commit>)>,
     pull_request: Option<String>,
+    /// The `git status` the card read, which `uncommitted` lists.
+    status: Vec<u8>,
+    /// What deleting discarded when the card was read, without `confirm_delete` and when readable.
+    losses: Option<Losses>,
     uncommitted: Vec<Change>,
     only_here: usize,
     detached: bool,
@@ -372,6 +516,15 @@ struct Card {
 }
 
 impl Card {
+    /// Whether `losses` are what the card read, with every uncommitted file in its rows.
+    fn shows_every_loss(&self, losses: &Losses, review: &Review) -> bool {
+        self.losses.as_ref() == Some(losses)
+            && losses.status() == self.status
+            && self.uncommitted.len() <= SHOWN_FILES
+            && (!self.detached || losses.in_no_branch() == self.only_here)
+            && (!losses.submodules() || review.reasons.contains(&ReviewReason::Submodules))
+    }
+
     fn warning(&self) -> Option<String> {
         match (self.only_here, self.detached) {
             (0, _) => None,
@@ -389,6 +542,7 @@ fn card(
     review: &Review,
     heading: Heading,
     departing: &[&[u8]],
+    confirm_delete: bool,
     home: &Path,
     width: usize,
 ) -> Result<Card> {
@@ -399,8 +553,11 @@ fn card(
         folder: display::folder(worktree, home),
         reason: review.reason(),
         last_commit: None,
+        last_change: last_change(review.last_change),
         ahead: None,
         pull_request: review.pull_request.as_ref().map(pull_request),
+        status: Vec::new(),
+        losses: None,
         uncommitted: Vec::new(),
         only_here: 0,
         detached: identity.branch_bytes().is_none(),
@@ -410,7 +567,11 @@ fn card(
     if card.changed {
         return Ok(card);
     }
-    card.uncommitted = changes(&worktree_removal::status(worktree)?);
+    card.status = worktree_removal::status(worktree)?;
+    card.uncommitted = changes(&card.status);
+    if !confirm_delete {
+        card.losses = Losses::read(identity, departing).ok();
+    }
     if let Some(tip) = &identity.head {
         card.last_commit = Some(last_commit(worktree, tip)?);
         if let Some(default_branch) = &review.default_branch {
@@ -494,6 +655,7 @@ impl Render for Card {
             let last_commit = self.last_commit.as_deref().unwrap_or("no commits");
             details.push(("Last commit".to_owned(), last_commit.to_owned(), &[]));
         }
+        details.push(("Last change".to_owned(), self.last_change.clone(), &[]));
         if let Some((default_branch, ahead)) = &self.ahead {
             details.push((
                 format!("Not in {default_branch}"),
@@ -585,17 +747,44 @@ fn file_rows<'a>(
 }
 
 #[derive(Clone)]
-struct Deleting<'a> {
-    folder: &'a str,
+struct Deleting {
+    folder: String,
     uncommitted: usize,
-    not_on_card: Vec<&'a Change>,
+    not_on_card: Vec<Change>,
     in_no_branch: usize,
     submodules: bool,
-    branch: Option<&'a str>,
+    branch: Option<String>,
     width: usize,
 }
 
-impl Reflow for Deleting<'_> {
+impl Deleting {
+    /// What deleting the worktree at `folder` discards, listing the files its card didn't show of
+    /// the `listed` ones.
+    fn of(
+        identity: &Identity,
+        folder: String,
+        losses: &Losses,
+        listed: &[Change],
+        width: usize,
+    ) -> Self {
+        let shown = &listed[..listed.len().min(SHOWN_FILES)];
+        let uncommitted = changes(losses.status());
+        Self {
+            folder,
+            uncommitted: uncommitted.len(),
+            not_on_card: uncommitted
+                .into_iter()
+                .filter(|change| !shown.iter().any(|shown| shown.path == change.path))
+                .collect(),
+            in_no_branch: losses.in_no_branch(),
+            submodules: losses.submodules(),
+            branch: identity.lossy_branch().map(Cow::into_owned),
+            width,
+        }
+    }
+}
+
+impl Reflow for Deleting {
     fn at(&self, width: usize) -> Box<dyn Render + '_> {
         Box::new(Self {
             width,
@@ -604,9 +793,9 @@ impl Reflow for Deleting<'_> {
     }
 }
 
-impl Render for Deleting<'_> {
+impl Render for Deleting {
     fn render(&self, f: &mut fmt::Formatter<'_>, _: Decision) -> fmt::Result {
-        let removes = ["Deletes", self.folder];
+        let removes = ["Deletes", &self.folder];
         for line in display::wrap_units(removes, self.width.saturating_sub(2), 0) {
             writeln!(f, "  {line}")?;
         }
@@ -630,7 +819,7 @@ impl Render for Deleting<'_> {
         } else {
             Some(format!("and {}", and_list(&removed)))
         };
-        let prose = match (lost, self.branch) {
+        let prose = match (lost, &self.branch) {
             (Some(lost), Some(_)) => Some(format!("{lost}. Keeps the branch.")),
             (Some(lost), None) => Some(format!("{lost}.")),
             (None, Some(branch)) => {
@@ -648,7 +837,10 @@ impl Render for Deleting<'_> {
             return Ok(());
         }
         writeln!(f, "  Also lost:")?;
-        file_rows(f, "    ", self.not_on_card.iter().copied())
+        for change in &self.not_on_card {
+            writeln!(f, "    {:<9}  {}", change.state, change.path)?;
+        }
+        Ok(())
     }
 }
 
@@ -742,6 +934,16 @@ impl Render for OpenFailed<'_> {
     }
 }
 
+/// `at` on the Mac's clock, as `12 days ago (2026-12-02)`.
+fn last_change(at: SystemTime) -> String {
+    let at = notice::local(at);
+    let days = display::count(
+        usize::try_from(notice::local(SystemTime::now()).days_after(at)).unwrap_or(usize::MAX),
+        "day",
+    );
+    format!("{days} ago ({})", at.iso_date())
+}
+
 fn last_commit(worktree: &Path, tip: &str) -> Result<String> {
     let output = git::output(git::at(worktree).args([
         "log",
@@ -808,8 +1010,11 @@ mod tests {
                 folder: "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35".to_owned(),
                 reason: "merged, uncommitted changes".to_owned(),
                 last_commit: Some("Wire the clean command (2026-12-06)".to_owned()),
+                last_change: "2 days ago (2026-12-12)".to_owned(),
                 ahead: None,
                 pull_request: None,
+                status: Vec::new(),
+                losses: None,
                 uncommitted: vec![
                     change("modified", "src/main.rs"),
                     change("modified", "src/plan.rs"),
@@ -828,6 +1033,7 @@ mod tests {
                 folder: "~/worktrees/balai/t3-4be7a1c0-3d92f6e8a1b07c54".to_owned(),
                 reason: "pull request #67 open".to_owned(),
                 last_commit: Some("Bound the size walk (2026-12-08)".to_owned()),
+                last_change: "6 days ago (2026-12-08)".to_owned(),
                 ahead: Some((
                     "main".to_owned(),
                     vec![
@@ -840,6 +1046,8 @@ mod tests {
                     head: String::new(),
                     url: "https://github.com/acme/balai/pull/67".to_owned(),
                 })),
+                status: Vec::new(),
+                losses: None,
                 uncommitted: Vec::new(),
                 only_here: 2,
                 detached: false,
@@ -854,11 +1062,14 @@ mod tests {
                 folder: "~/.codex/worktrees/8c1e/webapp".to_owned(),
                 reason: "not in the default branch".to_owned(),
                 last_commit: Some("Try the new checkout flow (2026-12-04)".to_owned()),
+                last_change: "10 days ago (2026-12-04)".to_owned(),
                 ahead: Some((
                     "main".to_owned(),
                     vec![ahead("d4e8a17", "Try the new checkout flow")],
                 )),
                 pull_request: None,
+                status: Vec::new(),
+                losses: None,
                 uncommitted: Vec::new(),
                 only_here: 1,
                 detached: true,
@@ -867,14 +1078,14 @@ mod tests {
             }
         }
 
-        fn deleting(card: &Card) -> Deleting<'_> {
+        fn deleting(card: &Card) -> Deleting {
             Deleting {
-                folder: &card.folder,
+                folder: card.folder.clone(),
                 uncommitted: card.uncommitted.len(),
                 not_on_card: Vec::new(),
                 in_no_branch: if card.detached { card.only_here } else { 0 },
                 submodules: false,
-                branch: (!card.detached).then_some(card.heading.branch.as_str()),
+                branch: (!card.detached).then(|| card.heading.branch.clone()),
                 width: 80,
             }
         }
@@ -1095,7 +1306,7 @@ mod tests {
         #[test]
         fn the_second_question_names_every_loss_in_one_sentence() {
             let mut every = Deleting {
-                folder: "~/worktrees/app",
+                folder: "~/worktrees/app".to_owned(),
                 uncommitted: 2,
                 not_on_card: Vec::new(),
                 in_no_branch: 3,
@@ -1109,7 +1320,7 @@ submodules, with any commits only they hold, for good.\n";
 
             every.uncommitted = 0;
             every.in_no_branch = 0;
-            every.branch = Some("feature");
+            every.branch = Some("feature".to_owned());
             assert_eq!(
                 deleting_lines(&every),
                 "  Deletes ~/worktrees/app\n  and its submodules, with any commits only \
@@ -1120,12 +1331,12 @@ they hold. Keeps the branch.\n"
         #[test]
         fn the_second_question_wraps_at_spaces_and_moves_the_folder_whole_to_its_own_line() {
             let mut narrow = Deleting {
-                folder: "~/worktrees/alpha-merged-dirty",
+                folder: "~/worktrees/alpha-merged-dirty".to_owned(),
                 uncommitted: 1,
                 not_on_card: Vec::new(),
                 in_no_branch: 0,
                 submodules: false,
-                branch: Some("merged-dirty"),
+                branch: Some("merged-dirty".to_owned()),
                 width: 48,
             };
 
@@ -1135,7 +1346,7 @@ they hold. Keeps the branch.\n"
 the branch.\n"
             );
 
-            narrow.folder = "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35-and-more";
+            narrow.folder = "~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35-and-more".to_owned();
             assert!(
                 deleting_lines(&narrow).starts_with(
                     "  Deletes\n  ~/worktrees/balai/t3-1dda59de-7c40b2e19a6f8d35-and-more\n"
@@ -1144,7 +1355,7 @@ the branch.\n"
                 deleting_lines(&narrow)
             );
 
-            narrow.folder = "~/team projects/app";
+            narrow.folder = "~/team projects/app".to_owned();
             narrow.width = 26;
             assert!(
                 deleting_lines(&narrow).starts_with("  Deletes\n  ~/team projects/app\n"),
@@ -1156,12 +1367,12 @@ the branch.\n"
         #[test]
         fn the_second_question_of_a_clean_review_names_the_kept_branch() {
             let clean = Deleting {
-                folder: "~/worktrees/app",
+                folder: "~/worktrees/app".to_owned(),
                 uncommitted: 0,
                 not_on_card: Vec::new(),
                 in_no_branch: 0,
                 submodules: false,
-                branch: Some("feature"),
+                branch: Some("feature".to_owned()),
                 width: 80,
             };
 
@@ -1174,7 +1385,7 @@ the branch.\n"
         #[test]
         fn the_second_question_of_a_clean_detached_review_names_only_the_folder() {
             let clean = Deleting {
-                folder: "~/worktrees/app",
+                folder: "~/worktrees/app".to_owned(),
                 uncommitted: 0,
                 not_on_card: Vec::new(),
                 in_no_branch: 0,
@@ -1282,7 +1493,7 @@ the branch.\n"
         launch: &mut dyn Launch,
     ) -> Result<Summary> {
         let mut summary = Summary::for_plan(plan);
-        match worktrees::ask(plan, home, prompt, launch, &mut summary) {
+        match worktrees::ask(plan, home, true, prompt, launch, &mut summary) {
             Ok(answers) => worktrees::remove(plan, home, answers, prompt, &mut summary),
             Err(error) if error.is::<Interrupted>() => {}
             Err(error) => return Err(error),
@@ -1311,6 +1522,12 @@ the branch.\n"
         summary
     }
 
+    /// Today's date on the Mac's clock, as `date` prints it.
+    fn today() -> String {
+        let output = Command::new("date").arg("+%F").output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     fn failure(summary: &Summary) -> String {
         format!("{:#}", summary.failures()[0].error)
     }
@@ -1329,10 +1546,11 @@ the branch.\n"
 
         let expected = format!(
             "\nWorktree 1 of 1  app feature\n  ~/worktrees/feature\n  Why it's here  not \
-merged\n  Last commit    second change ({})\n  Not in main    2 commits\n                   \
-{}  second change\n                   {}  first change\n  ! \
+merged\n  Last commit    second change ({})\n  Last change    0 days ago ({})\n  Not in main    \
+2 commits\n                   {}  second change\n                   {}  first change\n  ! \
 2 commits exist only in this worktree's branch\n",
             date.trim(),
+            today(),
             second.trim(),
             first.trim()
         );
@@ -1466,7 +1684,11 @@ merged\n  Last commit    second change ({})\n  Not in main    2 commits\n       
 
         run_script(&fixture, &plan, &mut script);
 
-        let second_choices: Vec<Choice> = script.offered.iter().map(|offered| offered[1]).collect();
+        let second_choices: Vec<Choice> = script
+            .offered
+            .iter()
+            .map(|offered| offered[1].clone())
+            .collect();
         assert_eq!(
             second_choices,
             [
@@ -2426,7 +2648,7 @@ uncommitted file, for good. Keeps the branch.\n"
     }
 
     #[test]
-    fn lists_only_the_files_the_card_did_not_hold_before_delete_it() {
+    fn lists_the_files_the_card_did_not_show_before_delete_it() {
         let fixture = Fixture::new();
         let worktree = feature_with_two_commits(&fixture);
         for n in 1..=6 {
@@ -2447,11 +2669,11 @@ uncommitted file, for good. Keeps the branch.\n"
         assert!(
             shown.contains(
                 "  and its 7 uncommitted files, for good. Keeps the branch.\n  Also \
-lost:\n    untracked  late.txt\n"
+lost:\n    untracked  draft6.txt\n    untracked  late.txt\n"
             ),
             "{shown}"
         );
-        assert_eq!(shown.matches("draft6.txt").count(), 0, "{shown}");
+        assert_eq!(shown.matches("draft5.txt").count(), 1, "{shown}");
     }
 
     #[test]
@@ -2603,6 +2825,43 @@ lost:\n    untracked  late.txt\n"
     }
 
     #[test]
+    fn delete_the_rest_keeps_a_worktree_whose_losses_cannot_be_read_and_lists_it_under_failed() {
+        let fixture = Fixture::new();
+        feature_with_two_commits(&fixture);
+        let other = fixture.worktree("other");
+        commit(&other, "other.txt", "other change");
+        let plan = fixture.plan();
+        let (first, second) = (&plan.reviews[0], &plan.reviews[1]);
+        let unreadable = second.candidate.identity.path.clone();
+        let mut script = Script::new([
+            Reply::Pick(Choice::OpenFolder),
+            Reply::Pick(Choice::DeleteRest {
+                others: 1,
+                repository: "app".to_owned(),
+            }),
+            Reply::Yes,
+        ]);
+        let mut vanish = OnLaunch(|| fs::remove_dir_all(&unreadable).unwrap());
+
+        let summary = answer_then_remove(&plan, &fixture.home, &mut script, &mut vanish).unwrap();
+
+        assert!(!first.candidate.identity.path.exists(), "{summary}");
+        assert_eq!(summary.removed(), 1, "{summary}");
+        assert_eq!(summary.failures().len(), 1, "{summary}");
+        assert!(
+            failure(&summary).contains("can't read what deleting would discard, so it was kept"),
+            "{summary}"
+        );
+        let failed = format!(
+            "  x failed   app  {}  can't read what deleting would discard\n",
+            branch(second)
+        );
+        assert!(script.shown.contains(&failed), "{}", script.shown);
+        assert_eq!(script.questions.last().unwrap(), DELETE_QUESTION);
+        assert!(script.is_done());
+    }
+
+    #[test]
     fn delete_counts_commits_in_no_branch_from_the_tip_on_the_card() {
         let fixture = Fixture::new();
         let worktree = detached_with_a_loose_commit(&fixture);
@@ -2674,7 +2933,8 @@ lost:\n    untracked  late.txt\n"
 
         let expected = format!(
             "\nWorktree 1 of 1  app feature\n  ~/worktrees/feature\n  Why it's here  not \
-merged\n{CHANGED}"
+merged\n  Last change    0 days ago ({})\n{CHANGED}",
+            today()
         );
         assert_eq!(script.shown, expected);
         assert_eq!(script.offered, [[Choice::Keep, Choice::OpenFolder]]);

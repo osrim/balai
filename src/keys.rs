@@ -1,8 +1,9 @@
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use console::{Key, Term};
 use rustix::event::{
@@ -10,6 +11,7 @@ use rustix::event::{
     select,
 };
 use rustix::io::Errno;
+use rustix::process::{Signal, kill_process_group};
 use rustix::termios::{self, OptionalActions, Termios};
 use signal_hook::SigId;
 use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
@@ -68,16 +70,45 @@ impl Keys {
     /// with a SIGWINCH handler installed, a resize during `console`'s read would return Ctrl-C.
     /// A pending SIGTERM or SIGHUP ends balai before any key is read.
     pub fn next(&mut self) -> io::Result<Event> {
+        loop {
+            if let Some(event) = self.wait(None, None)? {
+                return Ok(event);
+            }
+        }
+    }
+
+    /// Waits as `next` does, or until `woken` can be read or `timeout` passed: `None` then.
+    pub fn next_within(
+        &mut self,
+        woken: BorrowedFd,
+        timeout: Duration,
+    ) -> io::Result<Option<Event>> {
+        self.wait(Some(woken.as_raw_fd()), Some(timeout))
+    }
+
+    fn wait(
+        &mut self,
+        woken: Option<RawFd>,
+        timeout: Option<Duration>,
+    ) -> io::Result<Option<Event>> {
         let stdin = io::stdin();
         let terminal = stdin.as_fd().as_raw_fd();
         let signalled = self.signalled.as_raw_fd();
-        let bound = terminal.max(signalled) + 1;
+        let watched: Vec<RawFd> = [terminal, signalled].into_iter().chain(woken).collect();
+        let bound = watched.iter().max().map_or(0, |fd| fd + 1);
+        let timeout = timeout.map(|timeout| Timespec {
+            tv_sec: timeout.as_secs().try_into().unwrap_or(i64::MAX),
+            tv_nsec: timeout.subsec_nanos().into(),
+        });
         loop {
-            let mut ready = vec![FdSetElement::default(); fd_set_num_elements(2, bound)];
-            fd_set_insert(&mut ready, terminal);
-            fd_set_insert(&mut ready, signalled);
-            // SAFETY: stdin and the signal pipe stay open while `self` lives.
-            let selected = unsafe { select(bound, Some(&mut ready), None, None, None) };
+            let mut ready =
+                vec![FdSetElement::default(); fd_set_num_elements(watched.len(), bound)];
+            for fd in &watched {
+                fd_set_insert(&mut ready, *fd);
+            }
+            // SAFETY: stdin, the signal pipe and `woken` stay open while `self` and the caller's
+            // borrow live.
+            let selected = unsafe { select(bound, Some(&mut ready), None, None, timeout.as_ref()) };
             crate::detached::halt_if_interrupted();
             match selected {
                 Ok(_) => {}
@@ -87,15 +118,16 @@ impl Keys {
             let ready: Vec<_> = FdSetIter::new(&ready).collect();
             if ready.contains(&signalled) {
                 self.drain_signals()?;
-                return Ok(Event::Resized);
+                return Ok(Some(Event::Resized));
             }
             if ready.contains(&terminal) {
                 let key = Term::stderr().read_key_raw()?;
                 if let Key::UnknownEscSeq(read) = &key {
                     finish_control_sequence(read)?;
                 }
-                return Ok(Event::Key(key));
+                return Ok(Some(Event::Key(key)));
             }
+            return Ok(None);
         }
     }
 
@@ -161,6 +193,14 @@ pub fn restore_terminal() {
     }
     let _ = write!(io::stderr(), "{SHOW_CURSOR}");
     let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &mode);
+}
+
+/// Sends SIGINT to the terminal's foreground process group, as Ctrl-C does outside raw mode: it
+/// ends the running `git` calls, and then balai.
+pub fn interrupt() -> io::Result<()> {
+    let group = termios::tcgetpgrp(io::stdin())?;
+    kill_process_group(group, Signal::INT)?;
+    Ok(())
 }
 
 /// Moves the open screen to the alternate screen, which restoring the terminal leaves.

@@ -4,6 +4,6 @@ $ balai
 [90mLast clean[0m  never                         [90mAutomatic[0m  off
 
 [36m➤ 1  Clean     Remove merged worktrees and leftovers[0m
-  2  Setup     Choose where to look and when to clean
+  2  Settings  Change balai settings
 
 [90m↑↓  |  Enter  |  1-2  |  Q Quit[0m[?25h

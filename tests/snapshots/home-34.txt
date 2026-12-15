@@ -3,6 +3,6 @@ balai <version>                                   Picking up after agents since 
 Last clean  never                         Automatic  off
 
 ➤ 1  Clean     Remove merged worktrees and leftovers
-  2  Setup     Choose where to look and when to clean
+  2  Settings  Change balai settings
 
 ↑↓  |  Enter  |  1-2  |  Q Quit

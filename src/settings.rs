@@ -14,17 +14,16 @@ use crate::detached;
 use crate::discovery::{self, Change, FailedRead, Suggested};
 use crate::display;
 use crate::progress;
-use crate::prompt::{Interrupted, Left};
-use crate::question::{
-    self, Checklist, Leaving, Lettered, List, Mark, THREE_STATES, TWO_STATES, Typed, YesNo,
-};
-use crate::schedule::{self, Days, Schedule, Time};
+use crate::prompt::{Answer, Interrupted, Left};
+use crate::question::{self, Checklist, Lettered, List, Mark, THREE_STATES, TWO_STATES};
+use crate::schedule::{self, Schedule, Time};
 use crate::screen::Screen;
+use crate::settings_view::{Asked, Entry, Page, SettingsView};
 use crate::style;
 use crate::target;
 use crate::term;
 use crate::term::Decision;
-use crate::terminal::{self, Terminal};
+use crate::terminal;
 use crate::weekly_check;
 
 const FOLDERS_QUESTION: &str = "Where are your repositories?";
@@ -38,12 +37,16 @@ const SHELL_AGENT_WARNING: &str = "Automatic fetches won't use your shell's SSH 
     it, set IdentityAgent in ~/.ssh/config.";
 const ANOTHER_FOLDER: &str = "Add a folder...";
 const FOLDER_FIELD: &str = "Folder:";
+const DELETE_QUESTION: &str = "Ask again before deleting a worktree?";
+const DELETE_EXPLANATION: &str = "With No, balai still asks when deleting would lose something \
+    the review card didn't show.";
 const SCHEDULE_QUESTION: &str = "Clean automatically?";
 const SCHEDULE_EXPLANATION: &str = "Removes merged worktrees and old files on its own. Worktrees \
     that need your decision wait for you.";
-const SCHEDULE_KEYS: &str =
-    "up/down or a letter to move, enter to choose, q to leave, ctrl-c to stop";
-const TIME_FIELD: &str = "Time (24-hour):";
+const CRON_FIELD: &str = "Cron expression:";
+const IDLE_QUESTION: &str = "Leave worktrees alone for how long after their last change?";
+const IDLE_PRESETS: [u32; 3] = [1, 3, 7];
+const DAYS_FIELD: &str = "Days:";
 
 /// Asks about the settings, then writes the config and the LaunchAgent, or nothing when the
 /// person leaves early.
@@ -51,7 +54,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     terminal::require_terminal(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         env,
-        &terminal::SETUP,
+        &terminal::SETTINGS,
     )?;
     detached::end_calls_on_interrupt().context("can't watch for Ctrl-C")?;
     let home = env::home_dir().context("can't find your home folder")?;
@@ -59,9 +62,8 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     let shown = display::folder(&path, &home);
     let text = read_text(&path)?;
     let decision = screen.decisions().1;
-    let config = if path.exists() {
-        config::read(&path, &home)?
-    } else {
+    let first_run = !path.exists();
+    let config = if first_run {
         let about = format!(
             "A few questions, then you're set. Nothing is removed here.\n\
              Answers are saved to {shown}"
@@ -72,26 +74,50 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
             painted(&about, style::MUTED, decision)
         ))?;
         config::defaults(&home)
+    } else {
+        config::read(&path, &home)?
     };
     let mut document: DocumentMut = text.parse().context("can't edit the config")?;
     let current_schedule = schedule::read(&home)?;
-    let mut terminal = Terminal { screen, env };
-    let answers = match ask(&mut terminal, &config, &document, &home, current_schedule) {
-        Ok(answers) => answers,
-        Err(error) if error.is::<Left>() || error.is::<Interrupted>() => {
-            let nothing = painted("Nothing saved.", style::MUTED, decision);
-            terminal.screen.show(&format!("{nothing}\n"))?;
-            return Ok(if error.is::<Left>() {
-                SUCCEEDED
-            } else {
-                STOPPED_BY_CTRL_C
-            });
-        }
-        Err(error) => return Err(error),
+    let (rows, failed_reads) = scan_folder_rows(screen, &config, &document, &home)?;
+    let mut asking = Asking {
+        decision,
+        home: &home,
+        rows,
+        notes: failed_reads.iter().flat_map(FailedRead::lines).collect(),
+        idle_days: config.targets.worktrees.idle_days,
+        confirm_delete: config.targets.worktrees.confirm_delete,
+        current_schedule: current_schedule.as_ref(),
+        schedule: current_schedule.clone(),
+        targets: config
+            .targets
+            .enabled()
+            .iter()
+            .map(|target| (target.name.to_owned(), target.unattended))
+            .collect(),
+        fetch: config.targets.worktrees.unattended_fetch,
     };
-    if read_text(&path)? != text {
-        bail!("{shown} changed while setup was open, so nothing was saved: run balai setup again");
+    let asked = SettingsView::open(decision, first_run)
+        .map_err(anyhow::Error::from)
+        .and_then(|mut view| asking.ask(&mut view));
+    if let Err(error) = asked {
+        if !error.is::<Left>() && !error.is::<Interrupted>() {
+            return Err(error);
+        }
+        let nothing = painted("Nothing saved.", style::MUTED, decision);
+        screen.show(&format!("{nothing}\n"))?;
+        return Ok(if error.is::<Left>() {
+            SUCCEEDED
+        } else {
+            STOPPED_BY_CTRL_C
+        });
     }
+    if read_text(&path)? != text {
+        bail!(
+            "{shown} changed while Settings was open, so nothing was saved: run balai settings again"
+        );
+    }
+    let answers = asking.answers();
     answers.write_to(&mut document, &config);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).with_context(|| format!("can't create {}", folder.display()))?;
@@ -99,8 +125,9 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
     fs::write(&path, document.to_string()).with_context(|| format!("can't write {shown}"))?;
     weekly_check::write_date(&home)?;
     let saved = painted(&format!("Saved to {shown}"), style::DONE, decision);
-    terminal.screen.show(&format!("\n{saved}\n"))?;
-    match (answers.schedule, current_schedule) {
+    screen.show(&format!("{}{saved}\n", asking.summary()))?;
+    match (&answers.schedule, &current_schedule) {
+        (Some(Schedule::Custom(kept)), Some(Schedule::Custom(current))) if kept == current => {}
         (Some(schedule), _) => schedule::turn_on(&home, schedule)?,
         (None, Some(_)) => schedule::turn_off(&home)?,
         (None, None) => {}
@@ -114,7 +141,7 @@ pub fn run(env: &term::Env, screen: &mut Screen) -> Result<u8> {
         ("See what Clean would remove:", "balai clean --dry-run")
     };
     let command = painted(command, style::COMMAND, decision);
-    terminal.screen.show(&format!("{dry_run} {command}\n"))?;
+    screen.show(&format!("{dry_run} {command}\n"))?;
     Ok(SUCCEEDED)
 }
 
@@ -137,6 +164,8 @@ fn read_text(path: &Path) -> Result<String> {
 
 struct Answers {
     scan_folders: ScanFolderAnswers,
+    idle_days: u32,
+    confirm_delete: bool,
     /// `None` while the schedule is off.
     schedule: Option<Schedule>,
     /// Asked only while the schedule is on; `None` leaves the keys as they are.
@@ -158,40 +187,66 @@ struct Unattended {
 
 /// A row of the schedule question.
 #[derive(Clone, Copy)]
-enum ScheduleChoice {
+enum ScheduleChoice<'a> {
     Off,
-    On(Schedule),
-    ChangeTime,
+    On(&'a Schedule),
+    Custom,
 }
 
-impl Lettered for ScheduleChoice {
+impl Lettered for ScheduleChoice<'_> {
     fn letter(&self) -> char {
         match self {
             Self::Off => 'o',
-            Self::On(Schedule {
-                days: Days::Weekdays,
-                ..
-            }) => 'w',
-            Self::On(Schedule {
-                days: Days::EveryDay,
-                ..
-            }) => 'e',
-            Self::ChangeTime => 't',
+            Self::On(Schedule::Weekdays(_)) => 'w',
+            Self::On(Schedule::EveryDay(_)) => 'e',
+            Self::On(Schedule::Cron(_)) => 'r',
+            Self::On(Schedule::Custom(_)) => 'l',
+            Self::Custom => 'c',
         }
     }
 }
 
-impl std::fmt::Display for ScheduleChoice {
+impl std::fmt::Display for ScheduleChoice<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Off => f.write_str("No, only when I run it"),
             Self::On(schedule) => write!(f, "{schedule}"),
-            Self::ChangeTime => f.write_str("Pick another time..."),
+            Self::Custom => f.write_str("Custom schedule..."),
         }
     }
 }
 
-/// A scan folder setup offers.
+/// A row of the idle period question.
+#[derive(Clone, Copy)]
+enum IdleChoice {
+    Days(u32),
+    Other,
+}
+
+impl Lettered for IdleChoice {
+    fn letter(&self) -> char {
+        match self {
+            Self::Days(1) => '1',
+            Self::Days(3) => '3',
+            Self::Days(7) => '7',
+            // shortcut: a value the config holds that is not a preset has no digit of its own.
+            Self::Days(_) => 'c',
+            Self::Other => 'o',
+        }
+    }
+}
+
+impl std::fmt::Display for IdleChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Days(7) => f.write_str("1 week"),
+            Self::Days(days) => f.write_str(&display::count(*days as usize, "day")),
+            Self::Other => f.write_str("Other..."),
+        }
+    }
+}
+
+/// A scan folder Settings offers.
 struct Row {
     path: PathBuf,
     /// As the list shows it.
@@ -212,159 +267,508 @@ enum Origin {
     Typed(String),
 }
 
-fn ask(
-    terminal: &mut Terminal,
-    config: &Config,
-    document: &DocumentMut,
-    home: &Path,
-    current_schedule: Option<Schedule>,
-) -> Result<Answers> {
-    let (rows, failed_reads) = scan_folder_rows(terminal, config, document, home)?;
-    let scan_folders = ask_scan_folders(terminal, rows, &failed_reads, home)?;
-    let schedule = ask_schedule(terminal, current_schedule)?;
-    let unattended = match schedule {
-        Some(_) => Some(Unattended {
-            targets: ask_unattended(terminal, config)?,
-            fetch: ask_fetch(terminal, config)?,
-        }),
-        None => None,
-    };
-    Ok(Answers {
-        scan_folders,
-        schedule,
-        unattended,
-    })
+/// A step of Settings, in the order they come.
+#[derive(Clone, Copy)]
+enum Step {
+    WhereToLook,
+    IdlePeriod,
+    AskBeforeDeleting,
+    CleanAutomatically,
+    WhatToClean,
+    FetchFirst,
 }
 
-/// The schedule, starting on the current one, or `None` for off.
-fn ask_schedule(terminal: &mut Terminal, current: Option<Schedule>) -> Result<Option<Schedule>> {
-    let mut time = current.map_or(Time::NOON, |schedule| schedule.time);
-    let mut days = current.map(|schedule| schedule.days);
-    let lines = display::wrap(SCHEDULE_EXPLANATION, terminal.width()).join("\n");
-    let decision = terminal.screen.decisions().1;
-    let lines = painted(&lines, style::MUTED, decision);
-    terminal.screen.show(&format!("\n{lines}\n"))?;
-    loop {
-        let on = |days| ScheduleChoice::On(Schedule { days, time });
-        let choices = [
-            ScheduleChoice::Off,
-            on(Days::Weekdays),
-            on(Days::EveryDay),
-            ScheduleChoice::ChangeTime,
-        ];
-        let start = match days {
-            None => 0,
-            Some(Days::Weekdays) => 1,
-            Some(Days::EveryDay) => 2,
-        };
-        let list = List::starting_on(&choices, start, SCHEDULE_KEYS);
-        match terminal.ask(SCHEDULE_QUESTION, Leaving(list))? {
-            ScheduleChoice::Off => return Ok(None),
-            ScheduleChoice::On(schedule) => return Ok(Some(schedule)),
-            ScheduleChoice::ChangeTime => {
-                if let Some(typed) = ask_time(terminal)? {
-                    time = typed;
-                    days.get_or_insert(Days::Weekdays);
-                }
-            }
+const STEPS: [Step; 6] = [
+    Step::WhereToLook,
+    Step::IdlePeriod,
+    Step::AskBeforeDeleting,
+    Step::CleanAutomatically,
+    Step::WhatToClean,
+    Step::FetchFirst,
+];
+/// The last steps, which come only while the schedule is on.
+const SCHEDULED_STEPS: usize = 2;
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Self::WhereToLook => "Where to look",
+            Self::IdlePeriod => "Idle period",
+            Self::AskBeforeDeleting => "Ask before deleting",
+            Self::CleanAutomatically => "Clean automatically",
+            Self::WhatToClean => "What to clean",
+            Self::FetchFirst => "Fetch first",
         }
     }
 }
 
-/// A time the person types, asked again until it reads as `HH:MM`, or `None` when they close
-/// the field or leave it empty.
-fn ask_time(terminal: &mut Terminal) -> Result<Option<Time>> {
+const YES_OR_NO: [Answer; 2] = [Answer::Confirmed(true), Answer::Confirmed(false)];
+
+/// A list of Yes and No, starting on `yes`.
+fn yes_or_no(yes: bool) -> List<'static, Answer> {
+    List::starting_on(&YES_OR_NO, usize::from(!yes), "")
+}
+
+fn yes_or_no_label(yes: bool) -> String {
+    if yes { "yes" } else { "no" }.to_owned()
+}
+
+/// Settings' answers, which start as the config and the LaunchAgent have them.
+struct Asking<'a> {
+    decision: Decision,
+    home: &'a Path,
+    rows: Vec<Row>,
+    /// The `tool config unreadable` lines, dimmed below the scan folders.
+    notes: Vec<String>,
+    idle_days: u32,
+    confirm_delete: bool,
+    /// The schedule the LaunchAgent holds.
+    current_schedule: Option<&'a Schedule>,
+    /// `None` while the schedule is off.
+    schedule: Option<Schedule>,
+    /// Each target's name and whether it runs unattended.
+    targets: Vec<(String, bool)>,
+    fetch: bool,
+}
+
+impl Asking<'_> {
+    fn steps(&self) -> &'static [Step] {
+        match self.schedule {
+            Some(_) => &STEPS,
+            None => &STEPS[..STEPS.len() - SCHEDULED_STEPS],
+        }
+    }
+
+    /// Asks each step in turn, and the step before on Backspace.
+    fn ask(&mut self, view: &mut SettingsView) -> Result<()> {
+        let mut at = 0;
+        while let Some(step) = self.steps().get(at).copied() {
+            let page = self.page(at);
+            let asked = match step {
+                Step::WhereToLook => self.ask_scan_folders(view, &page)?,
+                Step::IdlePeriod => self.ask_idle_days(view, &page)?,
+                Step::AskBeforeDeleting => self.ask_confirm_delete(view, &page)?,
+                Step::CleanAutomatically => self.ask_schedule(view, &page)?,
+                Step::WhatToClean => self.ask_unattended(view, &page)?,
+                Step::FetchFirst => self.ask_fetch(view, &page)?,
+            };
+            match asked {
+                Asked::Answered(()) => at += 1,
+                Asked::Back => at = at.saturating_sub(1),
+            }
+        }
+        Ok(())
+    }
+
+    /// The steps around the one at `at`.
+    fn page(&self, at: usize) -> Page {
+        let steps = self.steps();
+        let mut later: Vec<String> = steps[at + 1..]
+            .iter()
+            .map(|step| step.name().to_owned())
+            .collect();
+        if self.schedule.is_none() {
+            later.push(format!(
+                "{} and {} come once the schedule is on",
+                Step::WhatToClean.name(),
+                Step::FetchFirst.name()
+            ));
+        }
+        Page {
+            answered: steps[..at]
+                .iter()
+                .map(|step| (step.name(), self.answer(*step)))
+                .collect(),
+            current: steps[at].name(),
+            explained: explained(steps[at]),
+            later,
+            steps: steps.len(),
+        }
+    }
+
+    /// A step's answer as its folded line shows it.
+    fn answer(&self, step: Step) -> String {
+        match step {
+            Step::WhereToLook => match self.checked_folders().as_slice() {
+                [] => "none".to_owned(),
+                [first, rest @ ..] => {
+                    let count = display::count(rest.len() + 1, "folder");
+                    match rest.len() {
+                        0 => format!("{count}: {first}"),
+                        more => format!("{count}: {first} and {more} more"),
+                    }
+                }
+            },
+            Step::IdlePeriod => IdleChoice::Days(self.idle_days).to_string(),
+            Step::AskBeforeDeleting => yes_or_no_label(self.confirm_delete),
+            Step::CleanAutomatically => schedule::label(self.schedule.as_ref()),
+            Step::WhatToClean => {
+                let runs = self.targets.iter().filter(|(_, runs)| *runs).count();
+                format!("{runs} of {}", self.targets.len())
+            }
+            Step::FetchFirst => yes_or_no_label(self.fetch),
+        }
+    }
+
+    /// The scan folders checked, as the list shows them.
+    fn checked_folders(&self) -> Vec<&str> {
+        self.rows
+            .iter()
+            .filter(|row| row.mark != Mark::Unchecked)
+            .map(|row| row.shown.as_str())
+            .collect()
+    }
+
+    /// `Settings`, then each step asked with its answer, in columns.
+    fn summary(&self) -> String {
+        let rows: Vec<[String; 2]> = self
+            .steps()
+            .iter()
+            .map(|step| {
+                let answer = match step {
+                    Step::WhereToLook => match self.checked_folders().as_slice() {
+                        [] => "none".to_owned(),
+                        [first, second, rest @ ..] if !rest.is_empty() => {
+                            format!("{first}, {second} and {} more", rest.len())
+                        }
+                        folders => display::join_and(
+                            &folders
+                                .iter()
+                                .map(|folder| (*folder).to_owned())
+                                .collect::<Vec<_>>(),
+                        ),
+                    },
+                    step => self.answer(*step),
+                };
+                [step.name().to_owned(), answer]
+            })
+            .collect();
+        let strong = self.decision.style(style::HEADING);
+        let rows: String = display::columns(&rows)
+            .iter()
+            .map(|row| format!("  {row}\n"))
+            .collect();
+        format!("{strong}Settings{strong:#}\n{rows}")
+    }
+
+    fn folder_checklist(&self) -> Checklist {
+        Checklist::of(folder_rows(&self.rows, self.decision))
+            .with_notes(self.notes.clone())
+            .with_action(ANOTHER_FOLDER)
+    }
+
+    fn ask_scan_folders(&mut self, view: &mut SettingsView, page: &Page) -> Result<Asked<()>> {
+        loop {
+            if self.rows.is_empty() {
+                let muted = self.decision.style(style::MUTED);
+                let notes = self
+                    .notes
+                    .iter()
+                    .map(|note| format!("{muted}{note}{muted:#}"))
+                    .collect();
+                match self.ask_folder(view, page, notes)? {
+                    Folder::Typed(typed) => self.rows.push(*typed),
+                    Folder::Empty => return Ok(Asked::Answered(())),
+                    Folder::Closed => return Err(Left.into()),
+                }
+            }
+            let checked = match view.ask(page, FOLDERS_QUESTION, self.folder_checklist())? {
+                Asked::Answered(checked) => checked,
+                Asked::Back => return Ok(Asked::Back),
+            };
+            for (row, mark) in self.rows.iter_mut().zip(checked.marks) {
+                row.mark = mark;
+            }
+            if checked.action.is_none() {
+                return Ok(Asked::Answered(()));
+            }
+            let rows = self.folder_checklist().rows(self.decision);
+            if let Folder::Typed(typed) = self.ask_folder(view, page, rows)? {
+                match self
+                    .rows
+                    .iter_mut()
+                    .find(|row| same_folder(&row.path, &typed.path))
+                {
+                    Some(row) => row.mark = Mark::Checked,
+                    None => self.rows.push(*typed),
+                }
+            }
+        }
+    }
+
+    /// A folder the person types, asked again until it follows the rules for scan folders, with
+    /// `rows` in the body.
+    fn ask_folder(
+        &self,
+        view: &mut SettingsView,
+        page: &Page,
+        rows: Vec<String>,
+    ) -> Result<Folder> {
+        let mut refused = None;
+        loop {
+            let Some(typed) = entry(view, page, FOLDER_FIELD, refused.take(), rows.clone())? else {
+                return Ok(Folder::Closed);
+            };
+            let typed = typed.trim();
+            if typed.is_empty() {
+                return Ok(Folder::Empty);
+            }
+            if let Some(path) = config::scan_folder(Path::new(typed), self.home) {
+                return Ok(Folder::Typed(Box::new(Row {
+                    shown: display::folder(&path, self.home),
+                    path,
+                    origin: Origin::Typed(typed.to_owned()),
+                    repositories: None,
+                    mark: Mark::Checked,
+                })));
+            }
+            refused = Some(format!(
+                "{} isn't a full path. Start it with / or ~/",
+                display::escaped(typed)
+            ));
+        }
+    }
+
+    /// The idle period in days, starting on the answer so far, which the list holds even when it
+    /// isn't a preset.
+    fn ask_idle_days(&mut self, view: &mut SettingsView, page: &Page) -> Result<Asked<()>> {
+        let mut days = IDLE_PRESETS.to_vec();
+        if !days.contains(&self.idle_days) {
+            days.push(self.idle_days);
+            days.sort_unstable();
+        }
+        let start = days
+            .iter()
+            .position(|days| *days == self.idle_days)
+            .unwrap_or(0);
+        let choices: Vec<IdleChoice> = days
+            .into_iter()
+            .map(IdleChoice::Days)
+            .chain([IdleChoice::Other])
+            .collect();
+        loop {
+            let list = List::starting_on(&choices, start, "");
+            let days = match view.ask(page, IDLE_QUESTION, list)? {
+                Asked::Back => return Ok(Asked::Back),
+                Asked::Answered(IdleChoice::Days(days)) => days,
+                Asked::Answered(IdleChoice::Other) => match ask_days(view, page)? {
+                    Some(days) => days,
+                    None => continue,
+                },
+            };
+            self.idle_days = days;
+            return Ok(Asked::Answered(()));
+        }
+    }
+
+    fn ask_confirm_delete(&mut self, view: &mut SettingsView, page: &Page) -> Result<Asked<()>> {
+        Ok(
+            match view.ask(page, DELETE_QUESTION, yes_or_no(self.confirm_delete))? {
+                Asked::Answered(answer) => {
+                    self.confirm_delete = answer == Answer::Confirmed(true);
+                    Asked::Answered(())
+                }
+                Asked::Back => Asked::Back,
+            },
+        )
+    }
+
+    /// The schedule, starting on the answer so far.
+    fn ask_schedule(&mut self, view: &mut SettingsView, page: &Page) -> Result<Asked<()>> {
+        let time = match self.current_schedule {
+            Some(Schedule::Weekdays(time) | Schedule::EveryDay(time)) => *time,
+            Some(Schedule::Cron(_) | Schedule::Custom(_)) | None => Time::NOON,
+        };
+        let presets = [Schedule::Weekdays(time), Schedule::EveryDay(time)];
+        let answered = self.schedule.clone();
+        let mut offered: Vec<&Schedule> = presets.iter().collect();
+        offered.extend(
+            self.current_schedule
+                .filter(|schedule| matches!(schedule, Schedule::Cron(_) | Schedule::Custom(_))),
+        );
+        // shortcut: a cron typed before going back shares `r` with a cron read back, so `r`
+        // chooses the one read back.
+        if let Some(answered) = &answered
+            && !offered.contains(&answered)
+        {
+            offered.push(answered);
+        }
+        let mut choices = vec![ScheduleChoice::Off];
+        choices.extend(offered.into_iter().map(ScheduleChoice::On));
+        choices.push(ScheduleChoice::Custom);
+        let start = choices
+            .iter()
+            .position(|choice| match (choice, &answered) {
+                (ScheduleChoice::Off, None) => true,
+                (ScheduleChoice::On(offered), Some(answered)) => *offered == answered,
+                _ => false,
+            })
+            .unwrap_or(0);
+        loop {
+            let list = List::starting_on(&choices, start, "");
+            let schedule = match view.ask(page, SCHEDULE_QUESTION, list)? {
+                Asked::Back => return Ok(Asked::Back),
+                Asked::Answered(ScheduleChoice::Off) => None,
+                Asked::Answered(ScheduleChoice::On(schedule)) => Some(schedule.clone()),
+                Asked::Answered(ScheduleChoice::Custom) => match ask_cron(view, page)? {
+                    Some(schedule) => Some(schedule),
+                    None => continue,
+                },
+            };
+            self.schedule = schedule;
+            return Ok(Asked::Answered(()));
+        }
+    }
+
+    fn ask_unattended(&mut self, view: &mut SettingsView, page: &Page) -> Result<Asked<()>> {
+        let rows = self
+            .targets
+            .iter()
+            .map(|(name, runs)| (checklist_row(name), *runs))
+            .collect();
+        let checked = match view.ask(page, TARGETS_QUESTION, Checklist::new(rows))? {
+            Asked::Answered(checked) => checked,
+            Asked::Back => return Ok(Asked::Back),
+        };
+        for ((_, runs), mark) in self.targets.iter_mut().zip(checked.marks) {
+            *runs = mark == Mark::Checked;
+        }
+        Ok(Asked::Answered(()))
+    }
+
+    fn ask_fetch(&mut self, view: &mut SettingsView, page: &Page) -> Result<Asked<()>> {
+        Ok(
+            match view.ask(page, FETCH_QUESTION, yes_or_no(self.fetch))? {
+                Asked::Answered(answer) => {
+                    self.fetch = answer == Answer::Confirmed(true);
+                    Asked::Answered(())
+                }
+                Asked::Back => Asked::Back,
+            },
+        )
+    }
+
+    /// The answers, as the config writes them.
+    fn answers(&self) -> Answers {
+        let mut scan_folders = ScanFolderAnswers {
+            configured: Vec::new(),
+            added: Vec::new(),
+        };
+        for row in &self.rows {
+            match (&row.origin, row.mark) {
+                (Origin::Configured { .. }, Mark::Unchecked) => scan_folders.configured.push(None),
+                (
+                    Origin::Configured {
+                        written,
+                        raise: Some(raise),
+                        ..
+                    },
+                    Mark::Checked,
+                ) => scan_folders
+                    .configured
+                    .push(Some(with_depth(written.clone(), raise.change.depth()))),
+                (Origin::Configured { written, .. }, _) => {
+                    scan_folders.configured.push(Some(written.clone()));
+                }
+                (Origin::Suggested(suggested), Mark::Checked) => {
+                    scan_folders.added.push(with_depth(
+                        suggested.written.as_str().into(),
+                        suggested.change.depth(),
+                    ));
+                }
+                (Origin::Typed(typed), Mark::Checked) => scan_folders.added.push(typed.into()),
+                (Origin::Suggested(_) | Origin::Typed(_), _) => {}
+            }
+        }
+        Answers {
+            scan_folders,
+            idle_days: self.idle_days,
+            confirm_delete: self.confirm_delete,
+            schedule: self.schedule.clone(),
+            unattended: self.schedule.as_ref().map(|_| Unattended {
+                targets: self.targets.clone(),
+                fetch: self.fetch,
+            }),
+        }
+    }
+}
+
+/// What the body explains under `step`.
+fn explained(step: Step) -> Vec<(&'static str, Style)> {
+    match step {
+        Step::AskBeforeDeleting => vec![(DELETE_EXPLANATION, style::MUTED)],
+        Step::CleanAutomatically => vec![(SCHEDULE_EXPLANATION, style::MUTED)],
+        Step::FetchFirst => {
+            let mut explained = vec![(FETCH_EXPLANATION, style::MUTED)];
+            if env::var_os("SSH_AUTH_SOCK").is_some_and(|socket| !is_launchds(Path::new(&socket))) {
+                explained.push((SHELL_AGENT_WARNING, style::WARN));
+            }
+            explained
+        }
+        Step::WhereToLook | Step::IdlePeriod | Step::WhatToClean => Vec::new(),
+    }
+}
+
+/// What the person types in the field `label`, or `None` when they close it.
+fn entry(
+    view: &mut SettingsView,
+    page: &Page,
+    label: &str,
+    refused: Option<String>,
+    rows: Vec<String>,
+) -> Result<Option<String>> {
+    Ok(match view.ask(page, label, Entry::new(refused, rows))? {
+        Asked::Answered(typed) => typed,
+        Asked::Back => None,
+    })
+}
+
+/// A number of days the person types, asked again until it is a whole number of 1 or more, or
+/// `None` when they close the field or leave it empty.
+fn ask_days(view: &mut SettingsView, page: &Page) -> Result<Option<u32>> {
+    let mut refused = None;
     loop {
-        let Some(typed) = terminal.ask(TIME_FIELD, Typed::default())? else {
+        let Some(typed) = entry(view, page, DAYS_FIELD, refused.take(), Vec::new())? else {
             return Ok(None);
         };
         let typed = typed.trim();
         if typed.is_empty() {
             return Ok(None);
         }
-        if let Some(time) = Time::parse(typed) {
-            return Ok(Some(time));
+        if let Ok(days) = typed.parse::<NonZeroU32>() {
+            return Ok(Some(days.get()));
         }
-        let refused = format!(
-            "{} isn't a time. Type it as HH:MM, such as 09:30",
+        refused = Some(format!(
+            "{} isn't a number of days. Type a whole number of 1 or more, such as 14",
             display::escaped(typed)
-        );
-        let decision = terminal.screen.decisions().1;
-        let refused = painted(&refused, style::WARN, decision);
-        terminal.screen.show(&format!("{refused}\n"))?;
+        ));
     }
 }
 
-/// The checked scan folders, as the config writes them.
-fn ask_scan_folders(
-    terminal: &mut Terminal,
-    mut rows: Vec<Row>,
-    failed_reads: &[FailedRead],
-    home: &Path,
-) -> Result<ScanFolderAnswers> {
-    let notes: Vec<String> = failed_reads.iter().flat_map(FailedRead::lines).collect();
-    let decision = terminal.screen.decisions().1;
-    if rows.is_empty() {
-        let muted = decision.style(style::MUTED);
-        for note in &notes {
-            terminal.screen.show(&format!("{muted}{note}{muted:#}\n"))?;
-        }
-    }
+/// The schedule of a cron expression the person types, asked again until balai can write it, or
+/// `None` when they close the field or leave it empty.
+fn ask_cron(view: &mut SettingsView, page: &Page) -> Result<Option<Schedule>> {
+    let mut refused = None;
     loop {
-        if rows.is_empty() {
-            match ask_folder(terminal, home)? {
-                Folder::Typed(typed) => rows.push(*typed),
-                Folder::Empty => break,
-                Folder::Closed => return Err(Left.into()),
-            }
+        let Some(typed) = entry(view, page, CRON_FIELD, refused.take(), Vec::new())? else {
+            return Ok(None);
+        };
+        if typed.trim().is_empty() {
+            return Ok(None);
         }
-        let checklist = Checklist::of(folder_rows(&rows, decision))
-            .with_notes(notes.clone())
-            .with_action(ANOTHER_FOLDER);
-        let checked = terminal.ask(FOLDERS_QUESTION, Leaving(checklist))?;
-        for (row, mark) in rows.iter_mut().zip(checked.marks) {
-            row.mark = mark;
-        }
-        if checked.action.is_none() {
-            break;
-        }
-        if let Folder::Typed(typed) = ask_folder(terminal, home)? {
-            match rows
-                .iter_mut()
-                .find(|row| same_folder(&row.path, &typed.path))
-            {
-                Some(row) => row.mark = Mark::Checked,
-                None => rows.push(*typed),
-            }
+        match Schedule::cron(&typed) {
+            Ok(schedule) => return Ok(Some(schedule)),
+            Err(why) => refused = Some(why),
         }
     }
-    let mut answers = ScanFolderAnswers {
-        configured: Vec::new(),
-        added: Vec::new(),
-    };
-    for row in rows {
-        match (row.origin, row.mark) {
-            (Origin::Configured { .. }, Mark::Unchecked) => answers.configured.push(None),
-            (
-                Origin::Configured {
-                    written,
-                    raise: Some(raise),
-                    ..
-                },
-                Mark::Checked,
-            ) => answers
-                .configured
-                .push(Some(with_depth(written, raise.change.depth()))),
-            (Origin::Configured { written, .. }, _) => answers.configured.push(Some(written)),
-            (Origin::Suggested(suggested), Mark::Checked) => answers.added.push(with_depth(
-                suggested.written.as_str().into(),
-                suggested.change.depth(),
-            )),
-            (Origin::Typed(typed), Mark::Checked) => answers.added.push(typed.into()),
-            (Origin::Suggested(_) | Origin::Typed(_), _) => {}
-        }
-    }
-    Ok(answers)
+}
+
+enum Folder {
+    Typed(Box<Row>),
+    /// The person pressed Enter on an empty field.
+    Empty,
+    /// The person pressed Esc.
+    Closed,
 }
 
 /// The scan folder `written` with `depth`, as a plain path for depth 1 and a table otherwise.
@@ -397,74 +801,6 @@ fn replace_keeping_decor(old: &mut Value, new: Value) {
     *old.decor_mut() = decor;
 }
 
-fn ask_unattended(terminal: &mut Terminal, config: &Config) -> Result<Vec<(String, bool)>> {
-    let targets = config.targets.enabled();
-    let lines = targets
-        .iter()
-        .map(|target| (checklist_row(target.name), target.unattended))
-        .collect();
-    let checked = terminal.ask(TARGETS_QUESTION, Leaving(Checklist::new(lines)))?;
-    Ok(targets
-        .iter()
-        .zip(checked.marks)
-        .map(|(target, mark)| (target.name.to_owned(), mark == Mark::Checked))
-        .collect())
-}
-
-fn ask_fetch(terminal: &mut Terminal, config: &Config) -> Result<bool> {
-    let mut explanation = vec![(FETCH_EXPLANATION, style::MUTED)];
-    if env::var_os("SSH_AUTH_SOCK").is_some_and(|socket| !is_launchds(Path::new(&socket))) {
-        explanation.push((SHELL_AGENT_WARNING, style::WARN));
-    }
-    let width = terminal.width();
-    let decision = terminal.screen.decisions().1;
-    for (paragraph, role) in explanation {
-        let lines = display::wrap(paragraph, width).join("\n");
-        let lines = painted(&lines, role, decision);
-        terminal.screen.show(&format!("\n{lines}\n"))?;
-    }
-    let fetch = if config.targets.worktrees.unattended_fetch {
-        YesNo::yes_by_default()
-    } else {
-        YesNo::default()
-    };
-    terminal.ask(FETCH_QUESTION, Leaving(fetch))
-}
-
-enum Folder {
-    Typed(Box<Row>),
-    /// The person pressed Enter on an empty field.
-    Empty,
-    /// The person pressed Esc.
-    Closed,
-}
-
-/// A folder the person types, asked again until it follows the rules for scan folders.
-fn ask_folder(terminal: &mut Terminal, home: &Path) -> Result<Folder> {
-    loop {
-        let Some(typed) = terminal.ask(FOLDER_FIELD, Typed::default())? else {
-            return Ok(Folder::Closed);
-        };
-        let typed = typed.trim();
-        if typed.is_empty() {
-            return Ok(Folder::Empty);
-        }
-        if let Some(path) = config::scan_folder(Path::new(typed), home) {
-            return Ok(Folder::Typed(Box::new(Row {
-                shown: display::folder(&path, home),
-                path,
-                origin: Origin::Typed(typed.to_owned()),
-                repositories: None,
-                mark: Mark::Checked,
-            })));
-        }
-        terminal.screen.show(&format!(
-            "{} isn't a full path. Start it with / or ~/\n",
-            display::escaped(typed)
-        ))?;
-    }
-}
-
 /// Whether the socket is one launchd made, which a LaunchAgent gets too: macOS's
 /// `com.openssh.ssh-agent` puts it in `/private/tmp/com.apple.launchd.*/Listeners`.
 fn is_launchds(socket: &Path) -> bool {
@@ -485,7 +821,7 @@ fn is_launchds(socket: &Path) -> bool {
 /// The scan folders in the config, checked, then the folders discovery suggests, unchecked, and
 /// the tool configs discovery couldn't read.
 fn scan_folder_rows(
-    terminal: &mut Terminal,
+    screen: &mut Screen,
     config: &Config,
     document: &DocumentMut,
     home: &Path,
@@ -497,7 +833,7 @@ fn scan_folder_rows(
         &progress::Silent,
     );
     if sources.home_scan_stopped_early {
-        terminal.screen.show(&format!(
+        screen.show(&format!(
             "The scan of the home folder stopped after {} s, so it may have missed some \
              folders.\n",
             discovery::HOME_SCAN_TIME.as_secs()
@@ -699,6 +1035,20 @@ impl Answers {
     /// Sets each key whose answer differs from the config, and leaves every other line as it is.
     fn write_to(&self, document: &mut DocumentMut, config: &Config) {
         self.scan_folders.write_to_document(document);
+        if self.idle_days != config.targets.worktrees.idle_days {
+            set(
+                target_table(document, config::WORKTREES),
+                "idle_days",
+                i64::from(self.idle_days),
+            );
+        }
+        if self.confirm_delete != config.targets.worktrees.confirm_delete {
+            set(
+                target_table(document, config::WORKTREES),
+                "confirm_delete",
+                self.confirm_delete,
+            );
+        }
         let Some(unattended) = &self.unattended else {
             return;
         };
@@ -874,11 +1224,11 @@ fn raw(text: &toml_edit::RawString) -> String {
 }
 
 /// Sets `key` to `answer`, keeping the comment on its line.
-fn set(table: &mut dyn toml_edit::TableLike, key: &str, answer: bool) {
+fn set(table: &mut dyn toml_edit::TableLike, key: &str, answer: impl Into<Value>) {
     match table.get_mut(key).and_then(Item::as_value_mut) {
         Some(old) => replace_keeping_decor(old, answer.into()),
         None => {
-            table.insert(key, value(answer));
+            table.insert(key, value(answer.into()));
         }
     }
 }
@@ -906,12 +1256,23 @@ mod tests {
 
     const HOME: &str = "/Users/someone";
 
-    /// `text` after setup writes `answers` to it, with the targets in the order setup asks.
+    /// `text` after Settings writes `answers` to it, with the targets in the order Settings asks.
     /// Each scan folder is a TOML value, such as `"~/code"`: `configured` has one per entry of
     /// `text`, `None` to remove it.
     fn written(
         text: &str,
         (configured, added): (&[Option<&str>], &[&str]),
+        unattended: &[bool],
+        fetch: bool,
+    ) -> String {
+        written_asking(text, (configured, added), None, unattended, fetch)
+    }
+
+    /// As `written`, with `confirm_delete` answered, or left as the config has it when `None`.
+    fn written_asking(
+        text: &str,
+        (configured, added): (&[Option<&str>], &[&str]),
+        confirm_delete: Option<bool>,
         unattended: &[bool],
         fetch: bool,
     ) -> String {
@@ -929,10 +1290,9 @@ mod tests {
                     .collect(),
                 added: added.iter().map(|folder| folder.parse().unwrap()).collect(),
             },
-            schedule: Some(Schedule {
-                days: Days::Weekdays,
-                time: Time::NOON,
-            }),
+            idle_days: config.targets.worktrees.idle_days,
+            confirm_delete: confirm_delete.unwrap_or(config.targets.worktrees.confirm_delete),
+            schedule: Some(Schedule::Weekdays(Time::NOON)),
             unattended: Some(Unattended {
                 targets: config
                     .targets
@@ -1169,6 +1529,25 @@ mod tests {
     }
 
     #[test]
+    fn the_delete_answer_round_trips_through_the_config_and_writes_only_a_change() {
+        let text = "scan_folders = []\n\n# Worktrees\n[targets.worktrees]\nidle_days = 3 # three\n";
+        let asking = |text: &str, confirm_delete| {
+            written_asking(text, (&[], &[]), Some(confirm_delete), &ALL_ON, false)
+        };
+
+        let off = asking(text, false);
+        assert_eq!(off, format!("{text}confirm_delete = false\n"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, &off).unwrap();
+        let read = config::read(&path, Path::new(HOME)).unwrap();
+        assert!(!read.targets.worktrees.confirm_delete);
+        assert_eq!(asking(&off, false), off);
+        assert_eq!(asking(text, true), text);
+        assert_eq!(asking(&off, true), format!("{text}confirm_delete = true\n"));
+    }
+
+    #[test]
     fn an_answer_back_to_the_default_sets_the_key_the_file_has() {
         let text = "scan_folders = []\n\n[targets.containers]\nunattended = true\n";
 
@@ -1176,6 +1555,68 @@ mod tests {
             written(text, (&[], &[]), &ALL_ON, false),
             "scan_folders = []\n\n[targets.containers]\nunattended = false\n"
         );
+    }
+
+    /// `text` after Settings writes `idle_days` with the schedule off and the scan folders as
+    /// they are, and the `idle_days` the config then reads.
+    fn with_idle_days(text: &str, idle_days: u32) -> (String, u32) {
+        let home = Path::new(HOME);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, text).unwrap();
+        let config = config::read(&path, home).unwrap();
+        let mut document: DocumentMut = text.parse().unwrap();
+        let answers = Answers {
+            scan_folders: ScanFolderAnswers {
+                configured: written_scan_folders(&document)
+                    .into_iter()
+                    .map(Some)
+                    .collect(),
+                added: Vec::new(),
+            },
+            idle_days,
+            confirm_delete: config.targets.worktrees.confirm_delete,
+            schedule: None,
+            unattended: None,
+        };
+        answers.write_to(&mut document, &config);
+        fs::write(&path, document.to_string()).unwrap();
+        let read = config::read(&path, home)
+            .unwrap()
+            .targets
+            .worktrees
+            .idle_days;
+        (document.to_string(), read)
+    }
+
+    #[test]
+    fn a_changed_idle_period_keeps_the_comment_on_its_line_and_the_key_order() {
+        let text = "scan_folders = []\n\n[targets.worktrees]\nidle_days = 5 # a working week\n\
+                    unattended_fetch = true\n";
+
+        assert_eq!(
+            with_idle_days(text, 14),
+            (
+                "scan_folders = []\n\n[targets.worktrees]\nidle_days = 14 # a working week\n\
+                 unattended_fetch = true\n"
+                    .to_owned(),
+                14
+            )
+        );
+    }
+
+    #[test]
+    fn an_idle_period_other_than_the_default_joins_a_config_without_it() {
+        let text = "scan_folders = [] # none yet\n";
+
+        assert_eq!(
+            with_idle_days(text, 1),
+            (
+                "scan_folders = [] # none yet\n\n[targets.worktrees]\nidle_days = 1\n".to_owned(),
+                1
+            )
+        );
+        assert_eq!(with_idle_days(text, 3), (text.to_owned(), 3));
     }
 
     fn depth(depth: u32) -> NonZeroU32 {
@@ -1247,8 +1688,11 @@ mod tests {
             suggestion(suggested("~/work", Change::Add(depth(1)), &[], 4)),
         ];
         for (name, decision) in [
-            ("setup-scan-folders.txt", crate::test_support::UNICODE_PLAIN),
-            ("setup-scan-folders.ascii.txt", Decision::PLAIN),
+            (
+                "settings-scan-folders.txt",
+                crate::test_support::UNICODE_PLAIN,
+            ),
+            ("settings-scan-folders.ascii.txt", Decision::PLAIN),
         ] {
             let checklist = Checklist::of(folder_rows(&rows, decision)).with_action(ANOTHER_FOLDER);
 

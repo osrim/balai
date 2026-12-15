@@ -1,4 +1,8 @@
 use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::thread;
+use std::time::Instant;
 
 use anyhow::Result;
 use console::{Key, measure_text_width, strip_ansi_codes, truncate_str};
@@ -6,6 +10,7 @@ use rustix::termios::{self, QueueSelector};
 
 use crate::display;
 use crate::keys::{self, ERASE_FROM_THE_TOP, Event, Keys, NARROWEST, Size, WIDEST};
+use crate::progress::{Reading, TICK};
 use crate::prompt::{Answer, Ask, Choice, Question, Reply};
 use crate::question::{self, Field, List, Pressed};
 use crate::screen::{Reflow, Styled};
@@ -21,11 +26,11 @@ const SHORTEST_WORKTREE: usize = 12;
 
 const GAP: &str = "  ";
 
-const HIDDEN_ABOVE: Glyph = Glyph {
+pub const HIDDEN_ABOVE: Glyph = Glyph {
     unicode: "↑",
     ascii: "^",
 };
-const HIDDEN_BELOW: Glyph = Glyph {
+pub const HIDDEN_BELOW: Glyph = Glyph {
     unicode: "↓",
     ascii: "v",
 };
@@ -37,7 +42,7 @@ const ELLIPSIS: Glyph = Glyph {
     unicode: "…",
     ascii: "...",
 };
-const BACK_KEY: Glyph = Glyph {
+pub const BACK_KEY: Glyph = Glyph {
     unicode: "⌫",
     ascii: "Bksp",
 };
@@ -266,10 +271,10 @@ impl Outline {
     fn settle(&mut self, question: Question, answer: Answer) {
         self.pass.notes.clear();
         match (question, answer) {
-            (Question::ConfirmDelete(_), Answer::Confirmed(yes)) => {
+            (Question::ConfirmDelete(_, worktrees), Answer::Confirmed(yes)) => {
                 if yes {
-                    self.pass.deleting += 1;
-                    self.pass.answered += 1;
+                    self.pass.deleting += worktrees;
+                    self.pass.answered += worktrees;
                 }
             }
             (_, Answer::Confirmed(yes)) => {
@@ -517,22 +522,9 @@ impl Layout {
         vec![format!("{left}{:padding$}{right}", "")]
     }
 
-    fn rule(&self, hidden: usize, glyph: Glyph) -> String {
-        let hint = self.decision.style(style::HINT);
-        let count = if hidden > 0 {
-            format!(" {} {hidden} more", self.decision.glyph(glyph))
-        } else {
-            String::new()
-        };
-        let length = self.width().saturating_sub(measure_text_width(&count));
-        let rule = self.decision.glyph(style::RULE).repeat(length);
-        format!("{hint}{rule}{count}{hint:#}")
-    }
-
     /// The keys, on as many rows as the width needs.
     fn hint(&self) -> Vec<String> {
         let decision = self.decision;
-        let hint = decision.style(style::HINT);
         let in_review = self.outline.pass.review.is_some();
         let details = (!in_review).then(|| "V Details".to_owned());
         let keys = [
@@ -546,53 +538,132 @@ impl Layout {
             format!("{} Back", decision.glyph(BACK_KEY)),
             "Q Quit".to_owned(),
         ]);
-        let mut rows: Vec<String> = Vec::new();
-        for key in keys {
-            match rows.last_mut() {
-                Some(row)
-                    if measure_text_width(row) + 5 + measure_text_width(&key) <= self.width() =>
-                {
-                    row.push_str("  |  ");
-                    row.push_str(&key);
-                }
-                _ => rows.push(key),
-            }
-        }
-        rows.into_iter()
-            .map(|row| format!("{hint}{row}{hint:#}"))
-            .collect()
+        hint_rows(keys, self.width(), decision)
     }
 
     /// The whole frame, at most as many lines as the terminal has rows.
     fn frame(&mut self, question: &str, choices: &List<Answer>) -> String {
         let footer = self.footer(question, choices);
+        self.frame_over(footer)
+    }
+
+    /// The rows the view needs while a live line stands in place of the question.
+    fn rows_needed_reading(&self) -> usize {
+        self.header().len() + 2 + 1 + 1
+    }
+
+    /// The frame with `line`, a live line, in place of the question, its choices and the hint.
+    fn reading_frame(&mut self, line: String) -> String {
+        self.frame_over(Footer {
+            scrolled: Vec::new(),
+            fixed: vec![line],
+        })
+    }
+
+    fn frame_over(&mut self, footer: Footer) -> String {
         let height = self.body_height(&footer);
         let mut body = self.outline.body(self.width(), self.expanded).lines;
         if !footer.scrolled.is_empty() {
             body.push(String::new());
             body.extend(footer.scrolled);
         }
-        self.top = self.top.min(body.len().saturating_sub(height));
-        let below = body.len().saturating_sub(self.top + height);
-        let mut lines = self.header();
-        lines.push(self.rule(self.top, HIDDEN_ABOVE));
-        let above = lines.len();
-        lines.extend(body.into_iter().skip(self.top).take(height));
-        lines.resize(above + height, String::new());
-        lines.push(self.rule(below, HIDDEN_BELOW));
-        lines.extend(footer.fixed);
-        lines.join("\n")
+        let width = self.width();
+        let header = self.header();
+        framed(
+            Frame {
+                header,
+                body,
+                footer: footer.fixed,
+            },
+            &mut self.top,
+            height,
+            width,
+            self.decision,
+        )
     }
 
     fn scroll(&mut self, key: &Key, footer: &Footer) {
-        let page = self.body_height(footer).max(1);
-        self.top = match key {
-            Key::ArrowLeft | Key::PageUp => self.top.saturating_sub(page),
-            Key::ArrowRight | Key::PageDown => self.top + page,
-            Key::Home => 0,
-            _ => usize::MAX,
-        };
+        self.top = scrolled(self.top, key, self.body_height(footer));
     }
+}
+
+/// A screen's lines: the header, a body that scrolls between two rules, and the footer.
+pub struct Frame {
+    pub header: Vec<String>,
+    pub body: Vec<String>,
+    pub footer: Vec<String>,
+}
+
+/// `frame` with `height` body rows from `top`, which it brings back within the body, and the
+/// rules counting the lines out of sight.
+pub fn framed(
+    frame: Frame,
+    top: &mut usize,
+    height: usize,
+    width: usize,
+    decision: Decision,
+) -> String {
+    let Frame {
+        header,
+        body,
+        footer,
+    } = frame;
+    *top = (*top).min(body.len().saturating_sub(height));
+    let below = body.len().saturating_sub(*top + height);
+    let mut lines = header;
+    lines.push(rule(width, decision, *top, HIDDEN_ABOVE));
+    let above = lines.len();
+    lines.extend(body.into_iter().skip(*top).take(height));
+    lines.resize(above + height, String::new());
+    lines.push(rule(width, decision, below, HIDDEN_BELOW));
+    lines.extend(footer);
+    lines.join("\n")
+}
+
+/// The first body line in sight after `key` scrolls a body of `height` rows by a page.
+pub fn scrolled(top: usize, key: &Key, height: usize) -> usize {
+    let page = height.max(1);
+    match key {
+        Key::ArrowLeft | Key::PageUp => top.saturating_sub(page),
+        Key::ArrowRight | Key::PageDown => top + page,
+        Key::Home => 0,
+        _ => usize::MAX,
+    }
+}
+
+/// A rule `width` columns wide, ending with the count of lines it hides, if any.
+fn rule(width: usize, decision: Decision, hidden: usize, glyph: Glyph) -> String {
+    let hint = decision.style(style::HINT);
+    let count = if hidden > 0 {
+        format!(" {} {hidden} more", decision.glyph(glyph))
+    } else {
+        String::new()
+    };
+    let length = width.saturating_sub(measure_text_width(&count));
+    let rule = decision.glyph(style::RULE).repeat(length);
+    format!("{hint}{rule}{count}{hint:#}")
+}
+
+/// `keys` separated by bars, on as many grey rows of `width` columns as they need.
+pub fn hint_rows(
+    keys: impl IntoIterator<Item = String>,
+    width: usize,
+    decision: Decision,
+) -> Vec<String> {
+    let hint = decision.style(style::HINT);
+    let mut rows: Vec<String> = Vec::new();
+    for key in keys {
+        match rows.last_mut() {
+            Some(row) if measure_text_width(row) + 5 + measure_text_width(&key) <= width => {
+                row.push_str("  |  ");
+                row.push_str(&key);
+            }
+            _ => rows.push(key),
+        }
+    }
+    rows.into_iter()
+        .map(|row| format!("{hint}{row}{hint:#}"))
+        .collect()
 }
 
 impl Ask for PlanView {
@@ -629,10 +700,10 @@ impl Ask for PlanView {
         self.layout.outline.arrive(question);
         self.layout.expanded = false;
         let options: Vec<Answer> = match question {
-            Question::Confirm(_) | Question::ConfirmDelete(_) => {
+            Question::Confirm(_) | Question::ConfirmDelete(..) => {
                 vec![Answer::Confirmed(true), Answer::Confirmed(false)]
             }
-            Question::Choose(_, choices) => choices.iter().copied().map(Answer::Chosen).collect(),
+            Question::Choose(_, choices) => choices.iter().cloned().map(Answer::Chosen).collect(),
         };
         let safe = question.safe_answer();
         let at = |answer| options.iter().position(|option| *option == answer);
@@ -681,10 +752,49 @@ impl Ask for PlanView {
                 }
             }
         };
-        if let Reply::Answered(answer) = reply {
-            self.layout.outline.settle(question, answer);
+        if let Reply::Answered(answer) = &reply {
+            self.layout.outline.settle(question, answer.clone());
         }
         Ok(reply)
+    }
+
+    /// Runs `read` on another thread and shows `reading` in the footer until it ends. Keys
+    /// do nothing then, except Ctrl-C, which ends the running `git` calls and balai.
+    fn read(&mut self, reading: &Reading, read: &mut (dyn FnMut() + Send)) -> Result<()> {
+        let began = Instant::now();
+        let (woken, wakes) = UnixStream::pair()?;
+        thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                read();
+                drop(wakes);
+            });
+            loop {
+                self.layout.size = Size::read();
+                let too_small = self
+                    .layout
+                    .size
+                    .too_small(self.layout.rows_needed_reading());
+                let drawn = match too_small {
+                    Some(line) => line,
+                    None => {
+                        let width = self.layout.width();
+                        let line = reading.line(began.elapsed(), width, self.layout.decision);
+                        self.layout.reading_frame(line)
+                    }
+                };
+                self.draw(&drawn)?;
+                match self.keys.next_within(woken.as_fd(), TICK)? {
+                    Some(Event::Key(Key::CtrlC)) => {
+                        keys::interrupt()?;
+                        loop {
+                            thread::park();
+                        }
+                    }
+                    None if worker.is_finished() => return Ok(()),
+                    _ => {}
+                }
+            }
+        })
     }
 }
 
@@ -740,7 +850,7 @@ fn section_rows(section: &Section, view: View, marked: bool, decision: Decision)
 
 /// The lines of `text` as the frame's rows at `width` columns: a line wider than that loses its
 /// styling to break where the terminal would wrap it.
-fn rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
+pub fn rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
     text.lines().flat_map(move |line| {
         if measure_text_width(line) <= width {
             vec![line.to_owned()]
@@ -751,7 +861,7 @@ fn rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The question's lines as the frame's rows at `width` columns, with a wider word broken.
-fn question_rows(question: &str, width: usize, decision: Decision) -> Vec<String> {
+pub fn question_rows(question: &str, width: usize, decision: Decision) -> Vec<String> {
     question::asked_lines(question, width, decision)
         .iter()
         .flat_map(|line| rows(line, width))
@@ -1025,7 +1135,7 @@ mod tests {
         "What should happen to this worktree?",
         &[Choice::Keep, Choice::KeepWithNext(3), Choice::Delete],
     );
-    const DELETE: Question = Question::ConfirmDelete("Delete this worktree?");
+    const DELETE: Question = Question::ConfirmDelete("Delete this worktree?", 1);
 
     #[test]
     fn the_reviews_fold_to_how_many_are_deleted_and_kept_once_the_questions_move_on() {

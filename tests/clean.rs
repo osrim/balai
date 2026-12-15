@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fixture::{Fixture, age_worktree, commit, git, idle_worktree_at, init_repo, run, trash_entry};
-use pty::{Ended, Pty, QUIT_HINT, Session};
+use pty::{Ended, Pty, QUIT_HINT, Session, assert_snapshot};
 use rustix::termios::LocalModes;
 
 const MERGED_QUESTION: &str = "? Remove 1 merged worktree (";
@@ -89,16 +89,15 @@ fn frame(session: &Session) -> String {
     session.screen().lines().join("\n")
 }
 
-/// Checks the view asks each question in turn, moves to the key's choice and confirms it.
+/// Checks the view asks each question in turn and answers it with the key's choice.
 fn answer(mut session: Session, answers: &[(&str, &str)]) -> Ended {
     for (index, (question, key)) in answers.iter().enumerate() {
         let asked = frame(&session);
         assert!(asked.contains(question), "{question:?} not asked:\n{asked}");
-        session.press(key);
         if index + 1 == answers.len() {
-            session.send("\r");
+            session.send(key);
         } else {
-            session.press("\r");
+            session.press(key);
         }
     }
     session.finish()
@@ -157,9 +156,8 @@ fn the_live_line_names_the_removal_at_once_then_gives_way_to_its_row() {
     let (worktrees, pty, command) = slow_removal();
     let mut session = open(pty, command);
 
-    session.press("y");
     let answered = Instant::now();
-    session.send("\r");
+    session.send("y");
     session.wait_for(REMOVING);
     let shown = answered.elapsed();
     let ended = session.finish();
@@ -212,8 +210,7 @@ fn ctrl_c_while_removing_ends_balai_by_sigint_and_leaves_the_live_line_drawn() {
     let (worktrees, pty, command) = slow_removal();
     let mut session = open(pty, command);
 
-    session.press("y");
-    session.send("\r");
+    session.send("y");
     session.wait_for(REMOVE_STARTS);
     session.send(CTRL_C);
     let ended = session.finish();
@@ -302,7 +299,6 @@ fn ctrl_c_at_a_review_after_a_yes_removes_nothing() {
     let mut session = open(pty, command);
 
     session.press("y");
-    session.press("\r");
     let asked = frame(&session);
     session.send(CTRL_C);
     let ended = session.finish();
@@ -471,7 +467,7 @@ fn a_letter_the_card_lacks_and_an_uppercase_letter_leave_the_highlight_on_keep_i
 }
 
 #[test]
-fn f_then_enter_opens_the_folder_and_asks_again() {
+fn f_opens_the_folder_and_asks_again() {
     let worktrees = Worktrees::new(false, true);
     let opened = worktrees.fixture.root.join("opened");
     worktrees
@@ -482,7 +478,6 @@ fn f_then_enter_opens_the_folder_and_asks_again() {
     let mut session = open(pty, command);
 
     session.press("f");
-    session.press("\r");
     let asked_again = frame(&session);
     session.send(ESCAPE);
     let ended = session.finish();
@@ -508,7 +503,7 @@ fn keeping_the_one_after_it_ends_the_queue_with_the_summary_and_exits_0() {
     age_worktree(&later);
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
-    let ended = answer(open(pty, command), &[("Worktree 1 of 2", DOWN)]);
+    let ended = answer(open(pty, command), &[("Worktree 1 of 2", "a")]);
 
     assert_eq!(ended.status.code(), Some(0), "{:?}", ended.output);
     assert_eq!(
@@ -567,14 +562,13 @@ fn up_at_keep_it_stays_on_keep_it() {
 }
 
 #[test]
-fn d_then_enter_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
+fn d_asks_delete_it_and_enter_there_keeps_it_and_asks_again() {
     let (worktrees, draft) = dirty_review();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = open(pty, command);
 
     session.press("d");
-    session.press("\r");
     let delete_it = frame(&session);
     session.press("\r");
     let asked_again = frame(&session);
@@ -624,21 +618,19 @@ fn the_review_card_lists_the_worktree_files_when_the_environment_names_the_main_
 }
 
 #[test]
-fn no_keys_without_y_then_enter_at_delete_it_remove_the_review() {
+fn no_keys_but_yes_at_delete_it_remove_the_review() {
     let (worktrees, draft) = dirty_review();
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let mut session = open(pty, command);
 
-    for key in ["d", "\r", "n", "\r"] {
+    for key in ["d", "n"] {
         session.press(key);
     }
     for _ in 0..5 {
         session.press(DOWN);
     }
-    for key in [
-        "\r", ESCAPE, "d", "\r", "Y", BACKSPACE, "\r", "y", BACKSPACE,
-    ] {
+    for key in ["\r", ESCAPE, "d", "Y", BACKSPACE, "\r", UP, BACKSPACE] {
         session.press(key);
     }
     session.send(ESCAPE);
@@ -665,8 +657,7 @@ fn ctrl_c_at_delete_it_stops_removes_nothing_and_restores_the_terminal() {
     let mut session = open(pty, command);
 
     session.press("d");
-    session.press("\r");
-    session.press("y");
+    session.press(UP);
     let delete_it = frame(&session);
     session.send(CTRL_C);
     let ended = session.finish();
@@ -821,7 +812,6 @@ fn ctrl_c_at_the_trash_question_after_a_yes_removes_nothing() {
     let mut session = open(pty, command);
 
     session.press("y");
-    session.press("\r");
     let asked = frame(&session);
     session.send(CTRL_C);
     let ended = session.finish();
@@ -878,9 +868,9 @@ fn a_finished_run_replaces_the_run_record_with_what_it_freed_and_held() {
     let mut session = pty.spawn(command);
 
     session.wait_for_frame(MERGED_QUESTION);
-    session.send("y\r");
+    session.send("y");
     session.wait_for_frame(TRASH_QUESTION);
-    session.send("n\r");
+    session.send("n");
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");
@@ -1072,11 +1062,6 @@ fn asks_about_each_command_target_after_the_path_targets_and_runs_what_the_answe
         ["  · Didn't run mise prune --yes"],
         "{screen}"
     );
-    assert_eq!(
-        summary.last().map(String::as_str),
-        Some("Freed  at least 0 B"),
-        "{screen}"
-    );
 }
 
 #[test]
@@ -1180,11 +1165,29 @@ fn asks_about_the_container_target_last_and_shows_the_space_each_runtime_freed()
     );
 }
 
+/// The summary on screen, with the merged worktree's size, which depends on the fixture's path,
+/// as `<size>`.
+fn summary_on_screen(ended: &Ended) -> String {
+    let lines: Vec<String> = ended
+        .screen
+        .lines()
+        .into_iter()
+        .skip_while(|line| line != "Cleanup complete")
+        .collect();
+    let text = lines.join("\n") + "\n";
+    match rows(&scrollback(ended), "Worktrees")
+        .into_iter()
+        .find_map(|row| row.strip_prefix("  ✓ Removed 1 merged  "))
+    {
+        Some(size) => text.replace(size, "<size>"),
+        None => text,
+    }
+}
+
 #[test]
-fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
+fn a_run_that_freed_an_unknown_amount_too_prints_the_bytes_it_measured() {
     let (worktrees, _) = merged_and_trash();
-    let fixture = &worktrees.fixture;
-    fixture.write_script("brew", "echo \"brew $*\"\n");
+    worktrees.fixture.write_script("brew", "echo \"brew $*\"\n");
     let pty = Pty::open();
     let command = worktrees.clean_on(&pty);
     let ended = answer(
@@ -1196,15 +1199,37 @@ fn a_command_target_that_ran_makes_the_freed_total_a_lower_bound() {
         ],
     );
 
-    let screen = ended.screen.lines().join("\n");
-    assert_eq!(ended.status.code(), Some(0), "{screen}");
-    let summary = scrollback(&ended);
-    let freed = freed_by_merged(&summary);
     assert_eq!(
-        summary.last(),
-        Some(&format!("Freed  at least {freed}")),
-        "{screen}"
+        ended.status.code(),
+        Some(0),
+        "{}",
+        summary_on_screen(&ended)
     );
+    assert_snapshot("summary-freed-lower-bound.txt", &summary_on_screen(&ended));
+}
+
+#[test]
+fn a_run_that_measured_nothing_of_what_it_freed_has_no_freed_line() {
+    let (worktrees, _) = merged_and_trash();
+    worktrees.fixture.write_script("brew", "echo \"brew $*\"\n");
+    let pty = Pty::open();
+    let command = worktrees.clean_on(&pty);
+    let ended = answer(
+        open(pty, command),
+        &[
+            (MERGED_QUESTION, "n"),
+            (TRASH_QUESTION, "n"),
+            ("? Run brew autoremove?", "y"),
+        ],
+    );
+
+    assert_eq!(
+        ended.status.code(),
+        Some(0),
+        "{}",
+        summary_on_screen(&ended)
+    );
+    assert_snapshot("summary-freed-unknown.txt", &summary_on_screen(&ended));
 }
 
 #[test]
@@ -1250,10 +1275,8 @@ fn deleting_a_merged_worktree_outside_every_scan_folder_shows_its_reason_and_rem
     let mut session = open(pty, command);
 
     let asked = frame(&session);
-    for key in ["d", "\r", "y"] {
-        session.press(key);
-    }
-    session.send("\r");
+    session.press("d");
+    session.send("y");
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");
@@ -1285,10 +1308,8 @@ fn deleting_a_changed_worktree_outside_home_is_refused_and_kept() {
     let command = worktrees.clean_on(&pty);
     let mut session = open(pty, command);
 
-    for key in ["d", "\r", "y"] {
-        session.press(key);
-    }
-    session.send("\r");
+    session.press("d");
+    session.send("y");
     let ended = session.finish();
 
     let screen = ended.screen.lines().join("\n");

@@ -1,0 +1,24 @@
+Settings                                                             step 3 of 4
+────────────────────────────────────────────────────────────────────────────────
+✓ Where to look  1 folder: ~/code
+✓ Idle period  3 days
+➤ Ask before deleting
+  With No, balai still asks when deleting would lose something the review card
+  didn't show.
+· Clean automatically
+· What to clean and Fetch first come once the schedule is on
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? Ask again before deleting a worktree?
+➤ y  Yes
+  n  No
+↑↓  |  Enter  |  ⌫ Back  |  Q Quit

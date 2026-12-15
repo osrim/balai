@@ -109,7 +109,7 @@ colours: many terminals draw them badly or not at all.
   from a footer.
 - **Order:** a screen reads top to bottom as header, body, then a footer of
   question, choices, one line about the row in focus, and the hint line last.
-- **Normal and alternate screen:** the plan view and setup use the alternate
+- **Normal and alternate screen:** the plan view and Settings use the alternate
   screen; progress rows, the dry run and summaries go to the normal screen so
   they stay in the scrollback.
 
@@ -168,8 +168,8 @@ question or row.
   asked about has `➤`.
 - **Total:** after the groups, a bold `Total` in the plan or `Freed` in the
   summary, then the size dim after two spaces.
-- **Header:** in the plan view, the screen's name in bold, its state after
-  two spaces, and a count on the right, then a rule.
+- **Header:** in the plan view and Settings, the screen's name in bold, its
+  state after two spaces, and a count on the right, then a rule.
 - **Message:** an explanation is dim, a warning yellow, an error red, and a
   confirmation such as `Saved to <path>` green.
 

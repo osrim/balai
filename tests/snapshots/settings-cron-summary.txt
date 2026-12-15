@@ -1,0 +1,9 @@
+Settings
+  Where to look        ~/code
+  Idle period          3 days
+  Ask before deleting  yes
+  Clean automatically  cron 0 9,17 1 * 1-5
+  What to clean        7 of 9
+  Fetch first          no
+Saved to ~/.config/balai/config.toml
+See what the automatic run would remove: balai clean --unattended --dry-run

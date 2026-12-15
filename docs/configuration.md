@@ -2,7 +2,7 @@
 
 balai reads `~/.config/balai/config.toml`, or
 `$XDG_CONFIG_HOME/balai/config.toml` when you set `XDG_CONFIG_HOME`.
-`balai setup` writes the file. Run it again to change your answers: it
+`balai settings` writes the file. Run it again to change your answers: it
 changes only the keys it asks about, and keeps your comments. A minimal
 config:
 
@@ -24,6 +24,7 @@ home = true
 
 [targets.worktrees]
 idle_days = 3
+confirm_delete = true
 unattended = true
 unattended_fetch = false
 
@@ -77,7 +78,7 @@ unattended = true
   `~/worktrees/<repo>/<name>`: balai then looks up to that many levels down,
   and never inside a repository it found. The depth is 1 or more, and plain
   paths and tables mix in one list.
-- `never_suggest` (default `[]`): the folders `balai setup` and the weekly
+- `never_suggest` (default `[]`): the folders `balai settings` and the weekly
   check never suggest, such as `never_suggest = ["~/Desktop", "~/scratch/*"]`.
   Each entry is a pattern with the rules of a path target's `paths`. As in a
   `.gitignore`, a folder is left out when it matches an entry or sits inside a
@@ -88,7 +89,7 @@ unattended = true
   [weekly check](usage.md#weekly-check)'s sources. Set `tools = false` so it
   doesn't read the known tools' configs, and `home = false` so it doesn't scan
   your home folder. With both `false`, the weekly check never runs. Neither
-  changes what `balai setup` suggests.
+  changes what `balai settings` suggests.
 
 ## Targets
 
@@ -107,7 +108,14 @@ To change a built-in target, set only the keys you change, such as
 ### Worktrees
 
 - `targets.worktrees.idle_days` (default `3`): balai looks only at worktrees
-  whose files and git state haven't changed for this many days.
+  whose files and git state haven't changed for this many days. Settings asks
+  for it.
+- `targets.worktrees.confirm_delete` (default `true`): set it to `false` so
+  Delete on a review deletes the worktree without asking "Delete this
+  worktree?" again. balai still asks when deleting would lose something the
+  review didn't show: an uncommitted file the review doesn't list, submodules,
+  or anything that changed since the review read the worktree. Settings asks
+  for it. An automatic run keeps every review either way.
 - `targets.worktrees.unattended_fetch` (default `false`): set it to `true` so
   an automatic run fetches the default branch before the merge check, as an
   interactive run does. The fetch can then ask for an SSH passphrase, or an

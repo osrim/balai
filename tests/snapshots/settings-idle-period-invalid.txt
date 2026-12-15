@@ -1,0 +1,24 @@
+Settings                                                             step 2 of 4
+────────────────────────────────────────────────────────────────────────────────
+✓ Where to look  1 folder: ~/code
+➤ Idle period
+· Ask before deleting
+· Clean automatically
+· What to clean and Fetch first come once the schedule is on
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+? Days:
+two isn't a number of days. Type a whole number of 1 or more, such as 14
+Enter  |  Esc Close

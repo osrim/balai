@@ -15,12 +15,12 @@ use crate::display;
 use crate::error::Hinted;
 use crate::safety;
 
-const CREATE_HINT: &str = "run balai setup to choose where your repositories are";
+const CREATE_HINT: &str = "run balai settings to choose where your repositories are";
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
     pub scan_folders: Vec<ScanFolder>,
-    /// Patterns of the folders setup never suggests, absolute, with `~` expanded.
+    /// Patterns of the folders Settings never suggests, absolute, with `~` expanded.
     pub never_suggest: Vec<PathBuf>,
     pub discovery: Discovery,
     pub targets: Targets,
@@ -105,6 +105,8 @@ impl<'de> Deserialize<'de> for TargetTables {
 #[serde(default, deny_unknown_fields)]
 pub struct Worktrees {
     pub idle_days: u32,
+    /// Asks "Delete this worktree?" even when the card showed every loss.
+    pub confirm_delete: bool,
     pub unattended: bool,
     pub unattended_fetch: bool,
 }
@@ -113,6 +115,7 @@ impl Default for Worktrees {
     fn default() -> Self {
         Self {
             idle_days: 3,
+            confirm_delete: true,
             unattended: true,
             unattended_fetch: false,
         }
@@ -1109,6 +1112,26 @@ mod tests {
     }
 
     #[test]
+    fn read_asks_again_before_deleting_unless_the_worktrees_table_turns_it_off() {
+        assert!(targets_of("").worktrees.confirm_delete);
+        assert!(targets_of("[targets.worktrees]\n").worktrees.confirm_delete);
+        let worktrees = targets_of("[targets.worktrees]\nconfirm_delete = false\n").worktrees;
+
+        assert!(!worktrees.confirm_delete);
+    }
+
+    #[test]
+    fn read_points_at_a_confirm_delete_that_isnt_a_boolean() {
+        let (_dir, path) =
+            write_config("scan_folders = []\n\n[targets.worktrees]\nconfirm_delete = \"no\"\n");
+
+        let error = error_text(&read(&path, Path::new(HOME)).unwrap_err());
+
+        assert!(error.contains("line 4"), "{error}");
+        assert!(error.contains("confirm_delete = \"no\""), "{error}");
+    }
+
+    #[test]
     fn unattended_runs_fetch_only_when_the_worktrees_table_turns_it_on() {
         assert!(!targets_of("").worktrees.unattended_fetch);
         let worktrees = targets_of("[targets.worktrees]\nunattended_fetch = true\n").worktrees;
@@ -1135,7 +1158,7 @@ mod tests {
 
         assert!(error.contains("line 4"), "{error}");
         assert!(
-            error.contains("unknown field `enabled`, expected one of `idle_days`, `unattended`, `unattended_fetch`"),
+            error.contains("unknown field `enabled`, expected one of `idle_days`, `confirm_delete`, `unattended`, `unattended_fetch`"),
             "{error}"
         );
     }
@@ -1211,6 +1234,7 @@ mod tests {
             Targets {
                 worktrees: Worktrees {
                     idle_days: 3,
+                    confirm_delete: true,
                     unattended: true,
                     unattended_fetch: false,
                 },

@@ -1,22 +1,26 @@
 mod fixture;
 mod pty;
 
+use std::fs::File;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fixture::{Fixture, age_worktree, commit, git, run, trash_entry};
+use fixture::{Fixture, age_worktree, commit, days_ago, git, run, trash_entry};
 use pty::{Ended, Pty, QUIT_HINT, Session, assert_snapshot};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 
-const FIFTEEN_DAYS: Duration = Duration::from_secs(15 * 24 * 60 * 60);
+const DAY: u64 = 24 * 60 * 60;
+const FIFTEEN_DAYS: Duration = Duration::from_secs(15 * DAY);
 const UTF8: (&str, &str) = ("LANG", "en_US.UTF-8");
 const ASCII: (&str, &str) = ("LANG", "C");
 const ENTER: &str = "\r";
 const ESCAPE: &str = "\x1b";
 const BACKSPACE: &str = "\x7f";
 const CTRL_C: &str = "\x03";
+const UP: &str = "\x1b[A";
 const DOWN: &str = "\x1b[B";
 const RIGHT: &str = "\x1b[C";
 const LEFT: &str = "\x1b[D";
@@ -199,9 +203,7 @@ fn the_next_question_and_backspace_show_each_section_folded() {
 
     session.press("v");
     session.press("y");
-    session.press(ENTER);
     session.press("k");
-    session.press(ENTER);
     let next = frame(&session);
     session.press(BACKSPACE);
     session.press(BACKSPACE);
@@ -230,17 +232,14 @@ fn answering_folds_each_section_and_shows_each_review_on_its_card() {
     let mut session = plan.open(&[]);
 
     session.press("y");
-    session.press(ENTER);
     assert_snapshot("plan-view-02-review.txt", &frame(&session));
     session.press("d");
-    session.press(ENTER);
     assert_snapshot("plan-view-03-delete-it.txt", &frame(&session));
     plan.fixture.trace_git("log", "0.4");
     session.press(BACKSPACE);
     let back = frame(&session);
     assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
     session.press("k");
-    session.press(ENTER);
     assert_snapshot("plan-view-04-folded.txt", &frame(&session));
     let ended = ending_with(session, ENTER);
 
@@ -251,12 +250,383 @@ fn answering_folds_each_section_and_shows_each_review_on_its_card() {
     assert!(plan.path.exists());
 }
 
+fn seconds_ago(seconds: u64) -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970");
+    now.as_secs() - seconds
+}
+
+#[test]
+fn the_review_card_dates_edits_newer_than_the_last_commit() {
+    let fixture = Fixture::new();
+    let (_, repo) = fixture.cloned_repo("app", "main");
+    let review = fixture.worktree(&repo, "work");
+    std::fs::write(review.join("work.txt"), "work\n").expect("work file");
+    run(&mut git(&review, &["add", "."]));
+    let committed = format!("@{} +0000", seconds_ago(30 * DAY));
+    run(git(&review, &["commit", "-q", "-m", "work.txt"])
+        .env("GIT_AUTHOR_DATE", &committed)
+        .env("GIT_COMMITTER_DATE", &committed));
+    age_worktree(&review);
+    std::fs::write(review.join("work.txt"), "edited\n").expect("edit");
+    File::open(review.join("work.txt"))
+        .expect("open to age")
+        .set_modified(SystemTime::now() - Duration::from_secs(5 * DAY))
+        .expect("set modified");
+    let session = only(fixture).open(&[]);
+
+    let screen = session.screen().lines().join("\n");
+    assert!(
+        screen.contains(&format!(
+            "  Last commit    work.txt ({})\n  Last change    5 days ago (",
+            days_ago(30)
+        )),
+        "{screen}"
+    );
+    assert_snapshot("plan-view-07-last-change.txt", &frame(&session));
+    ending_with(session, "q");
+}
+
+#[test]
+fn a_review_card_whose_checkout_changed_still_dates_the_last_change_the_plan_saw() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    run(&mut git(&plan.review, &["switch", "-q", "-c", "other"]));
+
+    session.press("y");
+
+    let card = frame(&session);
+    assert!(
+        card.contains("  Why it's here  not merged\n  Last change    10 days ago (<date>)\n"),
+        "{card}"
+    );
+    assert!(!card.contains("Last commit"), "{card}");
+    ending_with(session, "q");
+}
+
+impl Plan {
+    /// Turns the second "Delete this worktree?" question off, and leaves the review with the
+    /// uncommitted `files` its card lists.
+    fn deleting_unasked(files: &[&str]) -> Self {
+        let plan = Self::new();
+        plan.fixture.write_config(&format!(
+            "scan_folders = [{:?}]\n\n[targets.worktrees]\nidle_days = 3\nconfirm_delete = false\n",
+            plan.fixture.projects()
+        ));
+        for file in files {
+            std::fs::write(plan.review.join(file), "unsaved\n").expect("an uncommitted file");
+        }
+        age_worktree(&plan.review);
+        plan
+    }
+
+    /// Answers the merged question, then Delete at the review.
+    fn delete_the_review(&self) -> Session {
+        let mut session = self.open(&[]);
+        session.press("y");
+        session.press("d");
+        session
+    }
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_nothing_when_the_card_showed_every_loss() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let mut session = plan.delete_the_review();
+
+    assert_snapshot("plan-view-08-deleted-unasked.txt", &frame(&session));
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
+    session.press(ENTER);
+    let next = frame(&session);
+    assert!(next.contains("question 3 of 3"), "{next}");
+    let ended = ending_with(session, ENTER);
+
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert!(!plan.review.exists());
+    assert!(plan.path.exists());
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_when_a_file_isnt_on_the_card() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let mut session = plan.open(&[]);
+    session.press("y");
+    std::fs::write(plan.review.join("new.txt"), "new\n").expect("a file the card didn't list");
+    session.press("d");
+
+    assert_snapshot("plan-view-09-delete-asks.txt", &frame(&session));
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    assert!(
+        back.contains("? What should happen to this worktree?"),
+        "{back}"
+    );
+    assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
+    ending_with(session, "q");
+    assert!(plan.review.exists());
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_when_a_listed_file_changed_state() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let mut session = plan.open(&[]);
+    session.press("y");
+    run(&mut git(&plan.review, &["add", "draft.txt"]));
+    session.press("d");
+
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete this worktree?"), "{asked}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_when_a_listed_file_changed_contents() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let mut session = plan.open(&[]);
+    session.press("y");
+    std::fs::write(plan.review.join("draft.txt"), "edited\n").expect("an edit after the card");
+    session.press("d");
+
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete this worktree?"), "{asked}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn with_confirm_delete_off_delete_asks_when_the_card_lists_only_some_files() {
+    let plan = Plan::deleting_unasked(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]);
+    let session = plan.delete_the_review();
+
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete this worktree?"), "{asked}");
+    assert!(
+        asked.contains("  Also lost:\n    untracked  f.txt\n"),
+        "{asked}"
+    );
+    ending_with(session, "q");
+}
+
+#[test]
+fn a_worktree_whose_files_changed_after_an_unasked_delete_is_kept() {
+    let plan = Plan::deleting_unasked(&["draft.txt"]);
+    let session = plan.delete_the_review();
+    std::fs::write(plan.review.join("draft.txt"), "edited\n").expect("an edit after Delete");
+    let ended = ending_with(session, ENTER);
+
+    assert_eq!(ended.status.code(), Some(1), "{}", scrollback(&ended));
+    assert!(
+        scrollback(&ended).contains("its files changed after you confirmed, so it was kept"),
+        "{}",
+        scrollback(&ended)
+    );
+    assert!(plan.review.exists());
+}
+
+/// A merged worktree, then four reviews sorted by risk: `app one` and `lib other` with
+/// uncommitted files, then `app second` and `app third`, not merged. `confirm_delete` is off.
+struct Repository {
+    fixture: Fixture,
+    merged: PathBuf,
+    one: PathBuf,
+    second: PathBuf,
+    third: PathBuf,
+    other: PathBuf,
+}
+
+impl Repository {
+    fn new() -> Self {
+        let fixture = Fixture::new();
+        fixture.write_config(&format!(
+            "scan_folders = [{:?}]\n\n[targets.worktrees]\nidle_days = 3\nconfirm_delete = false\n",
+            fixture.projects()
+        ));
+        let (_, app) = fixture.cloned_repo("app", "main");
+        let (_, lib) = fixture.cloned_repo("lib", "main");
+        let merged = fixture.idle_worktree(&app, "merged");
+        let reviewed = |repo: &Path, name: &str, uncommitted: bool| {
+            let worktree = fixture.worktree(repo, name);
+            commit(&worktree, &format!("{name}.txt"));
+            if uncommitted {
+                std::fs::write(worktree.join("draft.txt"), "unsaved\n").expect("a draft");
+            }
+            age_worktree(&worktree);
+            worktree
+        };
+        let one = reviewed(&app, "one", true);
+        let other = reviewed(&lib, "other", true);
+        let second = reviewed(&app, "second", false);
+        let third = reviewed(&app, "third", false);
+        Self {
+            fixture,
+            merged,
+            one,
+            second,
+            third,
+            other,
+        }
+    }
+
+    /// Starts `balai clean` on an 80x24 pty and waits for the merged question.
+    fn open(&self) -> Session {
+        let pty = Pty::open();
+        let mut command = self.fixture.command(&["clean"]);
+        command
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
+            .env(UTF8.0, UTF8.1)
+            .stdin(pty.stdio())
+            .stdout(pty.stdio())
+            .stderr(pty.stdio());
+        let session = pty.spawn(command);
+        session.wait_for_frame(QUIT_HINT);
+        session
+    }
+}
+
+#[test]
+fn delete_the_rest_deletes_every_review_of_the_repository_after_one_question() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    session.press("y");
+
+    assert_snapshot("plan-view-10-delete-the-rest.txt", &frame(&session));
+    session.press("r");
+    assert_snapshot("plan-view-11-delete-the-rest-asks.txt", &frame(&session));
+    session.press(ESCAPE);
+    let declined = frame(&session);
+    assert!(
+        declined.contains("? What should happen to this worktree?"),
+        "{declined}"
+    );
+    session.press("r");
+    session.press("y");
+    assert_snapshot("plan-view-12-delete-the-rest-skips.txt", &frame(&session));
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    assert!(back.contains("Worktree 1 of 4  app one"), "{back}");
+    assert!(back.contains("question 2 of 5"), "{back}");
+    assert!(
+        back.contains("➤ r  Delete it and the other 2 in app..."),
+        "{back}"
+    );
+    session.press("r");
+    session.press("y");
+    let ended = ending_with(session, "k");
+
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert!(!repository.merged.exists());
+    assert!(!repository.one.exists());
+    assert!(!repository.second.exists());
+    assert!(!repository.third.exists());
+    assert!(repository.other.exists());
+}
+
+#[test]
+fn delete_the_rest_leaves_out_a_review_whose_checkout_changed_and_asks_about_it() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    commit(&repository.third, "late.txt");
+    session.press("y");
+
+    let choices = frame(&session);
+    assert!(
+        choices.contains("r  Delete it and the other 1 in app..."),
+        "{choices}"
+    );
+    session.press("r");
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete these 2 worktrees?"), "{asked}");
+    assert!(!asked.contains("worktrees/third"), "{asked}");
+    session.press("y");
+    session.press("k");
+    let third = frame(&session);
+    assert!(third.contains("Worktree 4 of 4  app third"), "{third}");
+    let ended = ending_with(session, "k");
+
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert!(!repository.second.exists());
+    assert!(repository.third.exists());
+}
+
+#[test]
+fn delete_the_rest_leaves_out_a_review_whose_checkout_changed_after_its_choice_showed() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    session.press("y");
+    let choices = frame(&session);
+    assert!(
+        choices.contains("r  Delete it and the other 2 in app..."),
+        "{choices}"
+    );
+    commit(&repository.third, "late.txt");
+
+    session.press("r");
+    let asked = frame(&session);
+    assert!(asked.contains("? Delete these 2 worktrees?"), "{asked}");
+    assert!(!asked.contains("worktrees/third"), "{asked}");
+    session.press("y");
+    session.press("k");
+    let third = frame(&session);
+    assert!(third.contains("Worktree 4 of 4  app third"), "{third}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn delete_the_rest_keeps_a_worktree_whose_files_changed_after_the_question() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    session.press("y");
+    session.press("r");
+    session.press("y");
+    std::fs::write(repository.second.join("late.txt"), "late\n").expect("an edit after yes");
+    let ended = ending_with(session, "k");
+
+    assert_eq!(ended.status.code(), Some(1), "{}", scrollback(&ended));
+    assert!(
+        scrollback(&ended).contains("✗ app second: git failed"),
+        "{}",
+        scrollback(&ended)
+    );
+    assert!(repository.second.exists());
+    assert!(!repository.one.exists());
+    assert!(!repository.third.exists());
+}
+
+#[test]
+fn delete_the_rest_shows_only_while_a_later_review_of_the_repository_is_unanswered() {
+    let repository = Repository::new();
+    let mut session = repository.open();
+    session.press("y");
+    session.press("k");
+
+    let other = frame(&session);
+    assert!(other.contains("Worktree 2 of 4  lib other"), "{other}");
+    assert!(!other.contains("Delete it and the other"), "{other}");
+    session.press("k");
+    let second = frame(&session);
+    assert!(
+        second.contains("r  Delete it and the other 1 in app..."),
+        "{second}"
+    );
+    session.press("k");
+    let third = frame(&session);
+    assert!(third.contains("Worktree 4 of 4  app third"), "{third}");
+    assert!(!third.contains("Delete it and the other"), "{third}");
+    ending_with(session, "q");
+}
+
 #[test]
 fn q_leaves_the_view_removes_nothing_and_exits_0() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
 
     let ended = ending_with(session, "q");
 
@@ -273,7 +643,6 @@ fn ctrl_c_leaves_the_view_removes_nothing_and_exits_130() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
 
     let ended = ending_with(session, CTRL_C);
 
@@ -284,22 +653,39 @@ fn ctrl_c_leaves_the_view_removes_nothing_and_exits_130() {
 }
 
 #[test]
-fn esc_keeps_and_letters_only_move_the_choice() {
+fn esc_chooses_no_and_keep_it() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+
+    session.press(ESCAPE);
+    session.press(ESCAPE);
+    let ended = ending_with(session, ESCAPE);
+
+    assert_eq!(ended.status.code(), Some(0));
+    assert!(plan.merged.exists());
+    assert!(plan.review.exists());
+    assert!(plan.path.exists());
+}
+
+#[test]
+fn a_letter_answers_at_once_and_backspace_returns_with_it_selected() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
 
     session.press("y");
-    session.press(ESCAPE);
+    let review = frame(&session);
     session.press("d");
-    session.press("j");
-    let moved = frame(&session);
-    session.press(ESCAPE);
-    let ended = ending_with(session, ESCAPE);
+    let confirm = frame(&session);
+    session.press(BACKSPACE);
+    let back = frame(&session);
+    session.press("k");
+    let ended = ending_with(session, "n");
 
-    assert!(moved.contains("➤ d  Delete the worktree..."), "{moved}");
-    assert!(moved.contains("Worktree 1 of 1"), "{moved}");
-    assert_eq!(ended.status.code(), Some(0));
-    assert!(plan.merged.exists());
+    assert!(review.contains("Worktree 1 of 1"), "{review}");
+    assert!(confirm.contains("Delete this worktree?"), "{confirm}");
+    assert!(back.contains("➤ d  Delete the worktree..."), "{back}");
+    assert_eq!(ended.status.code(), Some(0), "{}", scrollback(&ended));
+    assert!(!plan.merged.exists());
     assert!(plan.review.exists());
     assert!(plan.path.exists());
 }
@@ -314,7 +700,6 @@ fn a_heading_with_its_details_on_the_next_line_folds_with_its_size() {
     let first = frame(&session);
 
     session.press("y");
-    session.press(ENTER);
     session.press(ESCAPE);
     let folded = frame(&session);
 
@@ -336,7 +721,6 @@ fn a_resize_repaints_the_view_and_does_not_stop_the_run() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     let before = frame(&session);
 
     session.set_size(80, 30);
@@ -357,7 +741,6 @@ fn too_short_for_the_view_the_too_small_line_shows_and_growing_brings_the_view_b
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     let before = frame(&session);
 
     session.set_size(80, 6);
@@ -392,7 +775,6 @@ fn narrowing_the_view_wraps_the_review_card_again_and_widening_brings_it_back() 
     let plan = Plan::new();
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     let before = frame(&session);
 
     session.set_columns(50);
@@ -454,7 +836,6 @@ fn on_the_too_small_line_q_and_ctrl_c_keep_their_plan_view_meaning() {
         let plan = Plan::new();
         let mut session = plan.open(&[]);
         session.press("y");
-        session.press(ENTER);
         session.set_size(80, 6);
         session.wait_for_frame(TOO_SMALL);
 
@@ -528,9 +909,7 @@ fn a_long_plan_scrolls_by_page_and_counts_the_lines_out_of_sight() {
     }
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     session.press("k");
-    session.press(ENTER);
     session.press("v");
     session.press(HOME);
     assert_eq!(rules(&session), rules_of("", "↓ 21 more"));
@@ -564,9 +943,7 @@ fn the_folded_lines_stay_in_sight_above_a_section_that_fits() {
     }
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     session.press("k");
-    session.press(ENTER);
     session.press("v");
     let asked = frame(&session);
 
@@ -598,9 +975,7 @@ fn a_section_too_long_to_fit_starts_the_body_at_its_heading_with_the_folded_line
     }
     let mut session = plan.open(&[]);
     session.press("y");
-    session.press(ENTER);
     session.press("k");
-    session.press(ENTER);
     session.press("v");
     let asked = frame(&session);
 
@@ -623,7 +998,6 @@ fn drawn_after_answers(env: &[(&str, &str)]) -> String {
     let plan = Plan::new();
     let mut session = plan.open(env);
     session.press("n");
-    session.press(ENTER);
     let before = session.written();
     session.press_until(ESCAPE, "Q Quit\x1b[0m");
     let drawn = session.output_since(before);
@@ -654,7 +1028,6 @@ fn without_colour_the_view_writes_no_colour_codes() {
     let plan = Plan::new();
     let mut session = plan.open(&[("NO_COLOR", "1")]);
     session.press("n");
-    session.press(ENTER);
     session.press(ESCAPE);
     let ended = ending_with(session, "q");
     let sequences: Vec<&str> = ended
@@ -767,10 +1140,9 @@ fn the_summary_lists_the_plans_failed_steps_before_the_removals() {
         review: PathBuf::new(),
         path,
     };
-    let mut session = plan.open(&[]);
-    session.press("y");
+    let session = plan.open(&[]);
 
-    let ended = ending_with(session, ENTER);
+    let ended = ending_with(session, "y");
     mode(&logs, 0o755);
     mode(&locked, 0o755);
 
@@ -836,11 +1208,9 @@ fn removal_leaves_a_finished_row_and_a_failed_row_after_the_plan_view() {
             path,
         };
         let mut session = plan.open(&[locale]);
-        for key in ["y", ENTER, "y"] {
-            session.press(key);
-        }
+        session.press("y");
 
-        let ended = ending_with(session, ENTER);
+        let ended = ending_with(session, "y");
         mode(0o755);
 
         assert_eq!(ended.status.code(), Some(1), "{:?}", ended.output);
@@ -903,7 +1273,7 @@ fn keys_typed_before_the_view_opens_answer_nothing() {
 fn backspace_at_the_first_question_keeps_the_choice_and_the_section() {
     let plan = Plan::new();
     let mut session = plan.open(&[]);
-    session.press("y");
+    session.press(UP);
     let asked = frame(&session);
 
     session.press(BACKSPACE);
@@ -1047,4 +1417,99 @@ fn a_command_question_taller_than_the_terminal_scrolls_and_keeps_its_choices_in_
         assert!(seen.contains(&format!("argument-{n:02}")), "{n}: {seen}");
     }
     ending_with(session, "q");
+}
+
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const SIGINT: i32 = 2;
+
+/// The screen's last row, the footer's live line, without its spinner frame.
+fn live_line(session: &Session) -> String {
+    let lines = session.screen().lines();
+    let last = lines.last().expect("a frame").clone();
+    let (frame, line) = last.split_at(last.char_indices().nth(1).map_or(0, |(at, _)| at));
+    assert!(frame.chars().all(|c| SPINNER.contains(&c)), "{lines:#?}");
+    line.trim_start().to_owned()
+}
+
+#[test]
+fn the_footer_shows_a_live_line_while_the_next_review_card_is_read_and_ignores_keys() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    plan.fixture.trace_git("log", "4");
+
+    session.send("y");
+    session.wait_for_frame("Reading worktree, 1 of 1: ~/worktrees/work");
+    assert_eq!(
+        live_line(&session),
+        "Reading worktree, 1 of 1: ~/worktrees/work"
+    );
+    session.send("d\r");
+    session.set_size(60, 24);
+    session.wait_for_frame("(2 s)");
+    let reading = session.screen().lines();
+    assert_eq!(
+        live_line(&session),
+        "Reading worktree, 1 of 1: ~/worktrees/work (2 s)"
+    );
+    session.wait_for_frame("? What should happen to this worktree?");
+
+    assert_eq!(reading.len(), 24, "{reading:#?}");
+    assert_eq!(reading[1], "─".repeat(60), "{reading:#?}");
+    assert!(
+        !reading.iter().any(|row| row.contains(QUIT_HINT)),
+        "{reading:#?}"
+    );
+    let card = frame(&session);
+    assert!(card.contains("➤ k  Keep it"), "{card}");
+    assert!(!card.contains("Delete this worktree?"), "{card}");
+    ending_with(session, "q");
+}
+
+#[test]
+fn ctrl_c_while_reading_what_deleting_loses_ends_git_and_balai_by_sigint() {
+    let plan = Plan::new();
+    let mut session = plan.open(&[]);
+    session.press("y");
+    let trace = plan.fixture.trace_git("status", "30");
+
+    session.send("d");
+    session.wait_for_frame("Reading what deleting loses: ~/worktrees/work");
+    assert_eq!(
+        live_line(&session),
+        "Reading what deleting loses: ~/worktrees/work"
+    );
+    let waiting = std::time::Instant::now();
+    while !std::fs::read_to_string(&trace).is_ok_and(|trace| trace == "start\n") {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(20),
+            "git status never started"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.send(CTRL_C);
+    let stopped = std::time::Instant::now();
+    let ended = session.finish();
+
+    assert_eq!(
+        ended.status.signal(),
+        Some(SIGINT),
+        "{:?}\n{:?}",
+        ended.status,
+        ended.output
+    );
+    assert!(
+        ended.exited.duration_since(stopped) < Duration::from_secs(5),
+        "{:?}",
+        ended.exited.duration_since(stopped)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&trace).expect("the git trace"),
+        "start\n",
+        "the git call ran to its end"
+    );
+    assert!(!ended.screen.alternate);
+    assert!(ended.screen.cursor_visible);
+    assert!(plan.merged.exists());
+    assert!(plan.review.exists());
+    assert!(!plan.fixture.run_record().exists());
 }

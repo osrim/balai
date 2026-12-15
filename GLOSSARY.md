@@ -70,6 +70,11 @@ A worktree is idle when neither its files nor its git state changed within its
 idle period.
 _Avoid_: inactive, stale
 
+**Last change**:
+The newest change to an idle worktree's files or git state, the time the idle
+check reads. The review card dates it.
+_Avoid_: last modified, last activity
+
 **Stale record**:
 A repository's record of a worktree whose folder is gone. `git worktree prune`
 removes every stale record of a repository at once, and keeps the locked ones.
@@ -103,12 +108,12 @@ _Avoid_: state, status, history
 ### Interface
 
 **Home screen**:
-What `balai` with no command opens: it starts Clean or Setup, and a run started
+What `balai` with no command opens: it starts Clean or Settings, and a run started
 there comes back to it. Errors and `--help` call it the menu.
 _Avoid_: dashboard, launcher
 
 **First run**:
-Running `balai` with no command when balai has no config: it opens setup in
+Running `balai` with no command when balai has no config: it opens Settings in
 place of the home screen.
 _Avoid_: onboarding, first launch
 
@@ -119,5 +124,12 @@ _Avoid_: picker, review screen
 
 **Review card**:
 What the plan view shows in place of the plan while it asks about one review:
-the worktree's folder, why it's here, and what deleting it would lose.
+the worktree's folder, why it's here, its last commit and last change, and what
+deleting it would lose.
 _Avoid_: review screen, details
+
+**Delete the rest**:
+The review choice that deletes the worktree under review and the later
+unanswered reviews of its repository whose checkout didn't change since the
+plan, after one question that lists each worktree and what it loses. The
+interface calls it "Delete it and the other N in <repository>...".
