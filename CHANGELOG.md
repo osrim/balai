@@ -5,6 +5,31 @@ What each release changes for people who run `balai`. To add an entry, run
 
 ## Unreleased
 
+## [0.3.0](https://github.com/osrim/balai/releases/tag/v0.3.0) (2026-12-15)
+
+balai 0.3.0 makes reviewing worktrees take fewer keys: a letter answers at once, and one answer can delete the rest of a repository's reviews. `balai setup` is now `balai settings`, which also sets the idle period, whether Delete asks again, and a custom schedule.
+
+### Upgrading
+
+- **Action required:** `balai setup` is now `balai settings`, with no alias, so replace it in your scripts and shell aliases. The home screen's Setup entry is now Settings. (#145)
+- In the plan view and in Settings, a choice's letter chooses it at once, where it used to only move the highlight. The plan view still removes nothing until the last answer, and Backspace goes back. (#145)
+- A config with `confirm_delete`, or a LaunchAgent with a custom schedule, stops balai 0.2.0 with an error: remove them before you go back to it. (#145)
+
+### Highlights
+
+Reviewing worktrees takes fewer keys. `k` keeps a worktree and `d` deletes it, with no Enter. Set `confirm_delete = false` in `[targets.worktrees]`, and Delete stops asking "Delete this worktree?" unless deleting would lose something the review card didn't show. `r` deletes the worktree and the other unanswered reviews of its repository, after one question that lists each worktree and what it loses. (#145)
+
+`balai settings` asks for the idle period and whether Delete asks again, beside the scan folders and the schedule. The schedule takes a cron expression, such as `0 9,17 * * 1-5`, in place of a time, and the home screen shows it. Settings leaves a LaunchAgent schedule you wrote by hand as it is. (#145)
+
+### Changes
+
+- The review card shows the worktree's last change, such as `12 days ago (2026-12-02)`, so fresh edits on an old commit no longer look abandoned. (#145)
+- While balai reads a worktree for its review card, or reads what deleting it loses, a live line in the footer shows the progress, and Ctrl-C stops balai. (#145)
+
+### Fixes
+
+- The summary and the home screen show what a run freed without "at least", and leave the size out when balai measured none of it. (#145)
+
 ## [0.2.0](https://github.com/osrim/balai/releases/tag/v0.2.0) (2026-12-12)
 
 balai 0.2.0 cleans on a schedule with nobody at the Mac, and asks every question on one screen before it removes anything. `balai setup` writes the config for you, with scan folders suggested from the developer tools you use.
